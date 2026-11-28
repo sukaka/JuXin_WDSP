@@ -51,8 +51,10 @@ RUN addgroup -g 1000 -S jiuzhang && adduser -u 1000 -S -G jiuzhang jiuzhang \
     && mkdir -p /app/migrations /app/runtime/certificates /app/runtime/rules && chown -R jiuzhang:jiuzhang /app
 
 # 极少变动的大体积离线资产前置（报告 PDF 字体与离线 GeoIP 库），
-# 保证跨版本层 diff_id 稳定，供 Web 差量升级包（layer-delta）直接复用
-COPY --chown=jiuzhang:jiuzhang server/assets/fonts/*.otf server/assets/fonts/*.ttf /app/assets/fonts/
+# 保证跨版本层 diff_id 稳定，供 Web 差量升级包（layer-delta）直接复用。
+# 必须使用显式非通配符 COPY：缺失 NotoSansCJKsc-VF.ttf 时立即阻断构建，避免 BuildKit 空层静默通过；
+# NotoSansCJKsc-Regular.otf 仅存档备用（gofpdf 不支持 CFF OTF），不打入运行镜像。
+COPY --chown=jiuzhang:jiuzhang server/assets/fonts/NotoSansCJKsc-VF.ttf /app/assets/fonts/NotoSansCJKsc-VF.ttf
 # 统一离线 GeoIP 数据资产（ip2region_v4.xdb + DB-IP IPv6 城市库 + 国家回退库；
 # 运行时可在 runtime/geoip/ 放置新版 ip2region 或官方 DB-IP Lite .mmdb 覆盖）
 COPY --chown=jiuzhang:jiuzhang server/assets/geoip/ip2region_v4.xdb web/public/assets/geo/city-ipv6.mmdb web/public/assets/geo/country.mmdb /app/assets/geoip/
@@ -67,6 +69,7 @@ COPY --from=builder /out/jiuzhang-api /usr/local/bin/jiuzhang-api
 USER jiuzhang
 WORKDIR /app
 ENV MIGRATIONS_DIR=/app/migrations
+ENV REPORT_FONT_PATH=/app/assets/fonts/NotoSansCJKsc-VF.ttf
 
 EXPOSE 8080
 

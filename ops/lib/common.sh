@@ -24,6 +24,27 @@ require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "缺少必需命令: $1（请先安装）"
 }
 
+# require_report_font_asset REPO_ROOT —— 构建 jiuzhang-server（api）镜像前校验中文字体资产。
+# server/assets/fonts/*.ttf 已被 .gitignore 排除，新建 git worktree / 干净克隆默认不含；
+# 必须为常规文件（非符号链接）且 >= 1 MiB，避免空文件或跨上下文软链打入镜像。
+require_report_font_asset() {
+  local repo_root="$1"
+  local font_rel="server/assets/fonts/NotoSansCJKsc-VF.ttf"
+  local font_path="${repo_root}/${font_rel}"
+  local min_bytes=1048576
+  local actual_bytes
+  if [[ -L "$font_path" ]]; then
+    die "PDF 报告中文字体资产不能是符号链接（Docker 构建上下文无法打包仓外目标）: ${font_path}；请复制真实文件至 ${font_rel}（下载来源与校验见 server/assets/fonts/README.md）"
+  fi
+  if [[ ! -f "$font_path" ]]; then
+    die "缺少 PDF 报告中文字体资产: ${font_path}（该文件被 .gitignore 排除，新建 git worktree 或干净克隆默认不含；请从主工作区复制或参考 server/assets/fonts/README.md 下载后放入 ${font_rel}，且大小须 >= 1 MiB）"
+  fi
+  actual_bytes="$(stat -f%z "$font_path" 2>/dev/null || stat -c%s "$font_path" 2>/dev/null || echo 0)"
+  if [[ ! "$actual_bytes" =~ ^[0-9]+$ ]] || (( actual_bytes < min_bytes )); then
+    die "PDF 报告中文字体资产不完整: ${font_path}（当前 ${actual_bytes} 字节，要求 >= ${min_bytes} 字节 / 1 MiB；请参考 server/assets/fonts/README.md 重新放置完整的 NotoSansCJKsc-VF.ttf）"
+  fi
+}
+
 # confirm "提示信息" —— 交互确认；JZ_ASSUME_YES=true 时跳过。
 confirm() {
   local prompt="$1"

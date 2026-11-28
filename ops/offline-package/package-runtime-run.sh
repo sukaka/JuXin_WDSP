@@ -177,6 +177,7 @@ preflight() {
   require_cmd jq
   require_cmd openssl
   require_cmd cmp
+  require_report_font_asset "$REPO_ROOT"
   [[ "$MIN_FREE_GIB" =~ ^[0-9]+$ ]] || die 'WDSP_PACKAGE_MIN_FREE_GIB 必须是非负整数'
   local free_kib required_kib builder_info
   free_kib="$(df -Pk "$OUTPUT_DIR" | awk 'NR==2 {print $4}')"
@@ -340,6 +341,7 @@ verify_delivery() {
   )" || die '基础离线包 docker-compose.yml 无法渲染'
   jq -e '
     (.services | has("hasyncd") | not) and
+    (.services.api.environment.REPORT_FONT_PATH == "/app/assets/fonts/NotoSansCJKsc-VF.ttf") and
     .services.gateway as $gateway | .services.netmgrd as $netmgrd | .services.mirrorcap as $mirrorcap | .services.tproxyd as $tproxyd | .services.havipd as $havipd |
     ($gateway.user == "0:0") and
     ($gateway.entrypoint == ["/usr/local/bin/wdsp-gateway-bind"]) and

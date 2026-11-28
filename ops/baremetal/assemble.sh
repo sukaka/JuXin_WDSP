@@ -29,6 +29,15 @@ done
 [[ -x "${DIST_DIR}/bin/pg/lib/postgresql/16/bin/postgres" ]] || die "缺少 bin/pg 运行库——请先执行 ops/baremetal/build-runtimes.sh"
 [[ -f "${DIST_DIR}/bin/valkey/valkey-server" ]] || die "缺少 bin/valkey 运行库——请先执行 ops/baremetal/build-runtimes.sh"
 [[ -d "${PKG_SRC}" ]] || die "缺少包源目录 ${PKG_SRC}"
+FONT_TTF="${REPO_ROOT}/server/assets/fonts/NotoSansCJKsc-VF.ttf"
+if [[ -L "${FONT_TTF}" ]]; then
+  die "PDF 报告中文字体资产不能是符号链接：${FONT_TTF}；请复制真实文件（参见 server/assets/fonts/README.md）"
+fi
+[[ -f "${FONT_TTF}" ]] || die "缺少 PDF 报告中文字体资产：${FONT_TTF}（被 .gitignore 排除，新建 worktree 默认不含；请从主工作区复制或按 server/assets/fonts/README.md 下载后放入，大小须 >= 1 MiB）"
+FONT_BYTES="$(stat -f%z "${FONT_TTF}" 2>/dev/null || stat -c%s "${FONT_TTF}" 2>/dev/null || echo 0)"
+if [[ ! "${FONT_BYTES}" =~ ^[0-9]+$ ]] || (( FONT_BYTES < 1048576 )); then
+  die "PDF 报告中文字体资产不完整：${FONT_TTF}（当前 ${FONT_BYTES} 字节，要求 >= 1048576 字节 / 1 MiB；参见 server/assets/fonts/README.md）"
+fi
 command -v npm >/dev/null 2>&1 || die "缺少 npm"
 
 # ---------- 1. 构建前端 SPA ----------
@@ -54,8 +63,8 @@ cp "${REPO_ROOT}/gateway/configs/blockpage.html" "${DIST_DIR}/gateway/blockpage.
 cp -R "${REPO_ROOT}/server/migrations" "${DIST_DIR}/migrations"
 
 mkdir -p "${DIST_DIR}/assets/fonts"
-cp "${REPO_ROOT}/server/assets/fonts/NotoSansCJKsc-VF.ttf" "${DIST_DIR}/assets/fonts/"
-cp "${REPO_ROOT}/server/assets/fonts/NotoSansCJKsc-Regular.otf" "${DIST_DIR}/assets/fonts/"
+# 仅拷入运行时实际使用的可变 TTF；NotoSansCJKsc-Regular.otf 仅存档备用（gofpdf 不支持 CFF OTF）
+cp "${FONT_TTF}" "${DIST_DIR}/assets/fonts/NotoSansCJKsc-VF.ttf"
 
 mkdir -p "${DIST_DIR}/geoip"
 cp "${REPO_ROOT}/server/assets/geoip/ip2region_v4.xdb" "${DIST_DIR}/geoip/ip2region_v4.xdb"

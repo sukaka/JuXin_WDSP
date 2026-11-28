@@ -107,6 +107,11 @@ if python3 "$SCRIPT_DIR/test_layer_delta_executor.py"; then
 else
   fail "Web 签名层差量端到端与 9 组件/pcapd 守卫回归"
 fi
+if python3 "$SCRIPT_DIR/test_build_font_guard.py"; then
+  pass "PDF 报告字体构建/打包/镜像校验门禁单测回归"
+else
+  fail "PDF 报告字体构建/打包/镜像校验门禁单测回归"
+fi
 
 # ---------- 1. 用法与参数校验 ----------
 expect_exit "--help 退出码 0" 0 bash "$BUILDER" --help
@@ -372,12 +377,37 @@ CHECKER="$CHECKER_SRC/artifactcheck"
 # ---------- 3. 测试夹具：预造小假镜像 tar（<组件>-<arch>.tar.gz） ----------
 FIX="$TMP_ROOT/images-in"
 mkdir -p "$FIX"
-for c in api web gateway netmgrd havipd hasyncd; do
+for c in web gateway netmgrd havipd hasyncd; do
   d="$TMP_ROOT/imgsrc/$c"
   mkdir -p "$d"
   printf 'fake image payload for %s\n' "$c" > "$d/payload.txt"
   COPYFILE_DISABLE=1 tar -C "$d" -czf "$FIX/$c-$HOST_ARCH.tar.gz" payload.txt
 done
+# api 镜像必须通过 verify-image-asset.py 字体门禁：构造含 1 MiB NotoSansCJKsc-VF.ttf 的合法 Docker Archive（gzip 后约 1.5 KiB）
+python3 - "$FIX/api-$HOST_ARCH.tar.gz" <<'PY'
+import hashlib, io, json, sys, tarfile
+out_path = sys.argv[1]
+layer_buf = io.BytesIO()
+with tarfile.open(fileobj=layer_buf, mode="w") as ltf:
+    font_data = b"\x00\x01\x00\x00" + b"\x00" * (1024 * 1024)
+    ti = tarfile.TarInfo("app/assets/fonts/NotoSansCJKsc-VF.ttf")
+    ti.size = len(font_data)
+    ti.mode = 0o644
+    ltf.addfile(ti, io.BytesIO(font_data))
+layer_bytes = layer_buf.getvalue()
+did = "sha256:" + hashlib.sha256(layer_bytes).hexdigest()
+cfg = {"architecture": "amd64", "os": "linux", "rootfs": {"type": "layers", "diff_ids": [did]}}
+cfg_bytes = json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()
+cfg_name = hashlib.sha256(cfg_bytes).hexdigest() + ".json"
+layer_name = f"0-{did.split(':', 1)[1]}/layer.tar"
+man_bytes = json.dumps([{"Config": cfg_name, "RepoTags": ["jiuzhang-server:fixture"], "Layers": [layer_name]}]).encode()
+with tarfile.open(out_path, "w:gz") as tf:
+    for name, data in ((cfg_name, cfg_bytes), (layer_name, layer_bytes), ("manifest.json", man_bytes)):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        info.mode = 0o644
+        tf.addfile(info, io.BytesIO(data))
+PY
 
 # ---------- 4. 未签名全组件构建（--unsigned --skip-build --images-dir） ----------
 DIST_U="$TMP_ROOT/dist-unsigned"
@@ -582,6 +612,7 @@ cp "$BUILDER" "$EXECUTOR" "$REPO_ROOT/ops/upgrade/install-executor.sh" "$SIGNED_
 cp "$COMMON" "$SIGNING" "$SIGNED_FIX/ops/lib/"
 cp "$REPO_ROOT/VERSION.md" "$SIGNED_FIX/VERSION.md"
 cp "$TMP_ROOT/rel.pub" "$SIGNED_FIX/ops/offline-package/release-signing.pub"
+cp "$REPO_ROOT/ops/offline-package/verify-image-asset.py" "$SIGNED_FIX/ops/offline-package/verify-image-asset.py"
 printf 'SELECT 1;\n' > "$SIGNED_FIX/server/migrations/000001_fixture.up.sql"
 git -C "$SIGNED_FIX" init -q
 git -C "$SIGNED_FIX" config user.name harness
@@ -770,11 +801,12 @@ fi
 # 第二轮提交改 server/+web/，另加未跟踪 gateway/netmgrd/ 路径（未提交改动须告警）。
 # 注意：git 写操作全部发生在临时夹具仓库内，不触碰真实仓库。
 AUTO_FIX="$TMP_ROOT/auto-repo"
-mkdir -p "$AUTO_FIX/ops/upgrade" "$AUTO_FIX/ops/lib" "$AUTO_FIX/server/migrations" \
+mkdir -p "$AUTO_FIX/ops/upgrade" "$AUTO_FIX/ops/lib" "$AUTO_FIX/ops/offline-package" "$AUTO_FIX/server/migrations" \
          "$AUTO_FIX/web/src" "$AUTO_FIX/gateway/netmgrd"
 cp "$BUILDER" "$REPO_ROOT/ops/upgrade/install-executor.sh" \
    "$REPO_ROOT/ops/upgrade/upgrade-executor.sh" "$AUTO_FIX/ops/upgrade/"
 cp "$COMMON" "$SIGNING" "$AUTO_FIX/ops/lib/"
+cp "$REPO_ROOT/ops/offline-package/verify-image-asset.py" "$AUTO_FIX/ops/offline-package/verify-image-asset.py"
 printf 'CREATE TABLE t(id INTEGER);\n' > "$AUTO_FIX/server/migrations/000001_init.up.sql"
 printf 'api baseline\n' > "$AUTO_FIX/server/app.txt"
 printf 'web baseline\n' > "$AUTO_FIX/web/src/app.txt"

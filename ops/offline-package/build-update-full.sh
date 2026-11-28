@@ -63,6 +63,7 @@ docker buildx version >/dev/null 2>&1 || die "Docker buildx 不可用"
 FREE_KIB="$(df -Pk "$(dirname "$OUTPUT_DIR")" | awk 'NR==2 {print $4}')"
 [[ "$FREE_KIB" -ge $((20 * 1024 * 1024)) ]] || die "构建目录至少需要 20 GiB 可用空间"
 [[ ! -e "$OUTPUT_DIR" ]] || die "输出目录已存在，拒绝覆盖"
+require_report_font_asset "$REPO_ROOT"
 
 build_image() {
   printf '+ docker buildx build --platform linux/amd64 --load -f %q -t %q:%s %q\n' "$2" "$1" "$VERSION" "$3"
@@ -170,12 +171,13 @@ jq -e '(.services | has("pcapd") | not) and
   (.services.havipd.cap_drop == ["ALL"]) and
   (.services.havipd.cap_add | sort == (["NET_ADMIN", "NET_BROADCAST", "NET_RAW"] | sort)) and
   ((.services.havipd.security_opt // []) | index("no-new-privileges:true") != null) and
+  (.services.api.environment.REPORT_FONT_PATH == "/app/assets/fonts/NotoSansCJKsc-VF.ttf") and
   any(.services.api.volumes[]?; .source == "gateway-certs" and .target == "/app/runtime/certificates") and
   any(.services.gateway.volumes[]?; .source == "gateway-certs" and .target == "/etc/caddy/certs" and .read_only == true) and
   any(.services.api.volumes[]?; .source == "gateway-rules" and .target == "/app/runtime/rules" and (.read_only // false) == false) and
   any(.services.gateway.volumes[]?; .source == "gateway-rules" and .target == "/etc/caddy/rules" and .read_only == true) and
   any(.services.mirrorcap.volumes[]?; .source == "gateway-rules" and .target == "/etc/caddy/rules" and .read_only == true)' <<<"$COMPOSE_JSON" >/dev/null \
-  || die "交付 Compose 的低端口、证书/规则卷下发、sidecar、mirrorcap、tproxyd、havipd 或默认关闭 hasyncd/PCAP 契约不合格"
+  || die "交付 Compose 的低端口、REPORT_FONT_PATH、证书/规则卷下发、sidecar、mirrorcap、tproxyd、havipd 或默认关闭 hasyncd/PCAP 契约不合格"
 COMPOSE_HASYNC_JSON="$(POSTGRES_PASSWORD=verify-only VALKEY_PASSWORD=verify-only JIUZHANG_MASTER_KEY=verify-only \
   docker compose -f "$ROOT_DIR/docker-compose.yml" --profile ha-sync --env-file /dev/null config --format json)" \
   || die "交付 Compose（ha-sync profile）无法渲染"

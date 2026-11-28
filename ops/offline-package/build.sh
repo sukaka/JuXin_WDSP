@@ -33,6 +33,7 @@ source "$SCRIPT_DIR/../lib/signing.sh"
 # 交付清单与构建侧安全扫描器只服务于打包阶段，不复制进客户包。
 ALLOWLIST_FILE="$SCRIPT_DIR/allowlist.v1"
 SCANNER_FILE="$SCRIPT_DIR/scan.py"
+IMAGE_ASSET_VERIFIER="$SCRIPT_DIR/verify-image-asset.py"
 # Full product images include reviewed data-plane layers larger than the unit
 # test defaults. The package scanner remains bounded and fail-closed; these
 # limits cover the largest pinned delivery component without treating it as a
@@ -202,6 +203,7 @@ require_cmd jq
 require_cmd python3
 [[ -f "$ALLOWLIST_FILE" ]] || die "交付 allowlist 不存在: $ALLOWLIST_FILE"
 [[ -f "$SCANNER_FILE" ]] || die "离线包扫描器不存在: $SCANNER_FILE"
+[[ -f "$IMAGE_ASSET_VERIFIER" ]] || die "镜像资产校验器不存在: $IMAGE_ASSET_VERIFIER"
 
 # ---------- 0. 发布签名密钥（WDSP_SIGNING_KEY） ----------
 # 签名在打包前确定（manifest 需记录 signed 标记）；私钥绝不入库，仅由发布侧保管。
@@ -356,6 +358,12 @@ image_digests=()
 if [[ "$SKIP_IMAGES" != "true" ]]; then
   log_info "导出镜像（docker save，linux/${ARCH}，可能需要数分钟）..."
   save_image SERVER_IMAGE "$pkg_dir/images/jiuzhang-server.tar"
+  log_info "校验 jiuzhang-server 导出镜像包含 PDF 报告中文字体（app/assets/fonts/NotoSansCJKsc-VF.ttf >= 1 MiB）..."
+  python3 "$IMAGE_ASSET_VERIFIER" \
+    --archive "$pkg_dir/images/jiuzhang-server.tar" \
+    --path "app/assets/fonts/NotoSansCJKsc-VF.ttf" \
+    --min-bytes 1048576 >/dev/null \
+    || die "jiuzhang-server 导出镜像缺少有效的 PDF 报告中文字体 /app/assets/fonts/NotoSansCJKsc-VF.ttf（或小于 1 MiB / 被后续层覆盖删除）；请确认 server/assets/fonts/NotoSansCJKsc-VF.ttf 就绪后重新构建 ${SERVER_IMAGE}"
   save_image GATEWAY_IMAGE "$pkg_dir/images/jiuzhang-gateway.tar"
   save_image WEB_IMAGE "$pkg_dir/images/jiuzhang-web.tar"
   docker run --rm --pull=never --network=none --platform "linux/${ARCH}" \
@@ -592,6 +600,8 @@ services:
       CADDY_ADMIN_SOCKET: /var/run/caddy/admin.sock
       GATEWAY_DATA_DIR: /app/runtime
       MIGRATIONS_DIR: /app/migrations
+      # 报告 PDF/图表内嵌中文字体（与 deployment/docker-compose.stage5.yml 一致，镜像内固化）
+      REPORT_FONT_PATH: /app/assets/fonts/NotoSansCJKsc-VF.ttf
       # 纯离线 WAF 规则包版本化存储（独立命名卷 gateway-rules；api 读写，gateway/mirrorcap 只读）
       WAF_RULES_STORE_DIR: /app/runtime/rules
       WAF_RULES_SEED_DIR: /app/gateway/rules

@@ -71,6 +71,10 @@ class LayerDeltaExecutorTests(unittest.TestCase):
         for f in (COMMON, SIGNING):
             shutil.copy2(f, self.repo / "ops/lib" / f.name)
         shutil.copy2(self.pub, self.repo / "ops/offline-package/release-signing.pub")
+        shutil.copy2(
+            ROOT / "ops/offline-package/verify-image-asset.py",
+            self.repo / "ops/offline-package/verify-image-asset.py",
+        )
         (self.repo / "VERSION.md").write_text("当前已发布版本：`1.11.1`\n", encoding="utf-8")
         (self.repo / "server/migrations/000001_init.up.sql").write_text("SELECT 1;\n", encoding="utf-8")
 

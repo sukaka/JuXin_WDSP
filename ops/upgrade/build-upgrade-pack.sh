@@ -472,6 +472,15 @@ if [[ "$PLAN_ONLY" == true ]]; then
   exit 0
 fi
 for cmd in jq tar openssl gzip; do require_cmd "$cmd"; done
+IMAGE_ASSET_VERIFIER="$REPO_ROOT/ops/offline-package/verify-image-asset.py"
+has_api_component=false
+for _comp in "${COMPONENTS[@]}"; do
+  [[ "$_comp" == "api" ]] && has_api_component=true
+done
+unset _comp
+if [[ "$has_api_component" == true ]]; then
+  [[ -f "$IMAGE_ASSET_VERIFIER" ]] || die "缺少镜像资产校验工具: $IMAGE_ASSET_VERIFIER"
+fi
 if [[ "$LAYER_DELTA_ACTIVE" == true || "$RUNTIME_ONLY" == true ]]; then
   [[ -f "$SCRIPT_DIR/image-delta.py" ]] || die "缺少层差量工具: $SCRIPT_DIR/image-delta.py"
 fi
@@ -482,6 +491,9 @@ package_name="jiuzhang-wdsp-upgrade-${TO_VERSION}-${ARCH}"
 # ---------- 构建/收集镜像 ----------
 
 if [[ "$SKIP_BUILD" != "true" ]]; then
+  if [[ "$has_api_component" == true ]]; then
+    require_report_font_asset "$REPO_ROOT"
+  fi
   for comp in "${COMPONENTS[@]}"; do
     image="$(component_image "$comp")"
     dockerfile="$REPO_ROOT/$(component_dockerfile "$comp")"
@@ -555,6 +567,15 @@ save_image_gz() {
   rm -f "$out"
   docker save "$img" | gzip -c > "$out"
 }
+verify_api_image_font() {
+  local tar_path="$1"
+  log_info "校验 api 目标镜像包含 PDF 报告中文字体（app/assets/fonts/NotoSansCJKsc-VF.ttf >= 1 MiB）..."
+  python3 "$IMAGE_ASSET_VERIFIER" \
+    --archive "$tar_path" \
+    --path "app/assets/fonts/NotoSansCJKsc-VF.ttf" \
+    --min-bytes 1048576 >/dev/null \
+    || die "api 镜像归档缺少有效的 PDF 报告中文字体 /app/assets/fonts/NotoSansCJKsc-VF.ttf（或小于 1 MiB / 被后续层覆盖删除）: ${tar_path}；请确认 server/assets/fonts/NotoSansCJKsc-VF.ttf 就绪并重新构建 jiuzhang-server:${TO_VERSION}"
+}
 for comp in "${COMPONENTS[@]}"; do
   tar_rel="images/${comp}-${ARCH}.tar.gz"
   meta_file="$work_dir/meta-${comp}.json"
@@ -563,6 +584,9 @@ for comp in "${COMPONENTS[@]}"; do
     [[ -f "$src" ]] || die "--images-dir 缺少镜像归档: ${src}（命名约定 <组件>-<arch>.tar.gz）"
     gzip -t "$src" 2>/dev/null || die "镜像归档不是有效 gzip: $src"
     tar -tzf "$src" >/dev/null 2>&1 || die "镜像归档不是有效 tar.gz: $src"
+    if [[ "$comp" == "api" ]]; then
+      verify_api_image_font "$src"
+    fi
     cp "$src" "$package_dir/$tar_rel"
     log_info "收录预导出镜像归档: $tar_rel"
   elif [[ "$LAYER_DELTA_ACTIVE" == true || "$RUNTIME_ONLY" == true ]]; then
@@ -575,6 +599,9 @@ for comp in "${COMPONENTS[@]}"; do
       log_info "导出目标镜像 $(component_image "$comp") 用于层差量比对..."
       save_image_raw "$(component_image "$comp")" "$target_tar" || die "docker save 失败: $comp"
       cleanup_target=true
+    fi
+    if [[ "$comp" == "api" ]]; then
+      verify_api_image_font "$target_tar"
     fi
     comp_base_dids="$(jq -c --arg c "$comp" '.[$c].diff_ids // []' "$BASE_META_FILE")"
     comp_base_sanitized="$(jq -r --arg c "$comp" '.[$c].runtime_sanitized // false' "$BASE_META_FILE")"
@@ -602,6 +629,9 @@ for comp in "${COMPONENTS[@]}"; do
     log_info "导出镜像 $(component_image "$comp") -> $tar_rel"
     save_image_gz "$(component_image "$comp")" "$package_dir/$tar_rel" \
       || die "docker save 失败: $comp"
+    if [[ "$comp" == "api" ]]; then
+      verify_api_image_font "$package_dir/$tar_rel"
+    fi
   fi
 done
 
