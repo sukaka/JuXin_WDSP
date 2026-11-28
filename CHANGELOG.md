@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [1.22.0] - 2026-11-28
+
+### 新增
+
+- **多受众视角与行业属性安全报告及 PDF 排版加固（迁移 `000258`）**：
+  - 新增迁移 `000258_report_audience_industry`（为 `report_jobs` 与 `report_schedules` 新增正交维度 `audience` 与 `industry_profile`，空串兼容历史任务）；同步更新 OpenAPI `06-ops.yaml` / `wdsp-api.yaml` 与 `docs/REPORTING_DESIGN.md`；
+  - 后端 `server/internal/reports` 新增 `EXEC`（领导决策专报：确定性四维健康评分、红黄绿底线、督办红黑榜与分级公文建议）、`OPS`（安全运维运营版：组件/源站健康、证书预警、规则包与高频规则调优清单）、`DEV`（客户研发整改版：脱敏触发位置与 30+ 攻击类/13 类 API 弱点代码级修复验证指引）与 `COMPREHENSIVE`（综合完整版）四视角模型，叠加 5 类行业属性（`GENERAL`、`FINANCE`、`ENERGY`、`PUBLIC_SECURITY`、`DEFENSE`），全量支持 HTML / PDF / Word 三格式与竖/横向 A4，并加固 PDF 中文表格分页、折行与溢出回归测试（`pdf_regression_test.go`、`audience_test.go`）；
+  - 前端 `ReportsPage`、`ReportSchedulesPanel`、`ReportArchivesPage` 与 `api/reports.ts` / `api/reportSchedules.ts` 同步支持受众视角、行业属性选择与归档筛选展示。
+- **情报中心统一导航整合**：
+  - 新增 `web/src/pages/intel-center/IntelCenterPage.tsx` 及 `IntelCenterPage.test.tsx`，将威胁情报 IP 库与漏洞情报整合至统一「情报中心」入口，同步优化 `IpLibrariesPage`（GeoIP 归属地库快捷入口）、`VulnIntelPage`、`AdminLayout`、`router` 与 `menu` 权限路由。
+- **PDF 中文字体全链路交付门禁（根治干净 worktree 构建静默缺字体）**：
+  - `server/Dockerfile` 改为显式非通配符 `COPY server/assets/fonts/NotoSansCJKsc-VF.ttf /app/assets/fonts/NotoSansCJKsc-VF.ttf` 并内置 `ENV REPORT_FONT_PATH=/app/assets/fonts/NotoSansCJKsc-VF.ttf`（存档 `.otf` 不再打入运行镜像）；
+  - 新增 `ops/offline-package/verify-image-asset.py` 与 `ops/lib/common.sh` `require_report_font_asset`，并在 `build.sh`、`build-update-full.sh`、`package-runtime-run.sh`、`build-upgrade-pack.sh` 与 `ops/baremetal/assemble.sh` 中对源仓库字体文件及导出镜像归档内 `app/assets/fonts/NotoSansCJKsc-VF.ttf`（常规文件、≥ 1 MiB、未被后续层 whiteout 覆盖）执行构建前后双门禁校验；新增 `ops/upgrade/tests/test_build_font_guard.py` 回归测试。
+
+### 验证与边界
+
+- **后端与 OpenAPI**：`cd server && go build ./cmd/...`、`go test -race -count=1 ./internal/reports/...`、`go test -count=1 ./internal/upgrades/...` 与 `go test -c ./tests` 全部通过；`python3 tools/check-api-reconcile.py` 确认 0 新增缺失。
+- **前端**：`cd web && npm run typecheck`、`eslint`（改动文件 0 报错）、5 个 Vitest 套件（`ReportsPage`、`ReportSchedulesPanel`、`IpLibrariesPage`、`IntelCenterPage`、`menu`）与 `npm run build` 全部通过。
+- **运维打包与字体门禁**：7 个变更脚本 `bash -n` 与 `verify-image-asset.py` 语法检查通过；`test_build_font_guard.py` 与 `test_layer_delta_executor.py` 20/20 通过；`upgrade-pack-harness.sh` 69/69 通过。
+- **未执行项（`NOT_RUN`）**：按 `docs/tasks/UPGRADE_INCIDENT_2026-11-17.md`，目标机 `1.22.0` 升级后的真实多视角 PDF/HTML/DOCX 生成下载人工核查与 Playwright E2E 在发版时为 `NOT_RUN`。
+
 ## [1.21.1] - 2026-11-28
 
 ### 修复与优化
