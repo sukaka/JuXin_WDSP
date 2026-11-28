@@ -69,8 +69,13 @@ func RenderDOCX(tpl *Template, data *ReportData, reportNo string, charts *MainCh
 	defer d.cleanup()
 	d.setOrientation(data.PageOrientation)
 
-	d.cover(tpl, data, reportNo)
-	d.body(tpl, data, reportNo, charts)
+	if aud := NormalizeAudience(data.Audience); aud != AudienceComprehensive {
+		d.coverAudience(tpl, data, reportNo, aud)
+		d.bodyAudience(tpl, data, reportNo, charts, aud)
+	} else {
+		d.cover(tpl, data, reportNo)
+		d.body(tpl, data, reportNo, charts)
+	}
 	return d.output()
 }
 

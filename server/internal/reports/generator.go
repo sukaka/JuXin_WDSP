@@ -77,6 +77,8 @@ func (g *Generator) Generate(ctx context.Context, jobID uuid.UUID) error {
 	// 1. 采集（COLLECTING → 40%；API 域报告走 API 采集分支）
 	collectIn := CollectInput{
 		ReportType:       job.ReportType,
+		Audience:         job.Audience,
+		IndustryProfile:  job.IndustryProfile,
 		ContentScope:     job.ContentScope,
 		IncludeAPIAssets: job.IncludeAPIAssets,
 		PageOrientation:  job.PageOrientation,

@@ -253,14 +253,19 @@ func (h *Handler) TemplateDelete(w http.ResponseWriter, r *http.Request) {
 // List 报告任务列表。
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	reportType := r.URL.Query().Get("report_type")
+	audience := r.URL.Query().Get("audience")
 	status := r.URL.Query().Get("status")
 	if reportType != "" && !validReportType(reportType) {
 		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "无效的报告类型")
 		return
 	}
+	if audience != "" && !validAudience(audience) {
+		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "无效的报告视角（COMPREHENSIVE/DEV/OPS/EXEC）")
+		return
+	}
 	page := queryInt(r, "page", 1)
 	pageSize := queryInt(r, "page_size", 20)
-	list, total, err := h.store.ListJobs(r.Context(), reportType, status, page, pageSize)
+	list, total, err := h.store.ListJobsFiltered(r.Context(), reportType, audience, status, page, pageSize)
 	if err != nil {
 		response.InternalError(w, r, err)
 		return
@@ -270,6 +275,8 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 type createReportRequest struct {
 	ReportType       string      `json:"report_type"`
+	Audience         string      `json:"audience"`
+	IndustryProfile  string      `json:"industry_profile"`
 	ContentScope     string      `json:"content_scope"`
 	IncludeAPIAssets bool        `json:"include_api_assets"`
 	PageOrientation  string      `json:"page_orientation"`
@@ -281,6 +288,8 @@ type createReportRequest struct {
 }
 
 // Create 创建报告任务（DAILY=昨天全天 / WEEKLY=上周一至周日 / MONTHLY=上月 / CUSTOM 需起止；
+// audience 视角 COMPREHENSIVE/DEV/OPS/EXEC，缺省 COMPREHENSIVE；
+// industry_profile 行业属性 GENERAL/FINANCE/ENERGY/PUBLIC_SECURITY/DEFENSE，缺省 GENERAL；
 // content_scope 内容范围 WAF/API/WAF_API，缺省 WAF_API）。
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	p := authz.PrincipalFrom(r.Context())
@@ -293,6 +302,20 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "无效的报告类型（DAILY/WEEKLY/MONTHLY/CUSTOM/API_ASSET/API_RISK/API_WEAK/API_SENS）")
 		return
 	}
+	if !validAudience(req.Audience) {
+		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "无效的报告视角（COMPREHENSIVE/DEV/OPS/EXEC）")
+		return
+	}
+	if !validIndustryProfile(req.IndustryProfile) {
+		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "无效的行业属性（GENERAL/FINANCE/ENERGY/PUBLIC_SECURITY/DEFENSE）")
+		return
+	}
+	audience := NormalizeAudience(req.Audience)
+	if IsAPIReportType(req.ReportType) && audience != AudienceComprehensive {
+		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "API 专项报告类型仅支持综合完整版视角；多视角报告请选用日报/周报/月报/自定义类型")
+		return
+	}
+	industry := NormalizeIndustryProfile(req.IndustryProfile)
 	format := req.Format
 	if format == "" {
 		format = FormatHTML
@@ -327,6 +350,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	job := &Job{
 		ReportType:       req.ReportType,
+		Audience:         audience,
+		IndustryProfile:  industry,
 		ContentScope:     scope,
 		IncludeAPIAssets: req.IncludeAPIAssets,
 		PageOrientation:  NormalizePageOrientation(req.PageOrientation),

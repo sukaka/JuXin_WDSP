@@ -1,8 +1,17 @@
 import { buildUrl, request } from './client'
-import type { PageResult, ReportArchiveItem, ReportContentScope, ReportJobItem, ReportType } from '../types'
+import type {
+  PageResult,
+  ReportArchiveItem,
+  ReportAudience,
+  ReportContentScope,
+  ReportIndustryProfile,
+  ReportJobItem,
+  ReportType,
+} from '../types'
 
 export interface ReportListParams {
   report_type?: string
+  audience?: string
   status?: string
   page: number
   page_size: number
@@ -10,6 +19,8 @@ export interface ReportListParams {
 
 export interface CreateReportBody {
   report_type: ReportType
+  audience?: ReportAudience
+  industry_profile?: ReportIndustryProfile
   content_scope?: ReportContentScope
   include_api_assets?: boolean
   page_orientation?: 'P' | 'L'

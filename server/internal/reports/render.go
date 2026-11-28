@@ -89,6 +89,7 @@ func warnHTML(cond bool, s string) template.HTML {
 
 // RenderHTML 渲染 HTML 报告（全部数据经 html/template 转义，CSS 内联，无外部资源）。
 // charts 为 nil 时按无图表渲染（字体降级场景）。
+// 非 COMPREHENSIVE 视角分发至对应专属模板渲染（EXEC/DEV/OPS）。
 func RenderHTML(tpl *Template, data *ReportData, reportNo string, charts *MainCharts) ([]byte, error) {
 	if tpl == nil {
 		tpl = BuiltinTemplate()
@@ -96,13 +97,16 @@ func RenderHTML(tpl *Template, data *ReportData, reportNo string, charts *MainCh
 	if data == nil {
 		return nil, fmt.Errorf("report data is nil")
 	}
-	tpl = tplForScope(tpl, data.ContentScope)
 	if charts == nil {
 		charts = &MainCharts{}
 	}
 	if charts.API == nil {
 		charts.API = &CombinedAPICharts{}
 	}
+	if aud := NormalizeAudience(data.Audience); aud != AudienceComprehensive {
+		return renderAudienceHTML(tpl, data, reportNo, charts, aud)
+	}
+	tpl = tplForScope(tpl, data.ContentScope)
 	ctx := &renderData{Tpl: tpl, Data: data, ReportNo: reportNo, Charts: charts, Att: NewAttention(data), APIAtt: NewAPIAttention(data.API), CompRows: BuildComparisonRows(data), ShowAPIPart: showAPIPart(tpl, data)}
 	var buf bytes.Buffer
 	if err := htmlTemplate.Execute(&buf, ctx); err != nil {

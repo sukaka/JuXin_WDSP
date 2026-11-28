@@ -9267,6 +9267,33 @@ components:
           - MONTHLY
           - CUSTOM
           description: 报告类型
+        audience:
+          type: string
+          enum:
+          - ''
+          - COMPREHENSIVE
+          - DEV
+          - OPS
+          - EXEC
+          description: 报告受众视角（综合完整版/客户研发整改版/安全运维运营版/领导决策专报；空串兼容历史任务）
+        industry_profile:
+          type: string
+          enum:
+          - ''
+          - GENERAL
+          - FINANCE
+          - ENERGY
+          - PUBLIC_SECURITY
+          - DEFENSE
+          description: 行业属性（通用国企政企/金融/能源电力/公安政务/军工国防）
+        content_scope:
+          type: string
+          enum:
+          - ''
+          - WAF
+          - API
+          - WAF_API
+          description: 内容范围
         time_range_start:
           type: string
           format: date-time
@@ -9386,6 +9413,43 @@ components:
           - MONTHLY
           - CUSTOM
           description: 报告类型
+        audience:
+          type: string
+          enum:
+          - COMPREHENSIVE
+          - DEV
+          - OPS
+          - EXEC
+          default: COMPREHENSIVE
+          description: 报告受众视角（COMPREHENSIVE 综合完整版 / DEV 客户研发整改版 / OPS 安全运维运营版 / EXEC 领导决策专报）
+        industry_profile:
+          type: string
+          enum:
+          - GENERAL
+          - FINANCE
+          - ENERGY
+          - PUBLIC_SECURITY
+          - DEFENSE
+          default: GENERAL
+          description: 行业属性（GENERAL 通用国企政企 / FINANCE 金融 / ENERGY 能源电力 / PUBLIC_SECURITY 公安政务 / DEFENSE 军工国防）
+        content_scope:
+          type: string
+          enum:
+          - WAF
+          - API
+          - WAF_API
+          default: WAF_API
+          description: 内容范围
+        include_api_assets:
+          type: boolean
+          description: 是否包含全量 API 资产清单
+        page_orientation:
+          type: string
+          enum:
+          - P
+          - L
+          default: P
+          description: 纸张方向（PDF/Word 生效）
         start_time:
           type: string
           format: date-time
@@ -9436,6 +9500,25 @@ components:
           - WEEKLY
           - MONTHLY
           - CUSTOM
+        audience:
+          type: string
+          enum:
+          - ''
+          - COMPREHENSIVE
+          - DEV
+          - OPS
+          - EXEC
+          description: 报告受众视角
+        industry_profile:
+          type: string
+          enum:
+          - ''
+          - GENERAL
+          - FINANCE
+          - ENERGY
+          - PUBLIC_SECURITY
+          - DEFENSE
+          description: 行业属性
         status:
           type: string
           description: 报告任务状态
@@ -10600,6 +10683,23 @@ components:
           - API_WEAK
           - API_SENS
           description: 可选 API 专项报告类型；空串为普通周期报告，选择时内容范围必须为 API
+        audience:
+          type: string
+          enum:
+          - COMPREHENSIVE
+          - DEV
+          - OPS
+          - EXEC
+          description: 报告受众视角（API 专项报告仅支持 COMPREHENSIVE）
+        industry_profile:
+          type: string
+          enum:
+          - GENERAL
+          - FINANCE
+          - ENERGY
+          - PUBLIC_SECURITY
+          - DEFENSE
+          description: 行业属性
         content_scope:
           type: string
           enum:
@@ -10717,6 +10817,25 @@ components:
           - API_WEAK
           - API_SENS
           description: 可选 API 专项报告类型；空串为普通周期报告，选择时内容范围必须为 API
+        audience:
+          type: string
+          enum:
+          - COMPREHENSIVE
+          - DEV
+          - OPS
+          - EXEC
+          default: COMPREHENSIVE
+          description: 报告受众视角
+        industry_profile:
+          type: string
+          enum:
+          - GENERAL
+          - FINANCE
+          - ENERGY
+          - PUBLIC_SECURITY
+          - DEFENSE
+          default: GENERAL
+          description: 行业属性
         content_scope:
           type: string
           enum:
@@ -46116,6 +46235,17 @@ paths:
           - MONTHLY
           - CUSTOM
         description: 按报告类型过滤
+      - name: audience
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - COMPREHENSIVE
+          - DEV
+          - OPS
+          - EXEC
+        description: 按报告受众视角过滤（综合完整版/客户研发整改版/安全运维运营版/领导决策专报）
       - name: status
         in: query
         required: false

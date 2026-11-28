@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  Alert,
   App as AntdApp,
   Button,
   Card,
+  Checkbox,
   DatePicker,
   Form,
   Modal,
@@ -13,6 +15,7 @@ import {
   Space,
   Switch,
   Tabs,
+  Tag,
   Typography,
 } from 'antd'
 import SmartTable from '../../components/SmartTable'
@@ -33,10 +36,28 @@ import useBatchDelete from '../../hooks/useBatchDelete'
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
 import { hasAnyPermission, hasPermission } from '../../utils/permission'
-import { CONTENT_SCOPE_META, REPORT_FORMAT_META, REPORT_STATUS_META, REPORT_TYPE_META, isTerminalReportStatus } from '../../utils/stage6'
-import type { ReportContentScope, ReportJobItem, ReportType } from '../../types'
+import {
+  CONTENT_SCOPE_META,
+  REPORT_AUDIENCE_META,
+  REPORT_FORMAT_META,
+  REPORT_INDUSTRY_META,
+  REPORT_STATUS_META,
+  REPORT_TYPE_META,
+  isTerminalReportStatus,
+} from '../../utils/stage6'
+import type {
+  ReportAudience,
+  ReportContentScope,
+  ReportIndustryProfile,
+  ReportJobItem,
+  ReportType,
+} from '../../types'
 
 interface CreateFormValues {
+  generate_mode: 'single' | 'batch'
+  audience: ReportAudience
+  batch_audiences?: ReportAudience[]
+  industry_profile: ReportIndustryProfile
   report_type: ReportType
   content_scope: ReportContentScope
   include_api_assets?: boolean
@@ -46,6 +67,16 @@ interface CreateFormValues {
   template_id?: string
   format: 'html' | 'pdf' | 'docx'
 }
+
+const AUDIENCE_ORDER: ReportAudience[] = ['OPS', 'EXEC', 'DEV', 'COMPREHENSIVE']
+const AUDIENCE_OPTIONS = AUDIENCE_ORDER.map((value) => ({
+  value,
+  label: REPORT_AUDIENCE_META[value].label,
+}))
+const INDUSTRY_OPTIONS = Object.entries(REPORT_INDUSTRY_META).map(([value, meta]) => ({
+  value,
+  label: meta.label,
+}))
 
 /** 周期单元格：起止时间 */
 function PeriodCell({ record }: { record: ReportJobItem }) {
@@ -71,6 +102,7 @@ export default function ReportsPage() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [typeFilter, setTypeFilter] = useState<string>()
+  const [audienceFilter, setAudienceFilter] = useState<string>()
   const [statusFilter, setStatusFilter] = useState<string>()
   const [createOpen, setCreateOpen] = useState(false)
   const [previewId, setPreviewId] = useState<string | null>(null)
@@ -78,9 +110,15 @@ export default function ReportsPage() {
   const [form] = Form.useForm<CreateFormValues>()
 
   const listQuery = useQuery({
-    queryKey: ['reports', typeFilter, statusFilter, page, pageSize],
+    queryKey: ['reports', typeFilter, audienceFilter, statusFilter, page, pageSize],
     queryFn: () =>
-      reportsApi.list({ report_type: typeFilter, status: statusFilter, page, page_size: pageSize }),
+      reportsApi.list({
+        report_type: typeFilter,
+        audience: audienceFilter,
+        status: statusFilter,
+        page,
+        page_size: pageSize,
+      }),
     // 存在非终态任务时轮询进度
     refetchInterval: (query) =>
       (query.state.data?.items ?? []).some((r) => !isTerminalReportStatus(r.status)) ? 3000 : false,
@@ -120,9 +158,16 @@ export default function ReportsPage() {
   }
 
   const createMutation = useMutation({
-    mutationFn: (body: CreateReportBody) => reportsApi.create(body),
-    onSuccess: () => {
-      message.success('报告任务已创建，正在后台生成')
+    mutationFn: async (bodies: CreateReportBody[]) => {
+      const results = await Promise.all(bodies.map((b) => reportsApi.create(b)))
+      return results
+    },
+    onSuccess: (created) => {
+      message.success(
+        created.length > 1
+          ? `已同时创建 ${created.length} 份多视角报告任务，正在后台生成`
+          : '报告任务已创建，正在后台生成',
+      )
       setCreateOpen(false)
       form.resetFields()
       invalidate()
@@ -149,8 +194,9 @@ export default function ReportsPage() {
   })
 
   const submitCreate = (values: CreateFormValues) => {
-    const body: CreateReportBody = {
+    const base: Omit<CreateReportBody, 'audience'> = {
       report_type: values.report_type,
+      industry_profile: values.industry_profile || 'GENERAL',
       content_scope: values.content_scope,
       include_api_assets: values.content_scope !== 'WAF' ? values.include_api_assets : undefined,
       page_orientation: values.page_orientation,
@@ -163,10 +209,18 @@ export default function ReportsPage() {
         message.error('自定义报告必须选择时间范围')
         return
       }
-      body.start_time = values.custom_range[0].toISOString()
-      body.end_time = values.custom_range[1].toISOString()
+      base.start_time = values.custom_range[0].toISOString()
+      base.end_time = values.custom_range[1].toISOString()
     }
-    createMutation.mutate(body)
+    const audiences: ReportAudience[] =
+      values.generate_mode === 'batch'
+        ? (values.batch_audiences ?? [])
+        : [values.audience || 'OPS']
+    if (audiences.length === 0) {
+      message.error('请至少选择一个报告视角')
+      return
+    }
+    createMutation.mutate(audiences.map((audience) => ({ ...base, audience })))
   }
 
   const confirmDelete = (record: ReportJobItem) => {
@@ -185,6 +239,22 @@ export default function ReportsPage() {
       width: 180,
       ellipsis: true,
       render: (v: string, record) => v || record.id.slice(0, 8),
+    },
+    {
+      title: '视角 / 行业',
+      dataIndex: 'audience',
+      width: 190,
+      render: (v: string, record) => {
+        const aud = v || 'COMPREHENSIVE'
+        const ind = record.industry_profile || 'GENERAL'
+        const indMeta = REPORT_INDUSTRY_META[ind]
+        return (
+          <Space size={4} wrap>
+            <StatusTag value={aud} map={REPORT_AUDIENCE_META} />
+            {ind !== 'GENERAL' && indMeta && <Tag color={indMeta.color}>{indMeta.label}</Tag>}
+          </Space>
+        )
+      },
     },
     {
       title: '类型',
@@ -286,6 +356,16 @@ export default function ReportsPage() {
       <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }} wrap>
         <Space wrap>
           <Select
+            placeholder="报告视角"
+            allowClear
+            style={{ width: 150 }}
+            options={AUDIENCE_OPTIONS}
+            onChange={(v) => {
+              setAudienceFilter(v)
+              setPage(1)
+            }}
+          />
+          <Select
             placeholder="报告类型"
             allowClear
             style={{ width: 130 }}
@@ -360,14 +440,84 @@ export default function ReportsPage() {
         onCancel={() => setCreateOpen(false)}
         onOk={() => form.submit()}
         confirmLoading={createMutation.isPending}
+        width={620}
         destroyOnHidden
       >
         <Form<CreateFormValues>
           form={form}
           layout="vertical"
-          initialValues={{ report_type: 'DAILY', content_scope: 'WAF_API', page_orientation: 'P', format: 'html' }}
+          initialValues={{
+            generate_mode: 'single',
+            audience: 'OPS',
+            batch_audiences: ['EXEC', 'OPS', 'DEV'],
+            industry_profile: 'GENERAL',
+            report_type: 'DAILY',
+            content_scope: 'WAF_API',
+            page_orientation: 'P',
+            format: 'html',
+          }}
           onFinish={submitCreate}
         >
+          <Form.Item name="generate_mode" label="生成模式">
+            <Radio.Group
+              optionType="button"
+              options={[
+                { value: 'single', label: '单视角生成' },
+                { value: 'batch', label: '一键生成多套视角' },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item
+            noStyle
+            shouldUpdate={(prev, cur) =>
+              prev.generate_mode !== cur.generate_mode || prev.audience !== cur.audience
+            }
+          >
+            {({ getFieldValue }) =>
+              getFieldValue('generate_mode') === 'batch' ? (
+                <Form.Item
+                  name="batch_audiences"
+                  label="选择需要同时生成的报告视角（每个视角独立生成一份报告）"
+                  rules={[{ required: true, message: '请至少选择一个报告视角' }]}
+                >
+                  <Checkbox.Group options={AUDIENCE_OPTIONS} />
+                </Form.Item>
+              ) : (
+                <>
+                  <Form.Item name="audience" label="报告视角" rules={[{ required: true }]}>
+                    <Radio.Group options={AUDIENCE_OPTIONS} optionType="button" />
+                  </Form.Item>
+                  {(() => {
+                    const meta = REPORT_AUDIENCE_META[getFieldValue('audience') || 'OPS']
+                    return meta ? (
+                      <Alert
+                        type="info"
+                        showIcon
+                        style={{ marginBottom: 16 }}
+                        message={meta.desc}
+                        description={meta.tip}
+                      />
+                    ) : null
+                  })()}
+                </>
+              )
+            }
+          </Form.Item>
+          <Form.Item noStyle shouldUpdate={(prev, cur) => prev.industry_profile !== cur.industry_profile}>
+            {({ getFieldValue }) => {
+              const indMeta = REPORT_INDUSTRY_META[getFieldValue('industry_profile') || 'GENERAL']
+              return (
+                <Form.Item
+                  name="industry_profile"
+                  label="行业属性（适配合规对标口径、评分权重与流转标注）"
+                  rules={[{ required: true }]}
+                  extra={indMeta?.desc}
+                >
+                  <Select options={INDUSTRY_OPTIONS} />
+                </Form.Item>
+              )
+            }}
+          </Form.Item>
           <Form.Item name="report_type" label="报告类型" rules={[{ required: true }]}>
             <Radio.Group
               options={Object.entries(REPORT_TYPE_META).map(([value, meta]) => ({ value, label: meta.label }))}

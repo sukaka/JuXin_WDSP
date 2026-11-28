@@ -53,6 +53,8 @@ func (s *Scheduler) fireDue(ctx context.Context) {
 	}
 	job := &Job{
 		ReportType:       sch.JobReportType(),
+		Audience:         NormalizeAudience(sch.Audience),
+		IndustryProfile:  NormalizeIndustryProfile(sch.IndustryProfile),
 		ContentScope:     sch.ContentScope,
 		IncludeAPIAssets: sch.IncludeAPIAssets,
 		PageOrientation:  sch.PageOrientation,

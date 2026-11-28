@@ -253,7 +253,7 @@ func (s *Store) DeleteTemplate(ctx context.Context, id uuid.UUID) error {
 
 // ---------- 报告任务 ----------
 
-const jobColumns = `id, report_type, content_scope, time_range_start, time_range_end, application_ids, template_id, schedule_id,
+const jobColumns = `id, report_type, audience, industry_profile, content_scope, time_range_start, time_range_end, application_ids, template_id, schedule_id,
 	include_api_assets, page_orientation, status, progress, requested_by, requested_at, started_at, finished_at,
 	file_reference, file_hash, file_format, file_size, report_no,
 	failure_code, failure_message, request_id`
@@ -261,7 +261,7 @@ const jobColumns = `id, report_type, content_scope, time_range_start, time_range
 func scanJob(row pgx.Row) (*Job, error) {
 	var j Job
 	var appIDs []byte
-	err := row.Scan(&j.ID, &j.ReportType, &j.ContentScope, &j.Start, &j.End, &appIDs, &j.TemplateID, &j.ScheduleID,
+	err := row.Scan(&j.ID, &j.ReportType, &j.Audience, &j.IndustryProfile, &j.ContentScope, &j.Start, &j.End, &appIDs, &j.TemplateID, &j.ScheduleID,
 		&j.IncludeAPIAssets, &j.PageOrientation, &j.Status, &j.Progress, &j.RequestedBy, &j.RequestedAt, &j.StartedAt, &j.FinishedAt,
 		&j.FileReference, &j.FileHash, &j.FileFormat, &j.FileSize, &j.ReportNo,
 		&j.FailureCode, &j.FailureMessage, &j.RequestID)
@@ -281,6 +281,12 @@ func (s *Store) CreateJob(ctx context.Context, j *Job) error {
 	if !validReportType(j.ReportType) {
 		return fmt.Errorf("%w: 无效的报告类型", ErrInvalidInput)
 	}
+	if !validAudience(j.Audience) {
+		return fmt.Errorf("%w: 无效的报告视角", ErrInvalidInput)
+	}
+	if !validIndustryProfile(j.IndustryProfile) {
+		return fmt.Errorf("%w: 无效的行业属性", ErrInvalidInput)
+	}
 	if !validFormat(j.FileFormat) {
 		return fmt.Errorf("%w: 无效的导出格式", ErrInvalidInput)
 	}
@@ -293,11 +299,11 @@ func (s *Store) CreateJob(ctx context.Context, j *Job) error {
 		appIDs = b
 	}
 	return s.db.QueryRow(ctx, `
-INSERT INTO report_jobs (report_type, content_scope, time_range_start, time_range_end, application_ids,
+INSERT INTO report_jobs (report_type, audience, industry_profile, content_scope, time_range_start, time_range_end, application_ids,
 	template_id, schedule_id, include_api_assets, page_orientation, status, requested_by, file_format, request_id)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'PENDING',$10,$11,$12)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'PENDING',$12,$13,$14)
 RETURNING id, requested_at`,
-		j.ReportType, j.ContentScope, j.Start, j.End, appIDs, j.TemplateID, j.ScheduleID, j.IncludeAPIAssets, j.PageOrientation, j.RequestedBy, j.FileFormat, j.RequestID).
+		j.ReportType, j.Audience, j.IndustryProfile, j.ContentScope, j.Start, j.End, appIDs, j.TemplateID, j.ScheduleID, j.IncludeAPIAssets, j.PageOrientation, j.RequestedBy, j.FileFormat, j.RequestID).
 		Scan(&j.ID, &j.RequestedAt)
 }
 
@@ -316,6 +322,12 @@ func (s *Store) GetJob(ctx context.Context, id uuid.UUID) (*Job, error) {
 
 // ListJobs 分页查询任务（按类型/状态过滤）。
 func (s *Store) ListJobs(ctx context.Context, reportType, status string, page, pageSize int) ([]Job, int64, error) {
+	return s.ListJobsFiltered(ctx, reportType, "", status, page, pageSize)
+}
+
+// ListJobsFiltered 分页查询任务（按类型/受众视角/状态过滤）。
+// 筛选 COMPREHENSIVE 时一并匹配空串历史兼容记录。
+func (s *Store) ListJobsFiltered(ctx context.Context, reportType, audience, status string, page, pageSize int) ([]Job, int64, error) {
 	if page <= 0 {
 		page = 1
 	}
@@ -328,6 +340,15 @@ func (s *Store) ListJobs(ctx context.Context, reportType, status string, page, p
 	if reportType != "" {
 		where += fmt.Sprintf(" AND report_type = $%d", idx)
 		args = append(args, reportType)
+		idx++
+	}
+	if audience != "" {
+		if audience == AudienceComprehensive {
+			where += fmt.Sprintf(" AND audience IN ('', $%d)", idx)
+		} else {
+			where += fmt.Sprintf(" AND audience = $%d", idx)
+		}
+		args = append(args, audience)
 		idx++
 	}
 	if status != "" {
@@ -490,17 +511,19 @@ INSERT INTO report_archives (report_job_id, archived_by, note) VALUES ($1, $2, $
 
 // ArchiveItem 归档列表条目（report_archives JOIN report_jobs）。
 type ArchiveItem struct {
-	ArchiveID   uuid.UUID `json:"archive_id"`
-	ReportJobID uuid.UUID `json:"report_job_id"`
-	ReportNo    string    `json:"report_no"`
-	ReportType  string    `json:"report_type"`
-	Status      string    `json:"status"`
-	FileFormat  string    `json:"file_format"`
-	FileHash    string    `json:"file_hash"`
-	FileSize    int64     `json:"file_size"`
-	ArchivedAt  time.Time `json:"archived_at"`
-	Note        string    `json:"note"`
-	ArchivedBy  string    `json:"archived_by"`
+	ArchiveID       uuid.UUID `json:"archive_id"`
+	ReportJobID     uuid.UUID `json:"report_job_id"`
+	ReportNo        string    `json:"report_no"`
+	ReportType      string    `json:"report_type"`
+	Audience        string    `json:"audience"`
+	IndustryProfile string    `json:"industry_profile"`
+	Status          string    `json:"status"`
+	FileFormat      string    `json:"file_format"`
+	FileHash        string    `json:"file_hash"`
+	FileSize        int64     `json:"file_size"`
+	ArchivedAt      time.Time `json:"archived_at"`
+	Note            string    `json:"note"`
+	ArchivedBy      string    `json:"archived_by"`
 }
 
 // ListArchives 分页查询报告归档（JOIN report_jobs 取报告信息，LEFT JOIN users 取归档人）。
@@ -516,7 +539,7 @@ func (s *Store) ListArchives(ctx context.Context, page, pageSize int) ([]Archive
 		return nil, 0, err
 	}
 	rows, err := s.db.Query(ctx, `
-SELECT a.id, a.report_job_id, j.report_no, j.report_type, j.status,
+SELECT a.id, a.report_job_id, j.report_no, j.report_type, j.audience, j.industry_profile, j.status,
        j.file_format, j.file_hash, j.file_size,
        a.archived_at, a.note, COALESCE(u.username, '')
 FROM report_archives a
@@ -531,7 +554,7 @@ ORDER BY a.archived_at DESC LIMIT $1 OFFSET $2`, pageSize, (page-1)*pageSize)
 	for rows.Next() {
 		var it ArchiveItem
 		var jobID *uuid.UUID
-		if err := rows.Scan(&it.ArchiveID, &jobID, &it.ReportNo, &it.ReportType, &it.Status,
+		if err := rows.Scan(&it.ArchiveID, &jobID, &it.ReportNo, &it.ReportType, &it.Audience, &it.IndustryProfile, &it.Status,
 			&it.FileFormat, &it.FileHash, &it.FileSize,
 			&it.ArchivedAt, &it.Note, &it.ArchivedBy); err != nil {
 			return nil, 0, err

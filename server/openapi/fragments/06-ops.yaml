@@ -168,6 +168,11 @@ paths:
           required: false
           schema: {type: string, enum: [DAILY, WEEKLY, MONTHLY, CUSTOM]}
           description: 按报告类型过滤
+        - name: audience
+          in: query
+          required: false
+          schema: {type: string, enum: [COMPREHENSIVE, DEV, OPS, EXEC]}
+          description: 按报告受众视角过滤（综合完整版/客户研发整改版/安全运维运营版/领导决策专报）
         - name: status
           in: query
           required: false
@@ -2562,6 +2567,9 @@ components:
       properties:
         id: {type: string, format: uuid}
         report_type: {type: string, enum: [DAILY, WEEKLY, MONTHLY, CUSTOM], description: 报告类型}
+        audience: {type: string, enum: ['', COMPREHENSIVE, DEV, OPS, EXEC], description: 报告受众视角（综合完整版/客户研发整改版/安全运维运营版/领导决策专报；空串兼容历史任务）}
+        industry_profile: {type: string, enum: ['', GENERAL, FINANCE, ENERGY, PUBLIC_SECURITY, DEFENSE], description: 行业属性（通用国企政企/金融/能源电力/公安政务/军工国防）}
+        content_scope: {type: string, enum: ['', WAF, API, WAF_API], description: 内容范围}
         time_range_start: {type: string, format: date-time, description: 统计时间范围起点}
         time_range_end: {type: string, format: date-time, description: 统计时间范围终点}
         application_ids:
@@ -2612,6 +2620,11 @@ components:
       required: [report_type]
       properties:
         report_type: {type: string, enum: [DAILY, WEEKLY, MONTHLY, CUSTOM], description: 报告类型}
+        audience: {type: string, enum: [COMPREHENSIVE, DEV, OPS, EXEC], default: COMPREHENSIVE, description: 报告受众视角（COMPREHENSIVE 综合完整版 / DEV 客户研发整改版 / OPS 安全运维运营版 / EXEC 领导决策专报）}
+        industry_profile: {type: string, enum: [GENERAL, FINANCE, ENERGY, PUBLIC_SECURITY, DEFENSE], default: GENERAL, description: 行业属性（GENERAL 通用国企政企 / FINANCE 金融 / ENERGY 能源电力 / PUBLIC_SECURITY 公安政务 / DEFENSE 军工国防）}
+        content_scope: {type: string, enum: [WAF, API, WAF_API], default: WAF_API, description: 内容范围}
+        include_api_assets: {type: boolean, description: 是否包含全量 API 资产清单}
+        page_orientation: {type: string, enum: [P, L], default: P, description: 纸张方向（PDF/Word 生效）}
         start_time: {type: string, format: date-time, nullable: true, description: 统计起点（RFC3339；CUSTOM 必填）}
         end_time: {type: string, format: date-time, nullable: true, description: 统计终点（RFC3339；CUSTOM 必填）}
         application_ids:
@@ -2628,6 +2641,8 @@ components:
         report_job_id: {type: string, format: uuid, description: 关联报告任务 ID}
         report_no: {type: string, description: 报告编号}
         report_type: {type: string, enum: [DAILY, WEEKLY, MONTHLY, CUSTOM]}
+        audience: {type: string, enum: ['', COMPREHENSIVE, DEV, OPS, EXEC], description: 报告受众视角}
+        industry_profile: {type: string, enum: ['', GENERAL, FINANCE, ENERGY, PUBLIC_SECURITY, DEFENSE], description: 行业属性}
         status: {type: string, description: 报告任务状态}
         file_format: {type: string, enum: [html, pdf, docx], description: 导出格式}
         file_hash: {type: string, description: 报告文件 sha256}
@@ -3236,6 +3251,8 @@ components:
         name: {type: string, description: 计划名称（≤64 字符）}
         report_type: {type: string, enum: [DAILY, WEEKLY, MONTHLY], description: 周期类型}
         api_report_type: {type: string, enum: ['', API_ASSET, API_RISK, API_WEAK, API_SENS], description: 可选 API 专项报告类型；空串为普通周期报告，选择时内容范围必须为 API}
+        audience: {type: string, enum: [COMPREHENSIVE, DEV, OPS, EXEC], description: 报告受众视角（API 专项报告仅支持 COMPREHENSIVE）}
+        industry_profile: {type: string, enum: [GENERAL, FINANCE, ENERGY, PUBLIC_SECURITY, DEFENSE], description: 行业属性}
         content_scope: {type: string, enum: [WAF, API, WAF_API], description: 内容范围}
         application_ids:
           type: array
@@ -3272,6 +3289,8 @@ components:
         name: {type: string, description: 计划名称（必填，≤64 字符）}
         report_type: {type: string, enum: [DAILY, WEEKLY, MONTHLY], description: 周期类型}
         api_report_type: {type: string, enum: ['', API_ASSET, API_RISK, API_WEAK, API_SENS], description: 可选 API 专项报告类型；空串为普通周期报告，选择时内容范围必须为 API}
+        audience: {type: string, enum: [COMPREHENSIVE, DEV, OPS, EXEC], default: COMPREHENSIVE, description: 报告受众视角}
+        industry_profile: {type: string, enum: [GENERAL, FINANCE, ENERGY, PUBLIC_SECURITY, DEFENSE], default: GENERAL, description: 行业属性}
         content_scope: {type: string, enum: [WAF, API, WAF_API], description: 内容范围（含 API 需环境启用 API 动态防护）}
         application_ids:
           type: array

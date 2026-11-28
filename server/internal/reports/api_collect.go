@@ -328,12 +328,14 @@ FROM api_weaknesses WHERE TRUE`+sub, ovArgs...).
 		return fmt.Errorf("collect api weakness overview: %w", err)
 	}
 
-	// 超期未修（期限早于报告期末且状态未闭环）
+	// 超期未修（期限早于报告期末且状态未闭环）及未认证敏感接口未闭环数
 	odArgs := append([]interface{}{d.RangeEnd, weaknessOpenStatuses}, subArgs...)
 	if err := c.db.QueryRow(ctx, `
-SELECT count(*) FROM api_weaknesses
-WHERE due_date IS NOT NULL AND due_date < $1 AND status = ANY($2)`+sub,
-		odArgs...).Scan(&r.OverdueOpen); err != nil {
+SELECT count(*) FILTER (WHERE due_date IS NOT NULL AND due_date < $1),
+       count(*) FILTER (WHERE weakness_code = 'UNAUTHENTICATED_SENSITIVE_API')
+FROM api_weaknesses
+WHERE status = ANY($2)`+sub,
+		odArgs...).Scan(&r.OverdueOpen, &d.UnauthSensitiveCount); err != nil {
 		return fmt.Errorf("collect api weakness overdue: %w", err)
 	}
 

@@ -2347,10 +2347,15 @@ export type ReportJobStatus =
   | 'CANCELLED'
 
 /** 报告任务 */
+export type ReportAudience = 'COMPREHENSIVE' | 'DEV' | 'OPS' | 'EXEC'
+export type ReportIndustryProfile = 'GENERAL' | 'FINANCE' | 'ENERGY' | 'PUBLIC_SECURITY' | 'DEFENSE'
+
 export interface ReportJobItem {
   id: string
   report_no?: string
   report_type: ReportType
+  audience?: ReportAudience | ''
+  industry_profile?: ReportIndustryProfile | ''
   content_scope?: ReportContentScope
   time_range_start: string
   time_range_end: string
@@ -2399,6 +2404,8 @@ export interface ReportArchiveItem {
   report_job_id: string
   report_no?: string
   report_type?: string
+  audience?: ReportAudience | ''
+  industry_profile?: ReportIndustryProfile | ''
   status?: string
   file_format?: string
   file_hash?: string
@@ -3432,6 +3439,8 @@ export interface ReportScheduleItem {
   name: string
   report_type: ReportScheduleType
   api_report_type?: string
+  audience?: ReportAudience | ''
+  industry_profile?: ReportIndustryProfile | ''
   content_scope?: ReportContentScope
   application_ids?: string[] | null
   template_id?: string | null

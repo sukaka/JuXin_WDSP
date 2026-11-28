@@ -331,7 +331,9 @@ func showAPIPart(tpl *Template, data *ReportData) bool {
 type Job struct {
 	ID               uuid.UUID   `json:"id"`
 	ReportType       string      `json:"report_type"`
-	ContentScope     string      `json:"content_scope"` // WAF / API / WAF_API（空为兼容值 WAF_API）
+	Audience         string      `json:"audience"`         // COMPREHENSIVE / DEV / OPS / EXEC（空为兼容值 COMPREHENSIVE）
+	IndustryProfile  string      `json:"industry_profile"` // GENERAL / FINANCE / ENERGY / PUBLIC_SECURITY / DEFENSE
+	ContentScope     string      `json:"content_scope"`    // WAF / API / WAF_API（空为兼容值 WAF_API）
 	Start            time.Time   `json:"time_range_start"`
 	End              time.Time   `json:"time_range_end"`
 	ApplicationIDs   []uuid.UUID `json:"application_ids"`

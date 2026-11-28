@@ -203,4 +203,47 @@ describe('ReportSchedulesPanel', () => {
       })
     })
   })
+
+  it('支持为定时计划配置领导决策专报视角与金融行业属性', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AntdApp>
+          <ReportSchedulesPanel />
+        </AntdApp>
+      </QueryClientProvider>,
+    )
+    await screen.findByText('风险周报计划')
+    fireEvent.click(screen.getByRole('button', { name: /新建定时计划/ }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(await screen.findByLabelText('计划名称'), {
+      target: { value: '金融领导周报' },
+    })
+    fireEvent.click(screen.getByRole('radio', { name: '领导决策专报' }))
+    const indSelect = screen.getByLabelText('行业属性')
+    fireEvent.mouseDown(indSelect)
+    const finOpt = await screen.findByText('金融行业', {
+      selector: '.ant-select-item-option-content',
+    })
+    fireEvent.click(finOpt)
+
+    const confirmButton = dialog.querySelector(
+      '.ant-modal-footer .ant-btn-primary',
+    ) as HTMLElement
+    fireEvent.click(confirmButton)
+
+    await waitFor(() => {
+      const call = (fetch as Mock).mock.calls.find(
+        (entry) => (entry[1] as RequestInit | undefined)?.method === 'POST',
+      )
+      expect(call).toBeTruthy()
+      expect(JSON.parse(String((call![1] as RequestInit).body))).toMatchObject({
+        name: '金融领导周报',
+        audience: 'EXEC',
+        industry_profile: 'FINANCE',
+      })
+    })
+  })
 })

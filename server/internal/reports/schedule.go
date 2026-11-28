@@ -18,7 +18,9 @@ type ReportSchedule struct {
 	Name             string      `json:"name"`
 	ReportType       string      `json:"report_type"` // DAILY / WEEKLY / MONTHLY
 	APIReportType    string      `json:"api_report_type"`
-	ContentScope     string      `json:"content_scope"` // WAF / API / WAF_API
+	Audience         string      `json:"audience"`         // COMPREHENSIVE / DEV / OPS / EXEC
+	IndustryProfile  string      `json:"industry_profile"` // GENERAL / FINANCE / ENERGY / PUBLIC_SECURITY / DEFENSE
+	ContentScope     string      `json:"content_scope"`    // WAF / API / WAF_API
 	ApplicationIDs   []uuid.UUID `json:"application_ids"`
 	TemplateID       *uuid.UUID  `json:"template_id"`
 	FileFormat       string      `json:"file_format"`
@@ -73,12 +75,23 @@ func (s *ReportSchedule) Validate() error {
 		return fmt.Errorf("%w: 无效的内容范围（WAF/API/WAF_API）", ErrInvalidInput)
 	}
 	s.ContentScope = NormalizeContentScope(s.ContentScope)
+	if !validAudience(s.Audience) {
+		return fmt.Errorf("%w: 无效的报告视角（COMPREHENSIVE/DEV/OPS/EXEC）", ErrInvalidInput)
+	}
+	s.Audience = NormalizeAudience(s.Audience)
+	if !validIndustryProfile(s.IndustryProfile) {
+		return fmt.Errorf("%w: 无效的行业属性（GENERAL/FINANCE/ENERGY/PUBLIC_SECURITY/DEFENSE）", ErrInvalidInput)
+	}
+	s.IndustryProfile = NormalizeIndustryProfile(s.IndustryProfile)
 	if s.APIReportType != "" {
 		if !IsAPIReportType(s.APIReportType) {
 			return fmt.Errorf("%w: 无效的 API 专项报告类型", ErrInvalidInput)
 		}
 		if s.ContentScope != ScopeAPI {
 			return fmt.Errorf("%w: API 专项报告的内容范围必须为 API", ErrInvalidInput)
+		}
+		if s.Audience != AudienceComprehensive {
+			return fmt.Errorf("%w: API 专项报告仅支持综合完整版视角", ErrInvalidInput)
 		}
 	}
 	if !validFormat(s.FileFormat) {

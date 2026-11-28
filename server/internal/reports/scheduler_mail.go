@@ -52,13 +52,14 @@ func (g *Generator) sendReportMail(ctx context.Context, sch *ReportSchedule, job
 	if err != nil {
 		return fmt.Errorf("读取报告文件失败: %w", err)
 	}
-	subject := fmt.Sprintf("安全报告 %s（%s）", reportNo,
+	subject := fmt.Sprintf("安全报告 %s [%s]（%s）", reportNo, AudienceName(job.Audience),
 		job.Start.UTC().Format("2006-01-02")+" 至 "+job.End.UTC().Format("2006-01-02"))
 	body := fmt.Sprintf(
 		"计划「%s」的定时报告已生成，详见附件。\n\n"+
-			"报告编号：%s\n报告类型：%s\n统计周期：%s 至 %s（UTC）\n内容范围：%s\n文件格式：%s（%s）\n生成时间：%s（UTC）\n\n"+
+			"报告编号：%s\n报告视角：%s\n适用行业：%s\n报告类型：%s\n统计周期：%s 至 %s（UTC）\n内容范围：%s\n文件格式：%s（%s）\n生成时间：%s（UTC）\n\n"+
 			"本邮件由九章安全系统自动发送，请勿直接回复。",
-		sch.Name, reportNo, ReportTypeName(job.ReportType),
+		sch.Name, reportNo, AudienceName(job.Audience), IndustryProfileName(job.IndustryProfile),
+		ReportTypeName(job.ReportType),
 		job.Start.UTC().Format("2006-01-02"), job.End.UTC().Format("2006-01-02"),
 		ContentScopeName(job.ContentScope), fileName, formatSize(int64(len(content))),
 		time.Now().UTC().Format("2006-01-02 15:04"))

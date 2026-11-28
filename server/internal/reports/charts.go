@@ -168,6 +168,7 @@ func newChartBuilder(fontPath string) (*chartBuilder, error) {
 }
 
 // BuildMainCharts 构建主报告图表集。data 为 nil 或字体不可用时返回空集合。
+// 按受众视角差异化构图：EXEC 仅构建宏观决策图（使用业务译名），DEV 聚焦风险分布图，OPS/COMPREHENSIVE 全量。
 func BuildMainCharts(data *ReportData, fontPath string) (*MainCharts, error) {
 	b, err := newChartBuilder(fontPath)
 	if err != nil {
@@ -177,25 +178,52 @@ func BuildMainCharts(data *ReportData, fontPath string) (*MainCharts, error) {
 	if data == nil || !b.fontOK {
 		return mc, nil
 	}
-	renderers := []struct {
+	type chartSpec struct {
 		dst **ChartImage
 		fn  func() (*ChartImage, error)
-	}{
-		{&mc.Traffic, func() (*ChartImage, error) { return b.line("请求流量趋势", data.RequestsTrend, "请求数") }},
-		{&mc.AttackTrend, func() (*ChartImage, error) { return b.line("攻击趋势", data.AttackTrend, "事件数") }},
-		{&mc.AttackTypes, func() (*ChartImage, error) {
-			return b.pie("攻击类型分布", data.AttackTypes, AttackTypeName)
-		}},
-		{&mc.Severity, func() (*ChartImage, error) { return b.pie("严重度分布", data.SeverityDist, SeverityName) }},
-		{&mc.AttackHours, func() (*ChartImage, error) { return b.bar("攻击时段分布", data.AttackHours, nil) }},
-		{&mc.SourceIPs, func() (*ChartImage, error) { return b.hbar("攻击源IP TOP10", data.TopSourceIPs, nil) }},
-		{&mc.SourceGeo, func() (*ChartImage, error) { return b.pie("攻击源地区分布", data.SourceGeo, nil) }},
-		{&mc.AttackedApps, func() (*ChartImage, error) {
-			return b.hbar("被攻击应用 TOP10", data.AttackedApps, nil)
-		}},
-		{&mc.TargetPaths, func() (*ChartImage, error) {
-			return b.hbar("被攻击路径 TOP10", data.TargetPaths, nil)
-		}},
+	}
+	var renderers []chartSpec
+	switch NormalizeAudience(data.Audience) {
+	case AudienceExec:
+		renderers = []chartSpec{
+			{&mc.AttackTrend, func() (*ChartImage, error) { return b.line("外部威胁态势趋势", data.AttackTrend, "攻击事件数") }},
+			{&mc.AttackTypes, func() (*ChartImage, error) {
+				return b.pie("主要安全威胁分类分布", data.AttackTypes, ExecAttackTypeName)
+			}},
+			{&mc.AttackedApps, func() (*ChartImage, error) {
+				return b.hbar("重点受攻业务系统 TOP10", data.AttackedApps, nil)
+			}},
+		}
+	case AudienceDev:
+		renderers = []chartSpec{
+			{&mc.AttackTypes, func() (*ChartImage, error) {
+				return b.pie("Web 风险攻击类型分布", data.AttackTypes, AttackTypeName)
+			}},
+			{&mc.TargetPaths, func() (*ChartImage, error) {
+				return b.hbar("高频受攻击接口路径 TOP10", data.TargetPaths, nil)
+			}},
+			{&mc.AttackedApps, func() (*ChartImage, error) {
+				return b.hbar("受攻击业务应用 TOP10", data.AttackedApps, nil)
+			}},
+		}
+	default: // OPS / COMPREHENSIVE
+		renderers = []chartSpec{
+			{&mc.Traffic, func() (*ChartImage, error) { return b.line("请求流量趋势", data.RequestsTrend, "请求数") }},
+			{&mc.AttackTrend, func() (*ChartImage, error) { return b.line("攻击趋势", data.AttackTrend, "事件数") }},
+			{&mc.AttackTypes, func() (*ChartImage, error) {
+				return b.pie("攻击类型分布", data.AttackTypes, AttackTypeName)
+			}},
+			{&mc.Severity, func() (*ChartImage, error) { return b.pie("严重度分布", data.SeverityDist, SeverityName) }},
+			{&mc.AttackHours, func() (*ChartImage, error) { return b.bar("攻击时段分布", data.AttackHours, nil) }},
+			{&mc.SourceIPs, func() (*ChartImage, error) { return b.hbar("攻击源IP TOP10", data.TopSourceIPs, nil) }},
+			{&mc.SourceGeo, func() (*ChartImage, error) { return b.pie("攻击源地区分布", data.SourceGeo, nil) }},
+			{&mc.AttackedApps, func() (*ChartImage, error) {
+				return b.hbar("被攻击应用 TOP10", data.AttackedApps, nil)
+			}},
+			{&mc.TargetPaths, func() (*ChartImage, error) {
+				return b.hbar("被攻击路径 TOP10", data.TargetPaths, nil)
+			}},
+		}
 	}
 	for _, r := range renderers {
 		img, err := r.fn()

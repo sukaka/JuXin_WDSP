@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { Mock } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { App as AntdApp } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -124,5 +125,56 @@ describe('ReportsPage 删除显隐（delete_own / delete_all）', () => {
     expect(screen.queryByRole('button', { name: /^删\s*除$/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /批量删除/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+  })
+})
+
+describe('ReportsPage 多视角与行业属性创建', () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      user: makeUser(['reports.read', 'reports.create']),
+      csrfToken: null,
+      initialized: true,
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('/reports') && init?.method === 'POST') {
+          return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: { report: ownJob } }))
+        }
+        if (url.includes('/report-templates') || url.includes('/applications')) {
+          return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: { items: [], page: 1, page_size: 100, total: 0 } }))
+        }
+        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }))
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('创建弹窗默认选中 OPS 安全运维运营版，并支持一键同时生成三套分众报告', async () => {
+    renderPage()
+    await waitRowsRendered()
+    fireEvent.click(screen.getByRole('button', { name: /创建报告/ }))
+    const dialog = await screen.findByRole('dialog')
+
+    // 默认选中 OPS 安全运维运营版
+    expect(screen.getByRole('radio', { name: '安全运维运营版' })).toBeChecked()
+
+    // 切换至「一键生成多套视角」并直接提交，默认同时创建 EXEC + OPS + DEV 三份任务
+    fireEvent.click(screen.getByRole('radio', { name: '一键生成多套视角' }))
+    const okBtn = dialog.querySelector('.ant-modal-footer .ant-btn-primary') as HTMLElement
+    fireEvent.click(okBtn)
+
+    await waitFor(() => {
+      const postBodies = (fetch as Mock).mock.calls
+        .filter((c) => String(c[0]).includes('/reports') && (c[1] as RequestInit | undefined)?.method === 'POST')
+        .map((c) => JSON.parse(String((c[1] as RequestInit).body)))
+      expect(postBodies).toHaveLength(3)
+      expect(postBodies.map((b) => b.audience).sort()).toEqual(['DEV', 'EXEC', 'OPS'])
+      expect(postBodies.every((b) => b.industry_profile === 'GENERAL')).toBe(true)
+    })
   })
 })

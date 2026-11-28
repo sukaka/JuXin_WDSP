@@ -9,7 +9,12 @@ import RecordDetailDrawer from '../../components/RecordDetailDrawer'
 import StatusTag from '../../components/StatusTag'
 import { formatBytes, formatDateTime } from '../../utils/format'
 import { truncateHash } from '../../utils/stage3'
-import { REPORT_FORMAT_META, REPORT_TYPE_META } from '../../utils/stage6'
+import {
+  REPORT_AUDIENCE_META,
+  REPORT_FORMAT_META,
+  REPORT_INDUSTRY_META,
+  REPORT_TYPE_META,
+} from '../../utils/stage6'
 import type { ReportArchiveItem } from '../../types'
 
 /** 报告归档：只读归档记录列表（引用报告编号） */
@@ -30,6 +35,22 @@ export default function ReportArchivesPage() {
       width: 200,
       ellipsis: true,
       render: (v: string, record) => v || record.report_job_id.slice(0, 8),
+    },
+    {
+      title: '视角 / 行业',
+      dataIndex: 'audience',
+      width: 185,
+      render: (v: string, record) => {
+        const aud = v || 'COMPREHENSIVE'
+        const ind = record.industry_profile || 'GENERAL'
+        const indMeta = REPORT_INDUSTRY_META[ind]
+        return (
+          <Space size={4} wrap>
+            <StatusTag value={aud} map={REPORT_AUDIENCE_META} />
+            {ind !== 'GENERAL' && indMeta && <Tag color={indMeta.color}>{indMeta.label}</Tag>}
+          </Space>
+        )
+      },
     },
     {
       title: '类型',

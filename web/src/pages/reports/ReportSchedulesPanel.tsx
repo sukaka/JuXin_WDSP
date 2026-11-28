@@ -36,15 +36,24 @@ import { formatDateTime } from '../../utils/format'
 import { hasPermission } from '../../utils/permission'
 import {
   CONTENT_SCOPE_META,
+  REPORT_AUDIENCE_META,
   REPORT_FORMAT_META,
+  REPORT_INDUSTRY_META,
   REPORT_TYPE_META,
 } from '../../utils/stage6'
-import type { ReportScheduleItem, ReportScheduleType } from '../../types'
+import type {
+  ReportAudience,
+  ReportIndustryProfile,
+  ReportScheduleItem,
+  ReportScheduleType,
+} from '../../types'
 
 interface ScheduleFormValues {
   name: string
   report_type: ReportScheduleType
   api_report_type?: string
+  audience: ReportAudience
+  industry_profile: ReportIndustryProfile
   content_scope: string
   application_ids?: string[]
   template_id?: string
@@ -58,6 +67,15 @@ interface ScheduleFormValues {
   emails?: string[]
   enabled: boolean
 }
+
+const SCHEDULE_AUDIENCE_OPTIONS: { value: ReportAudience; label: string }[] = (
+  ['OPS', 'EXEC', 'DEV', 'COMPREHENSIVE'] as ReportAudience[]
+).map((value) => ({ value, label: REPORT_AUDIENCE_META[value].label }))
+
+const SCHEDULE_INDUSTRY_OPTIONS = Object.entries(REPORT_INDUSTRY_META).map(([value, meta]) => ({
+  value,
+  label: meta.label,
+}))
 
 const WEEKDAY_OPTIONS = [
   { value: 1, label: '周一' },
@@ -192,6 +210,8 @@ export default function ReportSchedulesPanel() {
         name: record.name,
         report_type: record.report_type,
         api_report_type: record.api_report_type || '',
+        audience: (record.audience || 'COMPREHENSIVE') as ReportAudience,
+        industry_profile: (record.industry_profile || 'GENERAL') as ReportIndustryProfile,
         content_scope: record.content_scope ?? 'WAF_API',
         application_ids: record.application_ids ?? undefined,
         template_id: record.template_id ?? undefined,
@@ -221,6 +241,8 @@ export default function ReportSchedulesPanel() {
       name: record.name,
       report_type: record.report_type,
       api_report_type: record.api_report_type || '',
+      audience: (record.audience || 'COMPREHENSIVE') as ReportAudience,
+      industry_profile: (record.industry_profile || 'GENERAL') as ReportIndustryProfile,
       content_scope: record.content_scope ?? 'WAF_API',
       application_ids: record.application_ids ?? undefined,
       template_id: record.template_id ?? undefined,
@@ -238,10 +260,13 @@ export default function ReportSchedulesPanel() {
   }
 
   const submit = (values: ScheduleFormValues) => {
+    const apiType = values.api_report_type || ''
     const body: SaveReportScheduleBody = {
       name: values.name,
       report_type: values.report_type,
-      api_report_type: values.api_report_type || '',
+      api_report_type: apiType,
+      audience: apiType ? 'COMPREHENSIVE' : values.audience || 'OPS',
+      industry_profile: values.industry_profile || 'GENERAL',
       content_scope: values.content_scope,
       application_ids: values.application_ids?.length
         ? values.application_ids
@@ -279,6 +304,22 @@ export default function ReportSchedulesPanel() {
 
   const columns: ColumnsType<ReportScheduleItem> = [
     { title: '名称', dataIndex: 'name', width: 150, ellipsis: true },
+    {
+      title: '视角 / 行业',
+      dataIndex: 'audience',
+      width: 190,
+      render: (v: string, record) => {
+        const aud = v || 'COMPREHENSIVE'
+        const ind = record.industry_profile || 'GENERAL'
+        const indMeta = REPORT_INDUSTRY_META[ind]
+        return (
+          <Space size={4} wrap>
+            <StatusTag value={aud} map={REPORT_AUDIENCE_META} />
+            {ind !== 'GENERAL' && indMeta && <Tag color={indMeta.color}>{indMeta.label}</Tag>}
+          </Space>
+        )
+      },
+    },
     {
       title: '类型',
       dataIndex: 'report_type',
@@ -477,6 +518,8 @@ export default function ReportSchedulesPanel() {
           layout="vertical"
           initialValues={{
             report_type: 'WEEKLY',
+            audience: 'OPS',
+            industry_profile: 'GENERAL',
             content_scope: 'WAF_API',
             file_format: 'pdf',
             page_orientation: 'P',
@@ -492,6 +535,9 @@ export default function ReportSchedulesPanel() {
             } else if (changed.report_type === 'MONTHLY') {
               form.setFieldValue('day_of_month', normalizeDayOfMonth(form.getFieldValue('day_of_month')))
             }
+            if (changed.api_report_type) {
+              form.setFieldValue('audience', 'COMPREHENSIVE')
+            }
           }}
           onFinish={submit}
         >
@@ -503,6 +549,38 @@ export default function ReportSchedulesPanel() {
             ]}
           >
             <Input placeholder="如：安全周报（管理层）" />
+          </Form.Item>
+          <Form.Item
+            noStyle
+            shouldUpdate={(prev, cur) =>
+              prev.api_report_type !== cur.api_report_type || prev.content_scope !== cur.content_scope
+            }
+          >
+            {({ getFieldValue }) => {
+              const lockedByApiSpecial =
+                getFieldValue('content_scope') === 'API' && Boolean(getFieldValue('api_report_type'))
+              return (
+                <Form.Item
+                  name="audience"
+                  label="报告视角"
+                  rules={[{ required: true }]}
+                  extra={
+                    lockedByApiSpecial
+                      ? 'API 专项报告固定使用综合完整版视角；如需按领导/运维/研发视角推送请留空专项类型'
+                      : '可为领导邮箱、运维组邮箱、研发团队邮箱分别配置对应视角定时计划'
+                  }
+                >
+                  <Radio.Group
+                    disabled={lockedByApiSpecial}
+                    options={SCHEDULE_AUDIENCE_OPTIONS}
+                    optionType="button"
+                  />
+                </Form.Item>
+              )
+            }}
+          </Form.Item>
+          <Form.Item name="industry_profile" label="行业属性" rules={[{ required: true }]}>
+            <Select options={SCHEDULE_INDUSTRY_OPTIONS} />
           </Form.Item>
           <Form.Item
             name="report_type"

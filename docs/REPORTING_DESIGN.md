@@ -19,6 +19,16 @@
 
 内容范围（`content_scope`，迁移 000082）：报告类型固定 DAILY/WEEKLY/MONTHLY/CUSTOM，内容范围独立选择 `WAF`（仅上篇）/ `API`（仅下篇）/ `WAF_API`（全部，缺省；空值为历史任务兼容语义）。`WAF` 采集与渲染均跳过 API 部分；`API` 只采集应用范围 + API 合并数据，渲染时 Web 内容章节经 `tplForScope` 整体关闭（封面/周期/范围/结论等元章节保留），分隔标题改为「API 动态防护」；结论区按范围裁剪。范围含 API 但环境未启用 API 动态防护时创建接口返回 400。API 域专项类型（API_ASSET/RISK/WEAK/SENS）保留接口兼容（不再出现在前端类型选择）。
 
+## 多受众视角与行业属性（迁移 000258）
+
+报告受众视角（`audience`）与行业属性（`industry_profile`）作为独立正交维度挂接在 `report_jobs` 与 `report_schedules`，共用同一套企业品牌模板（`report_templates`），均支持 HTML / PDF / Word 三格式与竖/横向 A4：
+
+- **`EXEC`（领导决策专报）**：面向国企/政企分管领导、信息中心主任与信安委。去除技术黑话，内置确定性 0–100 四维健康评分与红/黄/绿灯、三大底线状态栏（业务连续性 / 防线阻断效能 / 数据与接口合规）、工作成效亮点、≤5 条跨部门红黄牌督办事项清单、技术→业务语言翻译威胁研判、各业务系统责任落实红黑榜（结合 `business_owner` 与 `protection_mode`）、行业定制合规对标核查表及三档分级公文建议（立即督办 / 短期推进 / 长效机制）。
+- **`OPS`（安全运维运营版）**：面向客户安全运维与 SOC 团队（前端创建默认视角）。突出系统组件健康、源站健康与响应耗时（ms）、证书临期预警、发布成功率、系统告警未闭环清单、灾备与当前生效 WAF 规则包状态、观察模式应用核查、高频命中规则运维调优建议（复用 `wafrules.DescribeRule`）、全栈访问控制（CC/黑白名单/URL白名单/L7/Bot/风险/身份封禁/JWT）及分级运维行动清单（紧急处置 / 策略调优 / 例行巡检）。
+- **`DEV`（客户研发整改版）**：面向客户应用研发与承建商开发团队。按 `(应用, 方法, 路径, 攻击类型)` 聚合 Web 风险接口，输出 P0/P1/P2 优先级、未阻断放行预警、消毒后的触发参数位置（`sanitizeMatchedVariable`，严禁携带原始载荷）、命中规则 ID 与关联 CVE/CNNVD，并挂接内置确定性代码级修复与验证知识库（覆盖 30+ Web 攻击类别与全部 13 类 API 弱点及核心运行时发现）；附带含 `request_id` 的脱敏排障线索、应用技术栈高危 CVE 预警、全量未闭环 API 弱点台账及 `api_sensitive_fields` 精确字段结构路径（`structured_path`）。
+- **`COMPREHENSIVE`（综合完整版）**：保留既有 38 章节全量报告，空值兼容历史任务与 API 专项类型。
+- **行业属性（`industry_profile`）**：支持 `GENERAL`（通用国企/政企）、`FINANCE`（金融行业：JR/T 0071、JR/T 0197 等）、`ENERGY`（能源电力：电力行业网安办法、关基保供等）、`PUBLIC_SECURITY`（公安政务：等保 2.0、重保零事故、公民信息防拖库等）、`DEFENSE`（军工国防：国防科工局边界严控、离线自主可控、审慎保密流转标注）。行业属性同步作用于合规对标口径、评分敏感度（如观察模式/敏感数据/连续性加严）、流转密级标注以及研发红线/运维巡检建议。
+
 ## 任务状态机
 
 `PENDING → COLLECTING(10%) → AGGREGATING(40%) → RENDERING(70%) → SUCCESS(100%)`
@@ -152,6 +162,13 @@ gofpdf v2 + 内嵌中文字体 `NotoSansCJKsc-VF.ttf`（OFL 1.1；gofpdf 不支�
 1. `REPORT_FONT_PATH` 或候选路径（`assets/fonts/`、`server/assets/fonts/`、`/app/assets/fonts/`）找到字体 → 完整中文 PDF；
 2. 字体文件缺失/不可读 → 降级 ASCII 摘要 PDF，页面注明使用 HTML 导出查看完整报告（`tr` 剔除非 ASCII 字符）；
 3. 字体存在但解析失败 → 任务失败，`FONT_UNAVAILABLE`。
+
+交付与构建保障（避免因 `.gitignore` 忽略 `server/assets/fonts/*.ttf` 导致干净 worktree 打出缺字体镜像）：
+
+- `server/Dockerfile` 使用显式非通配符 `COPY --chown=jiuzhang:jiuzhang server/assets/fonts/NotoSansCJKsc-VF.ttf /app/assets/fonts/NotoSansCJKsc-VF.ttf`（文件缺失即构建失败；存档用 `.otf` 不打入镜像）并声明 `ENV REPORT_FONT_PATH=/app/assets/fonts/NotoSansCJKsc-VF.ttf`；
+- 生产离线包编排（`ops/offline-package/build.sh`）显式下发 `REPORT_FONT_PATH: /app/assets/fonts/NotoSansCJKsc-VF.ttf`（并在 `build-update-full.sh` 与 `package-runtime-run.sh` 的 Compose 契约断言中强校验）；
+- `build-update-full.sh`、`package-runtime-run.sh`、`ops/upgrade/build-upgrade-pack.sh`（含 `api` 构建时）及 `ops/baremetal/assemble.sh` 在构建前校验仓库内 `server/assets/fonts/NotoSansCJKsc-VF.ttf` 为常规文件且 ≥ 1 MiB；
+- `build.sh` 与 `build-upgrade-pack.sh` 在镜像导出/收录阶段经 `ops/offline-package/verify-image-asset.py`（零外部依赖、跨架构无需 QEMU）校验 `jiuzhang-server` 完整归档内 `app/assets/fonts/NotoSansCJKsc-VF.ttf` 存在、为常规文件、≥ 1 MiB 且未被后续层 whiteout 覆盖删除（层差量裁剪前执行）。
 
 图表 PNG 按 190mm 版宽等比嵌入（900x420px → 190x88.7mm），版面不足整图高度时先换页。表格行数受限（趋势最多 31/62 行后省略号），单元格截断防超长。
 

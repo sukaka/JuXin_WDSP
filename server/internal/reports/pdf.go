@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jung-kurt/gofpdf/v2"
@@ -13,6 +14,49 @@ import (
 // pdfFontFamily 内嵌中文字体族名。
 const pdfFontFamily = "notocjk"
 
+// PDF 版面几何常量（单位：mm）。
+// 关键约束：gofpdf 默认 bMargin=20.0025mm 会早于手动触发线 pageH-20mm 0.0025mm 触发自动分页，
+// 导致双描单元格行撕裂或双跳页。显式设置 autoBreakMargin=13.5mm，为手动控页保留 6.5mm 安全缓冲，
+// 同时让长文本 MultiCell 自动换行仍干净停在页脚线（pageH-12.0mm）之上。
+const (
+	pdfMarginLeft      = 10.0
+	pdfMarginRight     = 10.0
+	pdfMarginTop       = 16.5
+	pdfBottomMargin    = 20.0
+	pdfAutoBreakMargin = 13.5
+	pdfCellMargin      = 1.8
+
+	pdfTableHeaderH = 8.0
+	pdfTableRowH    = 7.5
+	pdfTableFontPt  = 9.0
+	pdfBodyFontPt   = 10.0
+	pdfTitleFontPt  = 13.0
+	pdfTitleH       = 8.5
+	pdfTitlePreGap  = 3.5
+	pdfTitlePostGap = 2.0
+	pdfLineH        = 6.0
+	pdfMaxChartH    = 108.0 // 横向 A4 限高，避免单图占满整页并允许标题+图表+摘要表同页排布
+)
+
+// PDF 视觉配色（与 render.go HTML 样式保持一致）。
+type pdfRGB struct{ r, g, b int }
+
+var (
+	colorNavy          = pdfRGB{31, 78, 121}   // #1F4E79 主品牌色：标题/左竖条/封面主色
+	colorDeepNavy      = pdfRGB{26, 62, 102}   // #1A3E66 表头文字/主标题
+	colorHeaderFill    = pdfRGB{235, 241, 248} // #EBF1F8 表头浅蓝灰底色
+	colorZebraFill     = pdfRGB{250, 251, 253} // #FAFBFD 斑马纹交替行底色
+	colorCardFill      = pdfRGB{248, 250, 252} // #F8FAFC 封面元数据卡片底色
+	colorBorder        = pdfRGB{216, 222, 230} // #D8DEE6 柔和冷灰表格线/分隔线
+	colorBorderLight   = pdfRGB{230, 235, 241} // #E6EBF1 卡片内部细分隔线
+	colorAccentSubtle  = pdfRGB{186, 204, 224} // #BACCE0 装饰细线
+	colorBodyText      = pdfRGB{31, 35, 41}    // #1F2329 正文深灰
+	colorMutedText     = pdfRGB{100, 106, 115} // #646A73 页眉/副标题/元数据键
+	colorFooterText    = pdfRGB{130, 138, 148} // #828A94 页脚/页码
+	colorAttentionText = pdfRGB{216, 57, 49}   // #D83931 关注项红字
+	colorAttentionFill = pdfRGB{254, 242, 242} // #FEF2F2 关注项浅红底色
+)
+
 // pdfDoc PDF 绘制上下文。
 type pdfDoc struct {
 	pdf           *gofpdf.Fpdf
@@ -20,7 +64,182 @@ type pdfDoc struct {
 	imgSeq        int  // 图表图片序号（注册名去重）
 	secNo         int  // 章节序号（正文动态编号，仅展示章节递增）
 	pageW         float64
+	pageH         float64
 	bottomTrigger float64
+	coverPageNo   int // 封面页码（0 表示无封面；该页跳过页眉与页脚）
+	dividerPageNo int // 下篇分隔页码（该页跳过页眉，保留页脚页码）
+	headerText    string
+	footerText    string
+	reportNo      string
+}
+
+// newPDFDoc 初始化统一配置的 PDF 绘制上下文（主报告与 API 域报告共用）。
+func newPDFDoc(orientation, fontPath string, tpl *Template, reportNo string) (*pdfDoc, error) {
+	pdf := gofpdf.New(NormalizePageOrientation(orientation), "mm", "A4", "")
+	pdf.SetMargins(pdfMarginLeft, pdfMarginTop, pdfMarginRight)
+	pdf.SetAutoPageBreak(true, pdfAutoBreakMargin)
+	pdf.SetCellMargin(pdfCellMargin)
+	pdf.SetDrawColor(colorBorder.r, colorBorder.g, colorBorder.b)
+	pdf.SetLineWidth(0.2)
+
+	pageW, pageH := pdf.GetPageSize()
+	d := &pdfDoc{
+		pdf:           pdf,
+		pageW:         pageW,
+		pageH:         pageH,
+		bottomTrigger: pageH - pdfBottomMargin,
+		headerText:    strings.TrimSpace(tpl.HeaderText),
+		footerText:    strings.TrimSpace(tpl.FooterText),
+		reportNo:      reportNo,
+	}
+
+	// 注意顺序：必须先注册 UTF-8 字体再调用 AliasNbPages("")。
+	// gofpdf v2.17.3 在 AddUTF8FontFromBytes 中仅当 aliasNbPagesStr=="" 时预置 ASCII 数字子集（0..9），
+	// 若先调 AliasNbPages 会导致页码总页数字形在极端情况下缺失。
+	if fontPath != "" {
+		fontBytes, err := os.ReadFile(fontPath)
+		switch {
+		case err != nil:
+			// 字体文件缺失/不可读 → 降级 ASCII 摘要（不崩溃）
+			d.cjk = false
+		default:
+			pdf.AddUTF8FontFromBytes(pdfFontFamily, "", fontBytes)
+			pdf.SetFont(pdfFontFamily, "", pdfBodyFontPt)
+			if err := pdf.Error(); err != nil {
+				return nil, fmt.Errorf("%w: %v", errPDFFont, err)
+			}
+			d.cjk = true
+		}
+	}
+	if !d.cjk {
+		pdf.SetFont("helvetica", "", pdfBodyFontPt)
+	}
+
+	pdf.AliasNbPages("")
+	d.installRunningChrome()
+	d.setTextRGB(colorBodyText)
+	return d, nil
+}
+
+// installRunningChrome 注册全文档正文页眉与页脚回调（封面页自动跳过）。
+func (d *pdfDoc) installRunningChrome() {
+	d.pdf.SetHeaderFunc(func() {
+		pageNo := d.pdf.PageNo()
+		if pageNo == d.coverPageNo || pageNo == d.dividerPageNo {
+			return
+		}
+		if d.headerText != "" {
+			contentW := d.contentWidth()
+			d.pdf.SetFontSize(8.5)
+			d.setTextRGB(colorMutedText)
+
+			noText := d.tr(d.reportNo)
+			noW := 0.0
+			if noText != "" {
+				noW = d.pdf.GetStringWidth(noText) + 2*d.cellMargin() + 4
+				if noW > contentW*0.4 {
+					noW = contentW * 0.4
+				}
+			}
+			leftW := contentW - noW
+			hdrText := d.cellTextW(d.headerText, 120, leftW-2*d.cellMargin()-0.5)
+
+			d.pdf.SetXY(pdfMarginLeft, 6.5)
+			d.pdf.CellFormat(leftW, 5, hdrText, "", 0, "L", false, 0, "")
+			if noW > 0 {
+				d.pdf.CellFormat(noW, 5, d.cellTextW(d.reportNo, 60, noW-2*d.cellMargin()-0.5), "", 0, "R", false, 0, "")
+			}
+
+			d.setDrawRGB(colorBorder)
+			d.pdf.SetLineWidth(0.2)
+			d.pdf.Line(pdfMarginLeft, 12.2, d.effectivePageW()-pdfMarginRight, 12.2)
+		}
+		d.pdf.SetXY(pdfMarginLeft, pdfMarginTop)
+	})
+
+	d.pdf.SetFooterFunc(func() {
+		if d.pdf.PageNo() == d.coverPageNo {
+			return
+		}
+		pageW := d.effectivePageW()
+		pageH := d.effectivePageH()
+		contentW := d.contentWidth()
+
+		// 页脚位于 bottomTrigger（pageH-20）与 autoBreakTrigger（pageH-13.5）下方，
+		// 永不与正文/表格/MultiCell 重叠，且 inFooter=true 永不触发自动分页。
+		ruleY := pageH - 12.0
+		textY := pageH - 10.5
+
+		d.setDrawRGB(colorBorder)
+		d.pdf.SetLineWidth(0.2)
+		d.pdf.Line(pdfMarginLeft, ruleY, pageW-pdfMarginRight, ruleY)
+
+		d.pdf.SetFontSize(8.5)
+		d.setTextRGB(colorFooterText)
+
+		var pageStr string
+		if d.cjk {
+			pageStr = fmt.Sprintf("第 %d / {nb} 页", d.pdf.PageNo())
+		} else {
+			pageStr = fmt.Sprintf("Page %d / {nb}", d.pdf.PageNo())
+		}
+		pageBoxW := 42.0
+		leftW := contentW - pageBoxW
+		if leftW < 20 {
+			leftW = 20
+		}
+
+		d.pdf.SetXY(pdfMarginLeft, textY)
+		leftText := ""
+		if d.footerText != "" {
+			leftText = d.cellTextW(d.footerText, 160, leftW-2*d.cellMargin()-0.5)
+		}
+		d.pdf.CellFormat(leftW, 5, leftText, "", 0, "L", false, 0, "")
+		d.pdf.CellFormat(pageBoxW, 5, d.tr(pageStr), "", 0, "R", false, 0, "")
+	})
+}
+
+func (d *pdfDoc) setTextRGB(c pdfRGB) { d.pdf.SetTextColor(c.r, c.g, c.b) }
+func (d *pdfDoc) setFillRGB(c pdfRGB) { d.pdf.SetFillColor(c.r, c.g, c.b) }
+func (d *pdfDoc) setDrawRGB(c pdfRGB) { d.pdf.SetDrawColor(c.r, c.g, c.b) }
+
+func (d *pdfDoc) effectivePageW() float64 {
+	if d.pageW > 0 {
+		return d.pageW
+	}
+	w, _ := d.pdf.GetPageSize()
+	return w
+}
+
+func (d *pdfDoc) effectivePageH() float64 {
+	if d.pageH > 0 {
+		return d.pageH
+	}
+	_, h := d.pdf.GetPageSize()
+	return h
+}
+
+func (d *pdfDoc) effectiveBottomTrigger() float64 {
+	if d.bottomTrigger > 0 {
+		return d.bottomTrigger
+	}
+	return d.effectivePageH() - pdfBottomMargin
+}
+
+func (d *pdfDoc) contentWidth() float64 {
+	w := d.effectivePageW() - pdfMarginLeft - pdfMarginRight
+	if w < 150 {
+		return 190.0
+	}
+	return w
+}
+
+func (d *pdfDoc) cellMargin() float64 {
+	m := d.pdf.GetCellMargin()
+	if m <= 0 {
+		return pdfCellMargin
+	}
+	return m
 }
 
 // RenderPDF 渲染 PDF 报告。
@@ -39,39 +258,25 @@ func RenderPDF(tpl *Template, data *ReportData, reportNo, fontPath string, chart
 	if charts == nil {
 		charts = &MainCharts{}
 	}
-	pdf := gofpdf.New(NormalizePageOrientation(data.PageOrientation), "mm", "A4", "")
-	d := &pdfDoc{pdf: pdf}
-	pageW, pageH := pdf.GetPageSize()
-	d.pageW = pageW
-	d.bottomTrigger = pageH - 20
-
-	if fontPath != "" {
-		fontBytes, err := os.ReadFile(fontPath)
-		switch {
-		case err != nil:
-			// 字体文件缺失/不可读 → 降级 ASCII 摘要（不崩溃）
-			d.cjk = false
-		default:
-			pdf.AddUTF8FontFromBytes(pdfFontFamily, "", fontBytes)
-			pdf.SetFont(pdfFontFamily, "", 11)
-			if err := pdf.Error(); err != nil {
-				return nil, fmt.Errorf("%w: %v", errPDFFont, err)
-			}
-			d.cjk = true
-		}
-	}
-
-	if !d.cjk {
-		pdf.SetFont("helvetica", "", 11)
-	}
-
-	d.coverPage(tpl, data, reportNo)
-	if err := d.bodyPages(tpl, data, reportNo, charts); err != nil {
+	d, err := newPDFDoc(data.PageOrientation, fontPath, tpl, reportNo)
+	if err != nil {
 		return nil, err
 	}
 
+	if aud := NormalizeAudience(data.Audience); aud != AudienceComprehensive {
+		d.coverPageAudience(tpl, data, reportNo, aud)
+		d.bodyPagesAudience(tpl, data, reportNo, charts, aud)
+	} else {
+		if tpl.Show(SectionCover) {
+			d.coverPage(tpl, data, reportNo)
+		}
+		if err := d.bodyPages(tpl, data, reportNo, charts); err != nil {
+			return nil, err
+		}
+	}
+
 	var buf bytes.Buffer
-	if err := pdf.OutputAndClose(writerNoClose{&buf}); err != nil {
+	if err := d.pdf.OutputAndClose(writerNoClose{&buf}); err != nil {
 		return nil, fmt.Errorf("output pdf: %w", err)
 	}
 	if buf.Len() > MaxReportFileSize {
@@ -85,7 +290,7 @@ type writerNoClose struct{ *bytes.Buffer }
 
 func (writerNoClose) Close() error { return nil }
 
-// tr 输出文本（CJK 不可用时剔除非 ASCII 字符）。
+// tr 输出文本（CJK 不可用时剔除非 ASCII 字符，确保绝无 UTF-8 字节漏入 Latin-1 字体）。
 func (d *pdfDoc) tr(s string) string {
 	if d.cjk {
 		return s
@@ -98,109 +303,284 @@ func (d *pdfDoc) tr(s string) string {
 	}, s)
 }
 
-// cellText 截断过长文本（先按字符数粗截，再转码）。
+// ellipsis 返回当前字体模式下的省略号（CJK 用“…”；ASCII 降级用“...”防 mojibake）。
+func (d *pdfDoc) ellipsis() string {
+	if d.cjk {
+		return "…"
+	}
+	return "..."
+}
+
+// cellText 截断过长文本（先换行清洗与转码，再按字符数粗截并补当前模式省略号）。
 func (d *pdfDoc) cellText(s string, max int) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
+	s = d.tr(s)
+	if max <= 0 {
+		return ""
+	}
+	ell := d.ellipsis()
+	ellLen := utf8.RuneCountInString(ell)
 	if utf8.RuneCountInString(s) > max {
 		r := []rune(s)
-		s = string(r[:max-1]) + "…"
+		if max <= ellLen {
+			return string(r[:max])
+		}
+		s = string(r[:max-ellLen]) + ell
 	}
-	return d.tr(s)
+	return s
 }
 
 // cellTextW 按列宽（毫米）截断文本：超出时逐字缩短至放下并补省略号。
 // PDF 自绘表格的 CellFormat 不换行不截断，按字符数估算在中文场景必然溢列，
-// 必须按实际排版宽度截断。
+// 必须按实际排版宽度截断；ASCII 降级模式下始终使用 ASCII "..." 避免乱码。
 func (d *pdfDoc) cellTextW(s string, max int, maxWidth float64) string {
 	s = d.cellText(s, max)
-	const ell = "…"
+	if maxWidth <= 0 {
+		return ""
+	}
 	if d.pdf.GetStringWidth(s) <= maxWidth {
 		return s
 	}
+	ell := d.ellipsis()
 	r := []rune(s)
 	for len(r) > 1 {
 		r = r[:len(r)-1]
-		if d.pdf.GetStringWidth(string(r)+ell) <= maxWidth {
-			return string(r) + ell
+		cand := string(r) + ell
+		if d.pdf.GetStringWidth(cand) <= maxWidth {
+			return cand
 		}
 	}
-	return ell
+	if d.pdf.GetStringWidth(ell) <= maxWidth {
+		return ell
+	}
+	if !d.cjk && d.pdf.GetStringWidth(".") <= maxWidth {
+		return "."
+	}
+	return ""
 }
 
+// title 绘制章节标题（带左侧品牌海军蓝竖条，对齐 HTML h2 风格），并预留后续至少一行或表头+首行空间，防止孤立标题落在页底。
 func (d *pdfDoc) title(s string) {
-	d.ensureSpace(10)
-	d.pdf.SetFontSize(14)
-	d.pdf.SetTextColor(31, 78, 121)
-	d.boldCellFormat(0, 10, d.tr(s), "", 1, "L", false)
-	d.pdf.SetFontSize(10)
-	d.pdf.SetTextColor(0, 0, 0)
+	d.titleWithFollowSpace(s, pdfTableHeaderH+pdfTableRowH)
+}
+
+// titleForChart 为紧随图表的章节绘制标题，尽量让标题与图表同页展示（避免标题孤悬页底、图表跳下一页）。
+func (d *pdfDoc) titleForChart(s string, img *ChartImage) {
+	follow := pdfTableHeaderH + pdfTableRowH
+	if img != nil && len(img.PNG) > 0 {
+		_, chartH := d.chartImageSizeMM()
+		usableH := d.effectiveBottomTrigger() - pdfMarginTop
+		if pdfTitleH+pdfTitlePostGap+chartH <= usableH {
+			follow = chartH
+		}
+	}
+	d.titleWithFollowSpace(s, follow)
+}
+
+func (d *pdfDoc) titleWithFollowSpace(s string, followSpace float64) {
+	if followSpace < pdfTableHeaderH+pdfTableRowH {
+		followSpace = pdfTableHeaderH + pdfTableRowH
+	}
+	_, tMargin, _, _ := d.pdf.GetMargins()
+	needPreGap := d.pdf.GetY() > tMargin+1.0
+	preGap := 0.0
+	if needPreGap {
+		preGap = pdfTitlePreGap
+	}
+	// 预留：上间距 + 标题高 + 下间距 + 后续内容（至少 26mm 以上），杜绝页底孤立标题
+	totalReserve := preGap + pdfTitleH + pdfTitlePostGap + followSpace
+	if totalReserve < 26.0 {
+		totalReserve = 26.0
+	}
+	prevPage := d.pdf.PageNo()
+	d.ensureSpace(totalReserve)
+	if d.pdf.PageNo() == prevPage && needPreGap {
+		d.pdf.SetY(d.pdf.GetY() + preGap)
+	}
+
+	lMargin, _, _, _ := d.pdf.GetMargins()
+	y := d.pdf.GetY()
+
+	// 左侧海军蓝竖条装饰（对齐 HTML border-left: 4px solid #1f4e79）
+	d.setFillRGB(colorNavy)
+	d.pdf.Rect(lMargin, y+1.2, 1.3, pdfTitleH-2.4, "F")
+
+	d.pdf.SetXY(lMargin+3.2, y)
+	d.pdf.SetFontSize(pdfTitleFontPt)
+	d.setTextRGB(colorNavy)
+	d.boldCellFormat(0, pdfTitleH, d.tr(s), "", 1, "L", false)
+
+	d.pdf.SetFontSize(pdfBodyFontPt)
+	d.setTextRGB(colorBodyText)
+	if d.pdf.GetY()+pdfTitlePostGap <= d.effectiveBottomTrigger() {
+		d.pdf.SetY(d.pdf.GetY() + pdfTitlePostGap)
+	}
 }
 
 // secTitle 章节标题（自动中文编号：一、二、三……，仅计入实际展示的章节）。
 func (d *pdfDoc) secTitle(s string) {
 	d.secNo++
-	d.title(cnNumeral(d.secNo) + "、" + s)
+	d.title(d.sectionHeadingText(s))
+}
+
+// secTitleForChart 紧随图表的章节标题（自动编号并预留标题+图表同页空间）。
+func (d *pdfDoc) secTitleForChart(s string, img *ChartImage) {
+	d.secNo++
+	d.titleForChart(d.sectionHeadingText(s), img)
+}
+
+// secTitleForLineAndChart 紧随单行摘要+图表的章节标题（避免标题与单行摘要孤悬页底、图表跳下页）。
+func (d *pdfDoc) secTitleForLineAndChart(s string, img *ChartImage) {
+	d.secNo++
+	follow := pdfTableHeaderH + pdfTableRowH
+	if img != nil && len(img.PNG) > 0 {
+		_, chartH := d.chartImageSizeMM()
+		usableH := d.effectiveBottomTrigger() - pdfMarginTop
+		if pdfTitleH+pdfTitlePostGap+pdfLineH+chartH <= usableH {
+			follow = pdfLineH + chartH
+		}
+	}
+	d.titleWithFollowSpace(d.sectionHeadingText(s), follow)
+}
+
+func (d *pdfDoc) sectionHeadingText(s string) string {
+	if d.cjk {
+		return cnNumeral(d.secNo) + "、" + s
+	}
+	return fmt.Sprintf("%d. %s", d.secNo, d.tr(s))
+}
+
+// subHeading 小节子标题（如结论/建议分组头）。
+func (d *pdfDoc) subHeading(cnTitle, asciiTitle string) {
+	label := "【" + cnTitle + "】"
+	if !d.cjk {
+		label = "[" + asciiTitle + "]"
+	}
+	_, tMargin, _, _ := d.pdf.GetMargins()
+	preGap := 0.0
+	if d.pdf.GetY() > tMargin+pdfTitleH+pdfTitlePostGap+2.0 {
+		preGap = 2.5
+	}
+	prevPage := d.pdf.PageNo()
+	d.ensureSpace(preGap + pdfLineH*2)
+	if d.pdf.PageNo() == prevPage && preGap > 0 {
+		d.pdf.SetY(d.pdf.GetY() + preGap)
+	}
+	d.pdf.SetFontSize(pdfBodyFontPt)
+	d.setTextRGB(colorDeepNavy)
+	d.boldCellFormat(0, 6.5, label, "", 1, "L", false)
+	d.setTextRGB(colorBodyText)
+}
+
+// bulletLine 列表项行（CJK 用“· ”，ASCII 降级用“- ”）。
+func (d *pdfDoc) bulletLine(s string) {
+	if d.cjk {
+		d.line("· " + s)
+		return
+	}
+	d.line("- " + s)
 }
 
 // ensureSpace 版面不足 h 高度时先换页。
 // 必须手动控页：gofpdf 自动分页会在行中间触发，双描文本（伪加粗）两笔会
 // 被撕到两页/画回旧坐标，造成单元格孤行与空白大洞。
-// 触发线为页高-20mm（竖向 A4=277mm，横向 A4=190mm），由 RenderPDF 按方向注入。
+// 触发线为页高-20mm（竖向 A4=277mm，横向 A4=190mm），与 gofpdf 自动触发线之间保留 6.5mm 缓冲。
 func (d *pdfDoc) ensureSpace(h float64) {
-	trigger := d.bottomTrigger
-	if trigger <= 0 {
-		trigger = 277.0 // 默认竖向 A4（单测未注入时）
-	}
+	trigger := d.effectiveBottomTrigger()
 	if d.pdf.GetY()+h > trigger {
 		d.pdf.AddPage()
 	}
 }
 
-// fauxBoldOffset 伪加粗双描水平偏移（毫米，随字号缩放）。
+// fauxBoldOffset 伪加粗双描水平偏移（毫米，随字号缩放并封顶防大字号重影）。
 // NotoSansCJKsc 可变字体经 gofpdf 嵌入后只能取默认字重（细体观感偏淡），
 // 以极小偏移双描模拟加粗，提升屏幕与打印可读性。
 func fauxBoldOffset(fontSize float64) float64 {
-	off := fontSize * 0.012
+	off := fontSize * 0.008
 	if off < 0.08 {
 		off = 0.08
+	}
+	if off > 0.14 {
+		off = 0.14
 	}
 	return off
 }
 
-// boldCellFormat 双描绘制单元格文本（伪加粗）。参数语义同 gofpdf CellFormat；
-// 居中对齐时向两侧对称偏移，左对齐时仅向右偏移。
+// boldCellFormat 双描绘制单元格文本（伪加粗）。参数语义同 gofpdf CellFormat。
+// 单元格底色与边框仅单次绘制在精确坐标上，再仅对文本做微小偏移双描，
+// 避免二次绘制覆盖底色/叠粗边框，并在结束后精确还原光标坐标消除列偏移。
 func (d *pdfDoc) boldCellFormat(w, h float64, s, borderStr string, ln int, align string, fill bool) {
+	s = d.tr(s)
 	ptSize, _ := d.pdf.GetFontSize()
 	off := fauxBoldOffset(ptSize)
 	x, y := d.pdf.GetX(), d.pdf.GetY()
-	if align == "C" {
-		d.pdf.SetXY(x-off/2, y)
-		d.pdf.CellFormat(w, h, s, borderStr, 0, align, fill, 0, "")
-		d.pdf.SetXY(x+off/2, y)
-		d.pdf.CellFormat(w, h, s, borderStr, ln, align, fill, 0, "")
-		return
+	lMargin, _, rMargin, _ := d.pdf.GetMargins()
+	effW := w
+	if effW <= 0 {
+		effW = d.effectivePageW() - rMargin - x
+		if effW < 0 {
+			effW = 0
+		}
 	}
-	d.pdf.CellFormat(w, h, s, borderStr, 0, align, fill, 0, "")
-	d.pdf.SetXY(x+off, y)
-	d.pdf.CellFormat(w, h, s, borderStr, ln, align, fill, 0, "")
+
+	// 1. 单次绘制底色与边框（空文本单元格也执行一次以确保 f.lasth == h）
+	if fill || borderStr != "" || s == "" {
+		d.pdf.SetXY(x, y)
+		d.pdf.CellFormat(effW, h, "", borderStr, 0, align, fill, 0, "")
+	}
+
+	// 2. 双描文本（透明无边框，避免抹除第一笔或重复画框）
+	if s != "" {
+		switch align {
+		case "C":
+			d.pdf.SetXY(x-off/2, y)
+			d.pdf.CellFormat(effW, h, s, "", 0, align, false, 0, "")
+			d.pdf.SetXY(x+off/2, y)
+			d.pdf.CellFormat(effW, h, s, "", 0, align, false, 0, "")
+		case "R":
+			d.pdf.SetXY(x-off, y)
+			d.pdf.CellFormat(effW, h, s, "", 0, align, false, 0, "")
+			d.pdf.SetXY(x, y)
+			d.pdf.CellFormat(effW, h, s, "", 0, align, false, 0, "")
+		default:
+			d.pdf.SetXY(x, y)
+			d.pdf.CellFormat(effW, h, s, "", 0, align, false, 0, "")
+			d.pdf.SetXY(x+off, y)
+			d.pdf.CellFormat(effW, h, s, "", 0, align, false, 0, "")
+		}
+	}
+
+	// 3. 精确还原光标位置
+	switch ln {
+	case 1:
+		d.pdf.SetXY(lMargin, y+h)
+	case 2:
+		d.pdf.SetXY(x, y+h)
+	default:
+		d.pdf.SetXY(x+effW, y)
+	}
 }
 
 func (d *pdfDoc) line(s string) {
 	text := d.tr(s)
+	d.ensureSpace(pdfLineH)
+	lMargin, _, _, _ := d.pdf.GetMargins()
+	availW := d.contentWidth()
 	// 仅单行可放下的文本做双描（换行文本二次绘制换行点可能错开，保持单描）
-	if d.pdf.GetStringWidth(text) <= d.pageW-22 {
-		d.ensureSpace(6)
+	if d.pdf.GetStringWidth(text) <= availW-2*d.cellMargin()-1.0 {
 		ptSize, _ := d.pdf.GetFontSize()
 		off := fauxBoldOffset(ptSize)
 		x, y := d.pdf.GetX(), d.pdf.GetY()
-		d.pdf.MultiCell(0, 6, text, "", "L", false)
+		d.pdf.MultiCell(availW, pdfLineH, text, "", "L", false)
 		y2 := d.pdf.GetY()
 		d.pdf.SetXY(x+off, y)
-		d.pdf.MultiCell(0, 6, text, "", "L", false)
-		d.pdf.SetY(y2)
+		d.pdf.MultiCell(availW, pdfLineH, text, "", "L", false)
+		d.pdf.SetXY(lMargin, y2)
 		return
 	}
-	d.pdf.MultiCell(0, 6, text, "", "L", false)
+	d.pdf.MultiCell(availW, pdfLineH, text, "", "L", false)
 }
 
 // table 自绘简单表格（等宽列）。
@@ -220,38 +600,75 @@ func (d *pdfDoc) tableMarkedW(header []string, rows [][]string, marks []bool, wi
 	}
 	n := len(header)
 	widths = d.normalizeColWidths(widths, n)
+	cm := d.cellMargin()
+	cellTextAvail := func(colW float64) float64 {
+		avail := colW - 2*cm - 0.4
+		if avail < 2 {
+			avail = colW - 1
+		}
+		return avail
+	}
+
+	d.pdf.SetFontSize(pdfTableFontPt)
+	d.setDrawRGB(colorBorder)
+	d.pdf.SetLineWidth(0.2)
+
 	// 手动控页：行高不足先换页并在续页重复表头（防自动分页撕裂双描行）
 	drawHeader := func() {
-		d.pdf.SetFillColor(240, 244, 248)
+		d.setDrawRGB(colorBorder)
+		d.pdf.SetLineWidth(0.2)
+		d.setFillRGB(colorHeaderFill)
+		d.setTextRGB(colorDeepNavy)
 		for i, h := range header {
-			d.boldCellFormat(widths[i], 7, d.cellTextW(h, 40, widths[i]-2), "1", 0, "L", true)
+			d.boldCellFormat(widths[i], pdfTableHeaderH, d.cellTextW(h, 60, cellTextAvail(widths[i])), "1", 0, "L", true)
 		}
 		d.pdf.Ln(-1)
+		d.setTextRGB(colorBodyText)
 	}
-	d.ensureSpace(7)
+
+	// 有数据行时要求表头 + 至少首行同页，杜绝页底孤立表头
+	if len(rows) > 0 {
+		d.ensureSpace(pdfTableHeaderH + pdfTableRowH)
+	} else {
+		d.ensureSpace(pdfTableHeaderH)
+	}
 	drawHeader()
+
+	trigger := d.effectiveBottomTrigger()
 	for ri, row := range rows {
-		if d.pdf.GetY()+7 > d.bottomTrigger {
+		if d.pdf.GetY()+pdfTableRowH > trigger {
 			d.pdf.AddPage()
 			drawHeader() // 续页重复表头
 		}
 		red := ri < len(marks) && marks[ri]
-		if red {
-			d.pdf.SetTextColor(216, 57, 49)
+		fill := false
+		switch {
+		case red:
+			d.setFillRGB(colorAttentionFill)
+			d.setTextRGB(colorAttentionText)
+			fill = true
+		case ri%2 == 1:
+			d.setFillRGB(colorZebraFill)
+			d.setTextRGB(colorBodyText)
+			fill = true
+		default:
+			d.setTextRGB(colorBodyText)
 		}
 		for i := 0; i < n; i++ {
 			v := ""
 			if i < len(row) {
 				v = row[i]
 			}
-			d.boldCellFormat(widths[i], 7, d.cellTextW(v, 60, widths[i]-2), "1", 0, "L", false)
-		}
-		if red {
-			d.pdf.SetTextColor(0, 0, 0)
+			d.boldCellFormat(widths[i], pdfTableRowH, d.cellTextW(v, 140, cellTextAvail(widths[i])), "1", 0, "L", fill)
 		}
 		d.pdf.Ln(-1)
 	}
-	d.pdf.Ln(4)
+
+	d.pdf.SetFontSize(pdfBodyFontPt)
+	d.setTextRGB(colorBodyText)
+	if d.pdf.GetY()+4 <= trigger {
+		d.pdf.Ln(4)
+	}
 }
 
 // normalizeColWidths 列宽归一化到实际版宽（预设按 190mm 竖向版宽给出，
@@ -286,40 +703,237 @@ func (d *pdfDoc) normalizeColWidths(widths []float64, n int) []float64 {
 // warnLine 关注项文本行（cond 为真时红色加粗——红色 + 双描）。
 func (d *pdfDoc) warnLine(cond bool, s string) {
 	if cond {
-		d.pdf.SetTextColor(216, 57, 49)
+		d.setTextRGB(colorAttentionText)
 	}
 	d.line(s)
 	if cond {
-		d.pdf.SetTextColor(0, 0, 0)
+		d.setTextRGB(colorBodyText)
 	}
 }
 
-// coverPage 封面页。
-func (d *pdfDoc) coverPage(tpl *Template, data *ReportData, reportNo string) {
+// renderCover 统一封面页渲染（主报告与 API 域报告共用，兼顾竖向 P 与横向 L 视觉平衡）。
+func (d *pdfDoc) renderCover(tpl *Template, mainTitleCN, mainTitleASCII, scopeLabelCN, scopeLabelASCII, reportTypeCN, reportTypeASCII string, rangeStart, rangeEnd, generatedAt time.Time, reportNo string) {
+	d.coverPageNo = d.pdf.PageNo() + 1
 	d.pdf.AddPage()
-	if !d.cjk {
-		d.pdf.SetFontSize(10)
-		d.line("NOTE: CJK font unavailable. This PDF is an ASCII-only summary; please use the HTML export for the full report.")
-		d.pdf.Ln(6)
+
+	pageW := d.effectivePageW()
+	pageH := d.effectivePageH()
+	contentW := d.contentWidth()
+	landscape := pageW > pageH
+
+	// 顶部品牌色强调条 + 装饰细线
+	topBarY := 16.0
+	if landscape {
+		topBarY = 12.0
 	}
-	d.pdf.SetFontSize(22)
-	d.pdf.SetTextColor(31, 78, 121)
-	d.boldCellFormat(0, 16, d.tr(tpl.LogoText), "", 1, "C", false)
-	d.pdf.SetFontSize(18)
-	d.boldCellFormat(0, 14, d.tr(tpl.ProductName+" 安全报告"), "", 1, "C", false)
+	d.setFillRGB(colorNavy)
+	d.pdf.Rect(pdfMarginLeft, topBarY, contentW, 2.4, "F")
+	d.setDrawRGB(colorAccentSubtle)
+	d.pdf.SetLineWidth(0.3)
+	d.pdf.Line(pdfMarginLeft, topBarY+4.0, pageW-pdfMarginRight, topBarY+4.0)
+
+	// ASCII 降级提示框
+	cursorY := topBarY + 12.0
+	if !d.cjk {
+		d.setFillRGB(colorCardFill)
+		d.setDrawRGB(colorBorder)
+		d.pdf.SetLineWidth(0.25)
+		boxH := 13.0
+		if landscape {
+			boxH = 10.0
+		}
+		d.pdf.Rect(pdfMarginLeft, cursorY, contentW, boxH, "FD")
+		d.pdf.SetXY(pdfMarginLeft+3, cursorY+2.0)
+		d.pdf.SetFontSize(9.5)
+		d.setTextRGB(colorMutedText)
+		d.pdf.MultiCell(contentW-6, 4.5,
+			"NOTE: CJK font unavailable. This PDF is an ASCII-only summary; please use the HTML export for the full report.",
+			"", "L", false)
+		cursorY += boxH + 8.0
+	}
+
+	// 标题主视觉区（按竖向/横向自适应垂直居中位置）
+	titleStartY := 72.0
+	if landscape {
+		titleStartY = 38.0
+	}
+	if cursorY > titleStartY {
+		titleStartY = cursorY
+	}
+	d.pdf.SetXY(pdfMarginLeft, titleStartY)
+
+	// Logo 品牌文字
+	logoText := tpl.LogoText
+	if !d.cjk {
+		if isPureASCII(tpl.LogoText) && strings.TrimSpace(tpl.LogoText) != "" {
+			logoText = strings.TrimSpace(tpl.LogoText)
+		} else {
+			logoText = "JIUZHANG WDSP"
+		}
+	}
+	d.pdf.SetFontSize(24)
+	d.setTextRGB(colorNavy)
+	d.boldCellFormat(contentW, 13, logoText, "", 1, "C", false)
+
+	// 品牌短装饰横线
+	ruleY := d.pdf.GetY() + 2.0
+	d.setFillRGB(colorNavy)
+	d.pdf.Rect((pageW-34)/2, ruleY, 34, 0.9, "F")
+	d.pdf.SetXY(pdfMarginLeft, ruleY+6.0)
+
+	// 主标题
+	titleText := mainTitleCN
+	if !d.cjk {
+		if isPureASCII(mainTitleCN) && strings.TrimSpace(mainTitleCN) != "" {
+			titleText = strings.TrimSpace(mainTitleCN)
+		} else {
+			titleText = mainTitleASCII
+		}
+	}
+	d.pdf.SetFontSize(20)
+	d.setTextRGB(colorDeepNavy)
+	d.boldCellFormat(contentW, 12, titleText, "", 1, "C", false)
+
+	// 副标题（公司名 / 内容范围）
 	d.pdf.SetFontSize(11)
-	d.pdf.SetTextColor(30, 30, 30)
-	d.boldCellFormat(0, 8, d.tr(tpl.CompanyName), "", 1, "C", false)
-	d.boldCellFormat(0, 8, d.tr(fmt.Sprintf("报告周期：%s 至 %s（%s）",
-		data.RangeStart.Format("2006-01-02"), data.RangeEnd.Format("2006-01-02"), ReportTypeName(data.ReportType))), "", 1, "C", false)
-	d.pdf.Ln(10)
-	d.pdf.SetTextColor(31, 78, 121)
-	d.boldCellFormat(0, 8, d.tr("报告编号："+reportNo), "", 1, "C", false)
-	d.pdf.Ln(16)
-	d.pdf.SetTextColor(30, 30, 30)
-	d.boldCellFormat(0, 7, d.tr(fmt.Sprintf("编制：%s    审核：%s    生成时间：%s",
-		orDash(tpl.PreparedBy), orDash(tpl.ReviewedBy), data.GeneratedAt.Format("2006-01-02 15:04"))), "", 1, "C", false)
-	d.pdf.SetTextColor(0, 0, 0)
+	d.setTextRGB(colorMutedText)
+	if comp := strings.TrimSpace(d.tr(tpl.CompanyName)); comp != "" {
+		d.pdf.SetY(d.pdf.GetY() + 2.0)
+		d.boldCellFormat(contentW, 7, comp, "", 1, "C", false)
+	}
+	subScope := scopeLabelCN
+	if !d.cjk {
+		subScope = scopeLabelASCII
+	}
+	if subScope != "" {
+		d.pdf.SetY(d.pdf.GetY() + 1.5)
+		d.boldCellFormat(contentW, 7, subScope, "", 1, "C", false)
+	}
+
+	// 元数据信息卡片
+	type metaRow struct {
+		label string
+		value string
+		navy  bool
+	}
+	var rows []metaRow
+	if d.cjk {
+		periodVal := fmt.Sprintf("%s 至 %s（%s）",
+			rangeStart.Format("2006-01-02"), rangeEnd.Format("2006-01-02"), reportTypeCN)
+		rows = []metaRow{
+			{label: "报告编号", value: reportNo, navy: true},
+			{label: "报告周期", value: periodVal},
+			{label: "编　　制", value: orDash(tpl.PreparedBy)},
+			{label: "审　　核", value: orDash(tpl.ReviewedBy)},
+			{label: "生成时间", value: generatedAt.Format("2006-01-02 15:04")},
+		}
+	} else {
+		periodVal := fmt.Sprintf("%s to %s (%s)",
+			rangeStart.Format("2006-01-02"), rangeEnd.Format("2006-01-02"), reportTypeASCII)
+		rows = []metaRow{
+			{label: "Report No", value: d.tr(reportNo), navy: true},
+			{label: "Period", value: periodVal},
+			{label: "Prepared By", value: orDash(strings.TrimSpace(d.tr(tpl.PreparedBy)))},
+			{label: "Reviewed By", value: orDash(strings.TrimSpace(d.tr(tpl.ReviewedBy)))},
+			{label: "Generated At", value: generatedAt.Format("2006-01-02 15:04")},
+		}
+	}
+
+	cardW := 152.0
+	rowH := 10.0
+	cardPadV := 4.0
+	if landscape {
+		cardW = 192.0
+		rowH = 8.5
+		cardPadV = 3.0
+	}
+	cardH := float64(len(rows))*rowH + 2*cardPadV
+	cardX := (pageW - cardW) / 2
+	cardY := pageH - cardH - 48.0
+	if landscape {
+		cardY = pageH - cardH - 26.0
+	}
+	if minY := d.pdf.GetY() + 10.0; cardY < minY {
+		cardY = minY
+	}
+
+	// 卡片底色、边框与左侧海军蓝强调边
+	d.setFillRGB(colorCardFill)
+	d.setDrawRGB(colorBorder)
+	d.pdf.SetLineWidth(0.25)
+	d.pdf.Rect(cardX, cardY, cardW, cardH, "FD")
+	d.setFillRGB(colorNavy)
+	d.pdf.Rect(cardX, cardY, 1.6, cardH, "F")
+
+	labelW := 34.0
+	valW := cardW - labelW - 8.0
+	d.pdf.SetFontSize(10)
+	for i, r := range rows {
+		ry := cardY + cardPadV + float64(i)*rowH
+		if i > 0 {
+			d.setDrawRGB(colorBorderLight)
+			d.pdf.SetLineWidth(0.2)
+			d.pdf.Line(cardX+5, ry, cardX+cardW-5, ry)
+		}
+		d.pdf.SetXY(cardX+5, ry)
+		d.setTextRGB(colorMutedText)
+		d.boldCellFormat(labelW, rowH, r.label, "", 0, "L", false)
+		if r.navy {
+			d.setTextRGB(colorNavy)
+		} else {
+			d.setTextRGB(colorBodyText)
+		}
+		d.boldCellFormat(valW, rowH, d.cellTextW(r.value, 120, valW-2*d.cellMargin()), "", 0, "L", false)
+	}
+
+	// 封面底部淡灰收尾线（与正文页脚横线 pageH-12.0mm 严格对齐；临时关闭自动分页防溢出第二页）
+	bottomRuleY := pageH - 12.0
+	if bottomRuleY > cardY+cardH+4 {
+		d.setDrawRGB(colorBorder)
+		d.pdf.SetLineWidth(0.2)
+		d.pdf.Line(pdfMarginLeft, bottomRuleY, pageW-pdfMarginRight, bottomRuleY)
+		if d.footerText != "" {
+			d.pdf.SetAutoPageBreak(false, pdfAutoBreakMargin)
+			d.pdf.SetXY(pdfMarginLeft, pageH-10.5)
+			d.pdf.SetFontSize(8.5)
+			d.setTextRGB(colorFooterText)
+			d.pdf.CellFormat(contentW, 5, d.cellTextW(d.footerText, 160, contentW-4), "", 0, "C", false, 0, "")
+			d.pdf.SetAutoPageBreak(true, pdfAutoBreakMargin)
+		}
+	}
+
+	d.pdf.SetFontSize(pdfBodyFontPt)
+	d.setTextRGB(colorBodyText)
+}
+
+// coverPage 主报告封面页。
+func (d *pdfDoc) coverPage(tpl *Template, data *ReportData, reportNo string) {
+	scopeCN := "内容范围：" + ContentScopeName(data.ContentScope)
+	scopeASCII := "Scope: " + contentScopeASCII(data.ContentScope)
+	d.renderCover(
+		tpl,
+		tpl.ProductName+" 安全报告",
+		"WDSP Security Report",
+		scopeCN,
+		scopeASCII,
+		ReportTypeName(data.ReportType),
+		data.ReportType,
+		data.RangeStart,
+		data.RangeEnd,
+		data.GeneratedAt,
+		reportNo,
+	)
+}
+
+func contentScopeASCII(scope string) string {
+	switch NormalizeContentScope(scope) {
+	case ScopeWAF:
+		return "Web Application Protection (WAF)"
+	case ScopeAPI:
+		return "API Dynamic Protection"
+	default:
+		return "Web & API Unified Protection"
+	}
 }
 
 func orDash(s string) string {
@@ -329,22 +943,100 @@ func orDash(s string) string {
 	return s
 }
 
+func isPureASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// partDividerPage 下篇独立篇章分隔页（垂直居中 + 上下装饰细线，防 UTF-8 漏入 ASCII 模式）。
+func (d *pdfDoc) partDividerPage(scope string) {
+	d.dividerPageNo = d.pdf.PageNo() + 1
+	d.pdf.AddPage()
+
+	pageW := d.effectivePageW()
+	pageH := d.effectivePageH()
+	contentW := d.contentWidth()
+	centerY := pageH / 2.0
+
+	eyebrow := "PART II  |  API DYNAMIC PROTECTION"
+	mainTitle := apiPartDivider(scope)
+	if NormalizeContentScope(scope) == ScopeAPI {
+		eyebrow = "API DYNAMIC PROTECTION"
+	}
+	if !d.cjk {
+		if NormalizeContentScope(scope) == ScopeAPI {
+			mainTitle = "API Dynamic Protection"
+		} else {
+			mainTitle = "Part II: API Dynamic Protection"
+		}
+	}
+
+	// 上方品牌强调线
+	d.setFillRGB(colorNavy)
+	d.pdf.Rect((pageW-48)/2, centerY-20, 48, 0.9, "F")
+
+	// 小号英文引导标签
+	d.pdf.SetXY(pdfMarginLeft, centerY-14)
+	d.pdf.SetFontSize(9.5)
+	d.setTextRGB(colorMutedText)
+	d.pdf.CellFormat(contentW, 6, d.tr(eyebrow), "", 1, "C", false, 0, "")
+
+	// 篇章主标题（显式经过 d.tr，杜绝 mojibake）
+	d.pdf.SetXY(pdfMarginLeft, centerY-5)
+	d.pdf.SetFontSize(22)
+	d.setTextRGB(colorNavy)
+	d.boldCellFormat(contentW, 14, d.tr(mainTitle), "", 1, "C", false)
+
+	// 下方柔和细线
+	d.setDrawRGB(colorBorder)
+	d.pdf.SetLineWidth(0.3)
+	d.pdf.Line((pageW-72)/2, centerY+14, (pageW+72)/2, centerY+14)
+
+	d.pdf.SetFontSize(pdfBodyFontPt)
+	d.setTextRGB(colorBodyText)
+
+	// 后续 API 正文章节从下一页顶部整洁开始
+	d.pdf.AddPage()
+}
+
+// pdfTrendRows PDF 专用趋势行构造（CJK 复用 trendRows，ASCII 降级输出纯 ASCII 省略行）。
+func (d *pdfDoc) pdfTrendRows(points []Point, limit int) [][]string {
+	if d.cjk {
+		return trendRows(points, limit)
+	}
+	if len(points) == 0 {
+		return nil
+	}
+	const format = "2006-01-02 15:04"
+	rows := make([][]string, 0, len(points))
+	for i, p := range points {
+		if i >= limit {
+			rows = append(rows, []string{fmt.Sprintf("... (%d points total)", len(points)), ""})
+			break
+		}
+		rows = append(rows, []string{p.Time.Format(format), fmt.Sprint(p.Value)})
+	}
+	return rows
+}
+
 // bodyPages 正文章节（按固定顺序、遵循模板章节开关）。
 func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, charts *MainCharts) error {
 	d.pdf.AddPage()
 	att := NewAttention(data)
-	if tpl.HeaderText != "" {
-		d.pdf.SetFontSize(9)
-		d.pdf.SetTextColor(80, 80, 80)
-		d.pdf.CellFormat(0, 6, d.tr(tpl.HeaderText+"  "+reportNo), "", 1, "R", false, 0, "")
-		d.pdf.SetFontSize(10)
-		d.pdf.SetTextColor(0, 0, 0)
-	}
 
 	if tpl.Show(SectionPeriod) {
 		d.secTitle("报告周期")
-		d.line(fmt.Sprintf("统计范围：%s 至 %s（UTC，左闭右开）；内容范围：%s",
-			data.RangeStart.Format("2006-01-02 15:04"), data.RangeEnd.Format("2006-01-02 15:04"), ContentScopeName(data.ContentScope)))
+		if d.cjk {
+			d.line(fmt.Sprintf("统计范围：%s 至 %s（UTC，左闭右开）；内容范围：%s",
+				data.RangeStart.Format("2006-01-02 15:04"), data.RangeEnd.Format("2006-01-02 15:04"), ContentScopeName(data.ContentScope)))
+		} else {
+			d.line(fmt.Sprintf("Window: %s to %s (UTC, [start, end)); Scope: %s",
+				data.RangeStart.Format("2006-01-02 15:04"), data.RangeEnd.Format("2006-01-02 15:04"), contentScopeASCII(data.ContentScope)))
+		}
 	}
 
 	if tpl.Show(SectionScope) {
@@ -401,12 +1093,12 @@ func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, cha
 	}
 
 	if tpl.Show(SectionTraffic) {
-		d.secTitle("请求流量")
+		d.secTitleForLineAndChart("请求流量", charts.Traffic)
 		d.line(fmt.Sprintf("报告期内总请求数：%d", data.TotalRequests))
 		if err := d.chart(charts.Traffic); err != nil {
 			return err
 		}
-		rows := trendRows(data.RequestsTrend, 31)
+		rows := d.pdfTrendRows(data.RequestsTrend, 31)
 		if len(rows) > 0 {
 			d.table([]string{"时间", "请求数"}, rows)
 		}
@@ -423,7 +1115,7 @@ func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, cha
 	}
 
 	if tpl.Show(SectionRiskLevel) {
-		d.secTitle("风险等级")
+		d.secTitleForLineAndChart("风险等级", charts.Severity)
 		d.warnLine(att.RiskHigh, "本期综合风险等级："+RiskLevelName(data.RiskLevel))
 		if err := d.chart(charts.Severity); err != nil {
 			return err
@@ -432,7 +1124,7 @@ func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, cha
 	}
 
 	if tpl.Show(SectionAttackTypes) {
-		d.secTitle("攻击类型分布")
+		d.secTitleForChart("攻击类型分布", charts.AttackTypes)
 		if err := d.chart(charts.AttackTypes); err != nil {
 			return err
 		}
@@ -445,15 +1137,15 @@ func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, cha
 	}
 
 	if tpl.Show(SectionAttackTrend) {
-		d.secTitle("攻击趋势")
+		d.secTitleForChart("攻击趋势", charts.AttackTrend)
 		if err := d.chart(charts.AttackTrend); err != nil {
 			return err
 		}
-		d.tableOrEmpty("报告期内无攻击事件。", []string{"时间", "事件数"}, trendRows(data.AttackTrend, 62))
+		d.tableOrEmpty("报告期内无攻击事件。", []string{"时间", "事件数"}, d.pdfTrendRows(data.AttackTrend, 62))
 	}
 
 	if tpl.Show(SectionAttackHours) {
-		d.secTitle("攻击时段分布")
+		d.secTitleForChart("攻击时段分布", charts.AttackHours)
 		if err := d.chart(charts.AttackHours); err != nil {
 			return err
 		}
@@ -465,7 +1157,7 @@ func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, cha
 	}
 
 	if tpl.Show(SectionSourceIPs) {
-		d.secTitle("攻击源IP TOP10")
+		d.secTitleForChart("攻击源IP TOP10", charts.SourceIPs)
 		if err := d.chart(charts.SourceIPs); err != nil {
 			return err
 		}
@@ -477,7 +1169,11 @@ func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, cha
 	}
 
 	if tpl.Show(SectionSourceGeo) {
-		d.secTitle("攻击源地区 TOP10")
+		var geoChart *ChartImage
+		if data.GeoEnabled && len(data.SourceGeo) > 0 {
+			geoChart = charts.SourceGeo
+		}
+		d.secTitleForChart("攻击源地区 TOP10", geoChart)
 		switch {
 		case !data.GeoEnabled:
 			d.line("GeoIP 数据未启用，无法统计地区分布（部署 geoip/country.mmdb 后可用）。")
@@ -492,7 +1188,7 @@ func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, cha
 	}
 
 	if tpl.Show(SectionApplications) {
-		d.secTitle("被攻击应用 TOP10")
+		d.secTitleForChart("被攻击应用 TOP10", charts.AttackedApps)
 		if err := d.chart(charts.AttackedApps); err != nil {
 			return err
 		}
@@ -504,7 +1200,7 @@ func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, cha
 	}
 
 	if tpl.Show(SectionTargetPaths) {
-		d.secTitle("被攻击路径 TOP10")
+		d.secTitleForChart("被攻击路径 TOP10", charts.TargetPaths)
 		if err := d.chart(charts.TargetPaths); err != nil {
 			return err
 		}
@@ -536,7 +1232,7 @@ func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, cha
 			marks = append(marks, severityAttention(s.Severity))
 		}
 		d.tableMarkedOrEmptyW("报告期内无安全事件。", []string{"时间", "源IP", "应用", "方法", "路径", "类型", "严重度", "动作"},
-			rows, marks, []float64{28, 22, 22, 12, 61, 15, 15, 15})
+			rows, marks, []float64{24, 24, 22, 16, 53, 19, 16, 16})
 	}
 
 	if tpl.Show(SectionCCProtection) {
@@ -642,41 +1338,35 @@ func (d *pdfDoc) bodyPages(tpl *Template, data *ReportData, reportNo string, cha
 	if tpl.Show(SectionConclusions) {
 		d.secTitle("结论和建议")
 		if len(data.Conclusions) > 0 {
-			d.line("【结论】")
+			d.subHeading("结论", "Conclusions")
 			for _, s := range data.Conclusions {
-				d.line("· " + s)
+				d.bulletLine(s)
 			}
 		}
 		if showAPIPart(tpl, data) && len(data.API.Conclusions) > 0 {
-			d.line("【API 安全结论】")
+			d.subHeading("API 安全结论", "API Security Conclusions")
 			for _, s := range data.API.Conclusions {
-				d.line("· " + s)
+				d.bulletLine(s)
 			}
 		}
 		if len(data.Suggestions) > 0 {
-			d.line("【建议】")
+			d.subHeading("建议", "Recommendations")
 			for _, s := range data.Suggestions {
-				d.line("· " + s)
+				d.bulletLine(s)
 			}
 		}
 		if showAPIPart(tpl, data) && len(data.API.Suggestions) > 0 {
-			d.line("【API 安全建议】")
+			d.subHeading("API 安全建议", "API Security Recommendations")
 			for _, s := range data.API.Suggestions {
-				d.line("· " + s)
+				d.bulletLine(s)
 			}
 		}
 	}
 
-	if tpl.FooterText != "" {
-		d.pdf.Ln(8)
-		d.pdf.SetFontSize(9)
-		d.pdf.SetTextColor(80, 80, 80)
-		d.pdf.MultiCell(0, 5, d.tr(tpl.FooterText), "", "C", false)
-	}
 	return nil
 }
 
-// apiPartPages 主报告 API 安全部分（资产/Shadow/风险/弱点/敏感，11 节）。
+// apiPartPages 主报告 API 安全部分（资产/Shadow/风险/弱点/敏感，12 节）。
 func (d *pdfDoc) apiPartPages(tpl *Template, data *ReportData, charts *MainCharts) error {
 	api := data.API
 	att := NewAPIAttention(api)
@@ -685,13 +1375,8 @@ func (d *pdfDoc) apiPartPages(tpl *Template, data *ReportData, charts *MainChart
 		ac = &CombinedAPICharts{}
 	}
 
-	// 篇章分隔页
-	d.pdf.AddPage()
-	d.pdf.SetFontSize(18)
-	d.pdf.SetTextColor(31, 78, 121)
-	d.boldCellFormat(0, 12, apiPartDivider(data.ContentScope), "", 1, "C", false)
-	d.pdf.SetFontSize(10)
-	d.pdf.SetTextColor(0, 0, 0)
+	// 独立篇章分隔页（垂直居中 + 上下装饰细线）
+	d.partDividerPage(data.ContentScope)
 
 	if tpl.Show(SectionAPIOverview) {
 		d.secTitle("API 资产总览")
@@ -776,7 +1461,11 @@ func (d *pdfDoc) apiPartPages(tpl *Template, data *ReportData, charts *MainChart
 	}
 
 	if tpl.Show(SectionAPIRiskDist) {
-		d.secTitle("发现类型与严重度分布")
+		var riskChart *ChartImage
+		if api.Risk != nil {
+			riskChart = ac.RiskType
+		}
+		d.secTitleForChart("发现类型与严重度分布", riskChart)
 		if r := api.Risk; r != nil {
 			if err := d.chart(ac.RiskType); err != nil {
 				return err
@@ -926,16 +1615,18 @@ func (d *pdfDoc) tableMarkedOrEmptyW(empty string, header []string, rows [][]str
 	d.tableMarkedW(header, rows, marks, widths)
 }
 
-// chartImageSizeMM 图表嵌入尺寸（900x420px 按版宽等比缩放）。
+// chartImageSizeMM 图表嵌入尺寸（900x420px 按版宽等比缩放，横向限高保持页面比例协调）。
 func (d *pdfDoc) chartImageSizeMM() (float64, float64) {
-	w := d.pageW - 20
-	if w < 150 {
-		w = 190.0
+	w := d.contentWidth()
+	h := w * 420.0 / 900.0
+	if h > pdfMaxChartH {
+		h = pdfMaxChartH
+		w = h * 900.0 / 420.0
 	}
-	return w, w * 420.0 / 900.0
+	return w, h
 }
 
-// chart 嵌入图表 PNG（版宽 190mm 等比缩放；版面不足时先换页）。
+// chart 嵌入图表 PNG（居中放置并附柔和细边框；版面不足时先换页）。
 func (d *pdfDoc) chart(img *ChartImage) error {
 	if img == nil || len(img.PNG) == 0 {
 		return nil
@@ -950,17 +1641,31 @@ func (d *pdfDoc) chart(img *ChartImage) error {
 		}
 		return fmt.Errorf("embed chart image: register failed")
 	}
-	// 版面不足整图高度时换页
 	chartW, chartH := d.chartImageSizeMM()
-	if d.pdf.GetY()+chartH > d.bottomTrigger {
+	trigger := d.effectiveBottomTrigger()
+	if d.pdf.GetY()+chartH > trigger {
 		d.pdf.AddPage()
 	}
-	d.pdf.ImageOptions(name, d.pdf.GetX(), d.pdf.GetY(), chartW, chartH, false, opt, 0, "")
-	d.pdf.SetY(d.pdf.GetY() + chartH + 4)
+	lMargin, _, _, _ := d.pdf.GetMargins()
+	x := lMargin + (d.contentWidth()-chartW)/2
+	y := d.pdf.GetY()
+	d.pdf.ImageOptions(name, x, y, chartW, chartH, false, opt, 0, "")
+
+	// 柔和细灰外框，提升白底图表视觉边界感
+	d.setDrawRGB(colorBorderLight)
+	d.pdf.SetLineWidth(0.2)
+	d.pdf.Rect(x, y, chartW, chartH, "D")
+	d.setDrawRGB(colorBorder)
+
+	nextY := y + chartH
+	if nextY+4 <= trigger {
+		nextY += 4
+	}
+	d.pdf.SetXY(lMargin, nextY)
 	return nil
 }
 
-// trendRows 趋势点转表格行（限制行数防超长）。
+// trendRows 趋势点转表格行（限制行数防超长，PDF/DOCX 共用）。
 func trendRows(points []Point, limit int) [][]string {
 	if len(points) == 0 {
 		return nil

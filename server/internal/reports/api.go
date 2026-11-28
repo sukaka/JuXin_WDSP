@@ -136,6 +136,9 @@ type APIReportData struct {
 	AssetList      []APIAssetListItem `json:"asset_list,omitempty"`
 	AssetListTotal int64              `json:"asset_list_total"`
 
+	// 未认证敏感接口未闭环数量（供领导决策专报与合规核查使用）
+	UnauthSensitiveCount int64 `json:"unauth_sensitive_count"`
+
 	// 结论和建议（确定性模板规则）
 	Conclusions []string `json:"conclusions"`
 	Suggestions []string `json:"suggestions"`

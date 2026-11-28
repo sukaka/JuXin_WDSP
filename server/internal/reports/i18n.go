@@ -390,3 +390,86 @@ func hasCJK(s string) bool {
 	}
 	return false
 }
+
+// ProtectionModeName 应用防护模式中文名。
+func ProtectionModeName(m string) string {
+	switch strings.ToUpper(strings.TrimSpace(m)) {
+	case "BLOCK":
+		return "正式阻断"
+	case "OBSERVE":
+		return "观察模式（不拦截）"
+	case "BYPASS", "OFF":
+		return "旁路/关闭"
+	case "":
+		return "-"
+	default:
+		return m
+	}
+}
+
+// AlertStatusName 系统告警状态中文名。
+func AlertStatusName(s string) string {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "OPEN":
+		return "未处理"
+	case "ACKNOWLEDGED":
+		return "已确认"
+	case "RESOLVED":
+		return "已解决"
+	case "IGNORED":
+		return "已忽略"
+	default:
+		return s
+	}
+}
+
+// BackupTypeName 备份类型中文名。
+func BackupTypeName(t string) string {
+	switch strings.ToUpper(strings.TrimSpace(t)) {
+	case "FULL":
+		return "全量备份"
+	case "CONFIG_ONLY":
+		return "配置备份"
+	case "DATABASE_ONLY":
+		return "数据库备份"
+	case "CERTIFICATE_ONLY":
+		return "证书备份"
+	default:
+		return t
+	}
+}
+
+// DirectionName API 敏感字段方向中文名。
+func DirectionName(dir string) string {
+	switch strings.ToUpper(strings.TrimSpace(dir)) {
+	case "REQUEST":
+		return "请求入参"
+	case "RESPONSE":
+		return "响应出参"
+	default:
+		return dir
+	}
+}
+
+// WeaknessCategoryName API 弱点分类中文名。
+func WeaknessCategoryName(cat string) string {
+	switch strings.ToUpper(strings.TrimSpace(cat)) {
+	case "AUTHN":
+		return "身份认证"
+	case "AUTHZ":
+		return "越权与业务滥用"
+	case "LIFECYCLE":
+		return "生命周期治理"
+	case "SENSITIVE":
+		return "敏感数据安全"
+	case "SCHEMA":
+		return "接口规范治理"
+	default:
+		return cat
+	}
+}
+
+// ExecAttackTypeName 面向领导决策专报的攻击类型业务通俗译名（图表与表格共用）。
+func ExecAttackTypeName(t string) string {
+	return LookupWebRemediation(t).ExecBizName
+}

@@ -17,6 +17,8 @@ type scheduleRequest struct {
 	Name             string      `json:"name"`
 	ReportType       string      `json:"report_type"`
 	APIReportType    string      `json:"api_report_type"`
+	Audience         string      `json:"audience"`
+	IndustryProfile  string      `json:"industry_profile"`
 	ContentScope     string      `json:"content_scope"`
 	ApplicationIDs   []uuid.UUID `json:"application_ids"`
 	TemplateID       *uuid.UUID  `json:"template_id"`
@@ -40,6 +42,8 @@ func (req *scheduleRequest) toSchedule() *ReportSchedule {
 		Name:             req.Name,
 		ReportType:       req.ReportType,
 		APIReportType:    req.APIReportType,
+		Audience:         req.Audience,
+		IndustryProfile:  req.IndustryProfile,
 		ContentScope:     req.ContentScope,
 		ApplicationIDs:   req.ApplicationIDs,
 		TemplateID:       req.TemplateID,

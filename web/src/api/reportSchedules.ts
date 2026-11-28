@@ -1,5 +1,11 @@
 import { request } from './client'
-import type { PageResult, ReportScheduleItem, ReportScheduleType } from '../types'
+import type {
+  PageResult,
+  ReportAudience,
+  ReportIndustryProfile,
+  ReportScheduleItem,
+  ReportScheduleType,
+} from '../types'
 
 export interface ReportScheduleListParams {
   page: number
@@ -10,6 +16,8 @@ export interface SaveReportScheduleBody {
   name: string
   report_type: ReportScheduleType
   api_report_type?: string
+  audience?: ReportAudience
+  industry_profile?: ReportIndustryProfile
   content_scope: string
   application_ids?: string[]
   template_id?: string

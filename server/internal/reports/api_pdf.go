@@ -3,9 +3,6 @@ package reports
 import (
 	"bytes"
 	"fmt"
-	"os"
-
-	"github.com/jung-kurt/gofpdf/v2"
 )
 
 // RenderAPIPDF 渲染 API 域 PDF 报告。
@@ -22,38 +19,20 @@ func RenderAPIPDF(tpl *Template, data *APIReportData, reportNo, fontPath string,
 	if charts == nil {
 		charts = &APICharts{}
 	}
-	pdf := gofpdf.New(NormalizePageOrientation(data.PageOrientation), "mm", "A4", "")
-	d := &pdfDoc{pdf: pdf}
-	pageW, pageH := pdf.GetPageSize()
-	d.pageW = pageW
-	d.bottomTrigger = pageH - 20
-
-	if fontPath != "" {
-		fontBytes, err := os.ReadFile(fontPath)
-		switch {
-		case err != nil:
-			// 字体文件缺失/不可读 → 降级 ASCII 摘要（不崩溃）
-			d.cjk = false
-		default:
-			pdf.AddUTF8FontFromBytes(pdfFontFamily, "", fontBytes)
-			pdf.SetFont(pdfFontFamily, "", 11)
-			if err := pdf.Error(); err != nil {
-				return nil, fmt.Errorf("%w: %v", errPDFFont, err)
-			}
-			d.cjk = true
-		}
-	}
-	if !d.cjk {
-		pdf.SetFont("helvetica", "", 11)
+	d, err := newPDFDoc(data.PageOrientation, fontPath, tpl, reportNo)
+	if err != nil {
+		return nil, err
 	}
 
-	d.apiCoverPage(tpl, data, reportNo)
+	if tpl.Show(SectionCover) {
+		d.apiCoverPage(tpl, data, reportNo)
+	}
 	if err := d.apiBodyPages(tpl, data, reportNo, charts); err != nil {
 		return nil, err
 	}
 
 	var buf bytes.Buffer
-	if err := pdf.OutputAndClose(writerNoClose{&buf}); err != nil {
+	if err := d.pdf.OutputAndClose(writerNoClose{&buf}); err != nil {
 		return nil, fmt.Errorf("output api pdf: %w", err)
 	}
 	if buf.Len() > MaxReportFileSize {
@@ -62,49 +41,36 @@ func RenderAPIPDF(tpl *Template, data *APIReportData, reportNo, fontPath string,
 	return buf.Bytes(), nil
 }
 
-// apiCoverPage API 报告封面页。
+// apiCoverPage API 报告封面页（与主报告共享统一行政级封面样式）。
 func (d *pdfDoc) apiCoverPage(tpl *Template, data *APIReportData, reportNo string) {
-	d.pdf.AddPage()
-	if !d.cjk {
-		d.pdf.SetFontSize(10)
-		d.line("NOTE: CJK font unavailable. This PDF is an ASCII-only summary; please use the HTML export for the full report.")
-		d.pdf.Ln(6)
-	}
-	d.pdf.SetFontSize(22)
-	d.pdf.SetTextColor(31, 78, 121)
-	d.boldCellFormat(0, 16, d.tr(tpl.LogoText), "", 1, "C", false)
-	d.pdf.SetFontSize(18)
-	d.boldCellFormat(0, 14, d.tr(tpl.ProductName+APIReportTypeName(data.ReportType)), "", 1, "C", false)
-	d.pdf.SetFontSize(11)
-	d.pdf.SetTextColor(30, 30, 30)
-	d.boldCellFormat(0, 8, d.tr(tpl.CompanyName), "", 1, "C", false)
-	d.boldCellFormat(0, 8, d.tr(fmt.Sprintf("报告周期：%s 至 %s（%s）",
-		data.RangeStart.Format("2006-01-02"), data.RangeEnd.Format("2006-01-02"), APIReportTypeName(data.ReportType))), "", 1, "C", false)
-	d.pdf.Ln(10)
-	d.pdf.SetTextColor(31, 78, 121)
-	d.boldCellFormat(0, 8, d.tr("报告编号："+reportNo), "", 1, "C", false)
-	d.pdf.Ln(16)
-	d.pdf.SetTextColor(30, 30, 30)
-	d.boldCellFormat(0, 7, d.tr(fmt.Sprintf("编制：%s    审核：%s    生成时间：%s",
-		orDash(tpl.PreparedBy), orDash(tpl.ReviewedBy), data.GeneratedAt.Format("2006-01-02 15:04"))), "", 1, "C", false)
-	d.pdf.SetTextColor(0, 0, 0)
+	d.renderCover(
+		tpl,
+		tpl.ProductName+APIReportTypeName(data.ReportType),
+		"WDSP API Security Report",
+		"专题类别："+APIReportTypeName(data.ReportType),
+		"Report Type: "+data.ReportType,
+		APIReportTypeName(data.ReportType),
+		data.ReportType,
+		data.RangeStart,
+		data.RangeEnd,
+		data.GeneratedAt,
+		reportNo,
+	)
 }
 
 // apiBodyPages API 报告正文章节（按报告类型渲染对应小节）。
 func (d *pdfDoc) apiBodyPages(tpl *Template, data *APIReportData, reportNo string, charts *APICharts) error {
 	d.pdf.AddPage()
-	if tpl.HeaderText != "" {
-		d.pdf.SetFontSize(9)
-		d.pdf.SetTextColor(80, 80, 80)
-		d.pdf.CellFormat(0, 6, d.tr(tpl.HeaderText+"  "+reportNo), "", 1, "R", false, 0, "")
-		d.pdf.SetFontSize(10)
-		d.pdf.SetTextColor(0, 0, 0)
-	}
 
 	if tpl.Show(SectionPeriod) {
 		d.title("一、报告周期")
-		d.line(fmt.Sprintf("统计范围：%s 至 %s（UTC，左闭右开）",
-			data.RangeStart.Format("2006-01-02 15:04"), data.RangeEnd.Format("2006-01-02 15:04")))
+		if d.cjk {
+			d.line(fmt.Sprintf("统计范围：%s 至 %s（UTC，左闭右开）",
+				data.RangeStart.Format("2006-01-02 15:04"), data.RangeEnd.Format("2006-01-02 15:04")))
+		} else {
+			d.line(fmt.Sprintf("Window: %s to %s (UTC, [start, end))",
+				data.RangeStart.Format("2006-01-02 15:04"), data.RangeEnd.Format("2006-01-02 15:04")))
+		}
 	}
 
 	switch {
@@ -128,22 +94,20 @@ func (d *pdfDoc) apiBodyPages(tpl *Template, data *APIReportData, reportNo strin
 
 	if tpl.Show(SectionConclusions) {
 		d.title("七、结论和建议")
-		d.line("【结论】")
-		for _, s := range data.Conclusions {
-			d.line("· " + s)
+		if len(data.Conclusions) > 0 {
+			d.subHeading("结论", "Conclusions")
+			for _, s := range data.Conclusions {
+				d.bulletLine(s)
+			}
 		}
-		d.line("【建议】")
-		for _, s := range data.Suggestions {
-			d.line("· " + s)
+		if len(data.Suggestions) > 0 {
+			d.subHeading("建议", "Recommendations")
+			for _, s := range data.Suggestions {
+				d.bulletLine(s)
+			}
 		}
 	}
 
-	if tpl.FooterText != "" {
-		d.pdf.Ln(8)
-		d.pdf.SetFontSize(9)
-		d.pdf.SetTextColor(80, 80, 80)
-		d.pdf.MultiCell(0, 5, d.tr(tpl.FooterText), "", "C", false)
-	}
 	return nil
 }
 
@@ -160,7 +124,7 @@ func (d *pdfDoc) apiAssetPages(r *APIAssetReport, charts *APICharts, att *APIAtt
 		{"已下线端点", fmt.Sprint(r.Deprecated)},
 	}, []bool{false, false, false, false, att.ShadowOpen, att.Zombie, false})
 
-	d.title("三、资产状态分布")
+	d.titleForChart("三、资产状态分布", charts.Dist1)
 	if err := d.chart(charts.Dist1); err != nil {
 		return err
 	}
@@ -177,7 +141,7 @@ func (d *pdfDoc) apiAssetPages(r *APIAssetReport, charts *APICharts, att *APIAtt
 		newRows = append(newRows, []string{e.Method, e.Path, AssetStatusName(e.Status),
 			fmt.Sprint(e.Hits), e.FirstSeen.Format("2006-01-02 15:04")})
 	}
-	d.tableOrEmpty("报告期内无新增端点。", []string{"方法", "路径", "状态", "命中次数", "首次发现"}, newRows)
+	d.tableOrEmptyW("报告期内无新增端点。", []string{"方法", "路径", "状态", "命中次数", "首次发现"}, newRows, []float64{18, 76, 24, 24, 48})
 
 	d.title("五、Shadow端点清单")
 	var shadowRows [][]string
@@ -185,7 +149,7 @@ func (d *pdfDoc) apiAssetPages(r *APIAssetReport, charts *APICharts, att *APIAtt
 		shadowRows = append(shadowRows, []string{e.Method, e.Path, AssetStatusName(e.Status),
 			fmt.Sprint(e.Hits), e.LastSeen.Format("2006-01-02 15:04")})
 	}
-	d.tableOrEmpty("当前无未关闭的Shadow发现。", []string{"方法", "路径", "状态", "命中次数", "最近出现"}, shadowRows)
+	d.tableOrEmptyW("当前无未关闭的Shadow发现。", []string{"方法", "路径", "状态", "命中次数", "最近出现"}, shadowRows, []float64{18, 76, 24, 24, 48})
 	return nil
 }
 
@@ -198,13 +162,13 @@ func (d *pdfDoc) apiRiskPages(r *APIRiskReport, charts *APICharts, att *APIAtten
 		{"当前未关闭", fmt.Sprint(r.OpenFindings)},
 	}, []bool{false, false, att.OpenFindings})
 
-	d.title("三、发现类型分布")
+	d.titleForChart("三、发现类型分布", charts.Dist1)
 	if err := d.chart(charts.Dist1); err != nil {
 		return err
 	}
 	d.tableOrEmpty("报告期内无新增发现。", []string{"发现类型", "数量", "占比"}, kvRows(findingTypeDisplayKVs(r.TypeDist), r.NewFindings))
 
-	d.title("四、严重度分布")
+	d.titleForChart("四、严重度分布", charts.Dist2)
 	if err := d.chart(charts.Dist2); err != nil {
 		return err
 	}
@@ -215,14 +179,14 @@ func (d *pdfDoc) apiRiskPages(r *APIRiskReport, charts *APICharts, att *APIAtten
 	for _, e := range r.TopEndpoints {
 		epRows = append(epRows, []string{e.Method, e.Path, fmt.Sprint(e.Findings), fmt.Sprint(e.High)})
 	}
-	d.tableOrEmpty("报告期内无风险端点记录。", []string{"方法", "路径", "新增发现", "高危及以上"}, epRows)
+	d.tableOrEmptyW("报告期内无风险端点记录。", []string{"方法", "路径", "新增发现", "高危及以上"}, epRows, []float64{18, 112, 30, 30})
 
 	d.title("六、风险主体 TOP10")
 	var subjRows [][]string
 	for _, s := range r.TopSubjects {
 		subjRows = append(subjRows, []string{s.SubjectType, s.SubjectID, fmt.Sprint(s.Findings)})
 	}
-	d.tableOrEmpty("报告期内无风险主体记录。", []string{"主体类型", "主体指纹", "新增发现"}, subjRows)
+	d.tableOrEmptyW("报告期内无风险主体记录。", []string{"主体类型", "主体指纹", "新增发现"}, subjRows, []float64{36, 118, 36})
 	return nil
 }
 
@@ -237,7 +201,7 @@ func (d *pdfDoc) apiWeaknessPages(r *APIWeaknessReport, charts *APICharts, att *
 		{"报告期内复测失败", fmt.Sprint(r.RetestFail)},
 	}, []bool{false, false, att.Overdue, false, att.RetestFail})
 
-	d.title("三、弱点状态分布")
+	d.titleForChart("三、弱点状态分布", charts.Dist1)
 	if err := d.chart(charts.Dist1); err != nil {
 		return err
 	}
@@ -247,7 +211,7 @@ func (d *pdfDoc) apiWeaknessPages(r *APIWeaknessReport, charts *APICharts, att *
 	}
 	d.tableOrEmpty("暂无API弱点记录。", []string{"状态", "数量"}, dist)
 
-	d.title("四、未闭环弱点严重度分布")
+	d.titleForChart("四、未闭环弱点严重度分布", charts.Dist2)
 	if err := d.chart(charts.Dist2); err != nil {
 		return err
 	}
@@ -259,14 +223,16 @@ func (d *pdfDoc) apiWeaknessPages(r *APIWeaknessReport, charts *APICharts, att *
 
 	d.title("五、超期未修清单")
 	var overdue [][]string
+	var marks []bool
 	for _, w := range r.OverdueList {
 		due := "-"
 		if w.DueDate != nil {
 			due = w.DueDate.Format("2006-01-02")
 		}
-		overdue = append(overdue, []string{w.Name, w.Severity, WeaknessStatusName(w.Status), orDash(w.Owner), due})
+		overdue = append(overdue, []string{w.Name, SeverityName(w.Severity), WeaknessStatusName(w.Status), orDash(w.Owner), due})
+		marks = append(marks, severityAttention(w.Severity))
 	}
-	d.tableOrEmpty("当前无超期未修弱点。", []string{"弱点", "严重度", "状态", "负责人", "整改期限"}, overdue)
+	d.tableMarkedOrEmptyW("当前无超期未修弱点。", []string{"弱点", "严重度", "状态", "负责人", "整改期限"}, overdue, marks, []float64{70, 25, 30, 30, 35})
 
 	d.title("六、复测记录")
 	var retest [][]string
@@ -277,7 +243,7 @@ func (d *pdfDoc) apiWeaknessPages(r *APIWeaknessReport, charts *APICharts, att *
 		}
 		retest = append(retest, []string{it.WeaknessName, result, it.Actor, it.CreatedAt.Format("2006-01-02 15:04")})
 	}
-	d.tableOrEmpty("报告期内无复测记录。", []string{"弱点", "复测结果", "操作人", "时间"}, retest)
+	d.tableOrEmptyW("报告期内无复测记录。", []string{"弱点", "复测结果", "操作人", "时间"}, retest, []float64{82, 26, 36, 46})
 	return nil
 }
 
@@ -289,7 +255,7 @@ func (d *pdfDoc) apiSensitivePages(r *APISensitiveReport, charts *APICharts) err
 		{"报告期内新识别", fmt.Sprint(r.NewInRange)},
 	})
 
-	d.title("三、敏感数据类型分布")
+	d.titleForChart("三、敏感数据类型分布", charts.Dist1)
 	if err := d.chart(charts.Dist1); err != nil {
 		return err
 	}
@@ -305,9 +271,9 @@ func (d *pdfDoc) apiSensitivePages(r *APISensitiveReport, charts *APICharts) err
 	for _, e := range r.TopEndpoints {
 		epRows = append(epRows, []string{e.Method, e.Path, fmt.Sprint(e.Fields), fmt.Sprint(e.Types)})
 	}
-	d.tableOrEmpty("暂无涉敏端点。", []string{"方法", "路径", "敏感字段数", "涉及类型数"}, epRows)
+	d.tableOrEmptyW("暂无涉敏端点。", []string{"方法", "路径", "敏感字段数", "涉及类型数"}, epRows, []float64{18, 112, 30, 30})
 
-	d.title("五、新增敏感字段趋势")
+	d.titleForChart("五、新增敏感字段趋势", charts.Trend)
 	if err := d.chart(charts.Trend); err != nil {
 		return err
 	}

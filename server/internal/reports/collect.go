@@ -19,6 +19,8 @@ import (
 // CollectInput 采集输入。
 type CollectInput struct {
 	ReportType       string
+	Audience         string // COMPREHENSIVE / DEV / OPS / EXEC（空为 COMPREHENSIVE）
+	IndustryProfile  string // GENERAL / FINANCE / ENERGY / PUBLIC_SECURITY / DEFENSE（空为 GENERAL）
 	ContentScope     string // WAF / API / WAF_API（空为 WAF_API）
 	IncludeAPIAssets bool   // 是否采集全量 API 资产清单
 	PageOrientation  string // P 竖向 / L 横向（PDF/Word）
@@ -41,10 +43,13 @@ type Point struct {
 
 // AppInfo 应用范围信息。
 type AppInfo struct {
-	ID           uuid.UUID `json:"id"`
-	Code         string    `json:"code"`
-	Name         string    `json:"name"`
-	APIEndpoints int64     `json:"api_endpoints"` // 该站点的 API 端点总数（API 内容范围启用时统计）
+	ID             uuid.UUID `json:"id"`
+	Code           string    `json:"code"`
+	Name           string    `json:"name"`
+	BusinessOwner  string    `json:"business_owner,omitempty"`
+	TechnicalOwner string    `json:"technical_owner,omitempty"`
+	ProtectionMode string    `json:"protection_mode,omitempty"`
+	APIEndpoints   int64     `json:"api_endpoints"` // 该站点的 API 端点总数（API 内容范围启用时统计）
 }
 
 // RuleHit 规则命中统计。
@@ -112,6 +117,8 @@ type EventSample struct {
 // ReportData 报告统计数据（全部内容所需，均为聚合统计，不含未脱敏载荷）。
 type ReportData struct {
 	ReportType      string    `json:"report_type"`
+	Audience        string    `json:"audience"`         // COMPREHENSIVE / DEV / OPS / EXEC
+	IndustryProfile string    `json:"industry_profile"` // GENERAL / FINANCE / ENERGY / PUBLIC_SECURITY / DEFENSE
 	ContentScope    string    `json:"content_scope"`    // WAF / API / WAF_API
 	PageOrientation string    `json:"page_orientation"` // P 竖向 / L 横向（PDF/Word）
 	RangeStart      time.Time `json:"range_start"`
@@ -147,12 +154,13 @@ type ReportData struct {
 	TopRules     []RuleHit     `json:"top_rules"`
 	EventSamples []EventSample `json:"event_samples"` // 高危事件明细 TOP20
 
-	// CC防护 / 黑白名单
-	CCExceeded   int64 `json:"cc_exceeded"`
-	CCRejected   int64 `json:"cc_rejected"`
-	CCTempBlocks int64 `json:"cc_temp_blocks"`
-	IPAllowHits  int64 `json:"ip_allow_hits"`
-	IPDenyHits   int64 `json:"ip_deny_hits"`
+	// CC防护 / 黑白名单 / 扩展访问控制（Bot/风险/身份/JWT/L7）
+	CCExceeded   int64            `json:"cc_exceeded"`
+	CCRejected   int64            `json:"cc_rejected"`
+	CCTempBlocks int64            `json:"cc_temp_blocks"`
+	IPAllowHits  int64            `json:"ip_allow_hits"`
+	IPDenyHits   int64            `json:"ip_deny_hits"`
+	AccessExt    AccessControlExt `json:"access_ext"`
 
 	// 事件处置 / 误报和例外
 	Dispositions      []KV  `json:"dispositions"`
@@ -172,6 +180,11 @@ type ReportData struct {
 
 	// API 安全部分（WDSP 且 API 动态防护开启时采集；nil 表示不输出 API 部分）
 	API *APIReportData `json:"api,omitempty"`
+
+	// 受众视角按需扩展数据（COMPREHENSIVE 视角均为 nil）
+	Dev  *DevReportExt  `json:"dev,omitempty"`
+	Ops  *OpsReportExt  `json:"ops,omitempty"`
+	Exec *ExecReportExt `json:"exec,omitempty"`
 }
 
 // Collector 报告数据采集器。
@@ -227,6 +240,8 @@ func (c *Collector) Collect(ctx context.Context, in CollectInput) (*ReportData, 
 	scope := NormalizeContentScope(in.ContentScope)
 	d := &ReportData{
 		ReportType:      in.ReportType,
+		Audience:        NormalizeAudience(in.Audience),
+		IndustryProfile: NormalizeIndustryProfile(in.IndustryProfile),
 		ContentScope:    scope,
 		PageOrientation: NormalizePageOrientation(in.PageOrientation),
 		RangeStart:      in.Start.UTC(),
@@ -317,6 +332,11 @@ func (c *Collector) Collect(ctx context.Context, in CollectInput) (*ReportData, 
 		}
 		d.API = apiData
 	}
+
+	// 12. 受众视角增量采集（DEV/OPS/EXEC 按需采集；COMPREHENSIVE 直接跳过）
+	if err := c.collectAudienceExt(ctx, d, appIDs); err != nil {
+		return nil, fmt.Errorf("collect audience ext (%s): %w", d.Audience, err)
+	}
 	return d, nil
 }
 
@@ -362,9 +382,9 @@ func (c *Collector) collectAppEndpointCounts(ctx context.Context, d *ReportData)
 	return nil
 }
 
-// collectApplications 查询报告覆盖的应用。
+// collectApplications 查询报告覆盖的应用（含业务/技术负责人与防护模式）。
 func (c *Collector) collectApplications(ctx context.Context, appIDs []uuid.UUID) ([]AppInfo, error) {
-	query := `SELECT id, code, name FROM applications WHERE deleted_at IS NULL`
+	query := `SELECT id, code, name, COALESCE(business_owner,''), COALESCE(technical_owner,''), COALESCE(protection_mode,'') FROM applications WHERE deleted_at IS NULL`
 	args := []interface{}{}
 	if len(appIDs) > 0 {
 		query += ` AND id = ANY($1)`
@@ -379,7 +399,7 @@ func (c *Collector) collectApplications(ctx context.Context, appIDs []uuid.UUID)
 	var out []AppInfo
 	for rows.Next() {
 		var a AppInfo
-		if err := rows.Scan(&a.ID, &a.Code, &a.Name); err != nil {
+		if err := rows.Scan(&a.ID, &a.Code, &a.Name, &a.BusinessOwner, &a.TechnicalOwner, &a.ProtectionMode); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -557,6 +577,26 @@ SELECT event_type, count(*) FROM access_control_events WHERE %s GROUP BY 1`, whe
 			d.IPAllowHits = n
 		case "IP_DENY_MATCH":
 			d.IPDenyHits = n
+		case "URL_ALLOW_MATCH":
+			d.AccessExt.URLAllowHits = n
+		case "L7_RULE_ALLOW", "L7_RULE_BLOCK", "L7_RULE_REDIRECT", "L7_RULE_CUSTOM":
+			d.AccessExt.L7RuleHits += n
+		case "BOT_CHALLENGE_OFFERED":
+			d.AccessExt.BotOffered = n
+		case "BOT_VERIFY_SUCCESS", "BOT_CLEARANCE_ACCEPTED":
+			d.AccessExt.BotVerified += n
+		case "BOT_VERIFY_REJECTED", "BOT_CHALLENGE_EXPIRED":
+			d.AccessExt.BotBlocked += n
+		case "RISK_POLICY_BLOCK":
+			d.AccessExt.RiskBlocked = n
+		case "RISK_POLICY_RATE_LIMIT":
+			d.AccessExt.RiskRateLimited = n
+		case "RISK_POLICY_CHALLENGE":
+			d.AccessExt.RiskChallenged = n
+		case "API_IDENTITY_BLOCK", "IDENTITY_BLOCK":
+			d.AccessExt.IdentityBlocked += n
+		case "JWT_AUTH_FAILED":
+			d.AccessExt.JWTBlocked = n
 		}
 	}
 	return rows.Err()
