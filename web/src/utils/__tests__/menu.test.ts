@@ -342,7 +342,7 @@ describe('filterMenusByRoles', () => {
     expect(keys).not.toContain('/security-overview')
     expect(keys).not.toContain('/analytics')
     expect(keys).not.toContain('/system-alerts')
-    expect(keys).not.toContain('/vuln-intel')
+    expect(keys).not.toContain('/intel-center')
     expect(keys).not.toContain('/reports')
     expect(keys).not.toContain('/report-templates')
     expect(keys).not.toContain('/report-archives')
@@ -369,7 +369,7 @@ describe('filterMenusByRoles', () => {
     expect(keys).toContain('/big-screen')
     expect(keys).toContain('/traffic-agents')
     expect(keys).toContain('/system-alerts')
-    expect(keys).toContain('/vuln-intel')
+    expect(keys).toContain('/intel-center')
     expect(keys).toContain('/behavior-policy')
     expect(keys).toContain('/risk-policy')
     expect(keys).toContain('/risk-identities')
@@ -851,27 +851,44 @@ describe('filterMenusByRoles', () => {
     expect(sysHidden.map((m) => m.key)).not.toContain('/block-pages')
   })
 
-  it('IP 库与威胁情报菜单按 geoip.read 或 threat_intel.read 权限门控并归属访问控制分组', () => {
+  it('GeoIP 归属地库按 geoip.read 门控归属访问控制，情报中心按 threat_intel.read 或 vuln_intel.read 门控归属安全运营', () => {
     const geoVisible = filterMenusByRoles(['SECURITY_ADMIN'], ['geoip.read'], {
       apiDynamicProtection: true,
       webWafEnabled: true,
     })
     expect(geoVisible.find((m) => m.key === '/ip-libraries')).toMatchObject({
       key: '/ip-libraries',
-      label: 'IP 库与威胁情报',
+      label: 'GeoIP 归属地库',
       group: '访问控制',
     })
+    expect(geoVisible.map((m) => m.key)).not.toContain('/intel-center')
 
-    const threatVisible = filterMenusByRoles(['AUDIT_ADMIN'], ['threat_intel.read'], {
+    const threatOnly = filterMenusByRoles(['AUDIT_ADMIN'], ['threat_intel.read'], {
       apiDynamicProtection: false,
       webWafEnabled: false,
     })
-    expect(threatVisible.map((m) => m.key)).toContain('/ip-libraries')
+    expect(threatOnly.find((m) => m.key === '/intel-center')).toMatchObject({
+      key: '/intel-center',
+      label: '情报中心',
+      group: '安全运营',
+    })
+    expect(threatOnly.map((m) => m.key)).not.toContain('/ip-libraries')
+
+    const vulnOnly = filterMenusByRoles(['AUDIT_ADMIN'], ['vuln_intel.read'], {
+      apiDynamicProtection: false,
+      webWafEnabled: false,
+    })
+    expect(vulnOnly.find((m) => m.key === '/intel-center')).toMatchObject({
+      key: '/intel-center',
+      label: '情报中心',
+      group: '安全运营',
+    })
 
     const sysHidden = filterMenusByRoles(['SYSTEM_ADMIN'], [], {
       apiDynamicProtection: true,
       webWafEnabled: true,
     })
     expect(sysHidden.map((m) => m.key)).not.toContain('/ip-libraries')
+    expect(sysHidden.map((m) => m.key)).not.toContain('/intel-center')
   })
 })

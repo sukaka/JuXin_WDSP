@@ -97,8 +97,13 @@ interface SettingsFormValues {
   sync_enabled: boolean
 }
 
+export interface VulnIntelPageProps {
+  /** 嵌入情报中心页签时使用紧凑卡片样式 */
+  embedded?: boolean
+}
+
 /** 漏洞情报：PHP 漏洞每日同步/导入 + 订阅提醒的情报检索与运营页面 */
-export default function VulnIntelPage() {
+export default function VulnIntelPage({ embedded = false }: VulnIntelPageProps = {}) {
   const { message } = AntdApp.useApp()
   const queryClient = useQueryClient()
   const permissions = useAuthStore((s) => s.user?.permissions)
@@ -359,7 +364,8 @@ export default function VulnIntelPage() {
   return (
     <Space direction="vertical" size={16} style={{ display: 'flex' }}>
       <Card
-        title="漏洞情报"
+        size={embedded ? 'small' : undefined}
+        title={embedded ? '漏洞情报概览' : '漏洞情报'}
         extra={
           <Space wrap>
             <Link to="/system-alerts">
@@ -461,7 +467,7 @@ export default function VulnIntelPage() {
         )}
       </Card>
 
-      <Card title="漏洞列表">
+      <Card size={embedded ? 'small' : undefined} title="漏洞列表">
         <Space style={{ marginBottom: 16 }} wrap>
           <Input.Search
             placeholder="搜索 CVE 编号或标题"

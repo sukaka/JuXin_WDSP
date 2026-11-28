@@ -73,7 +73,9 @@ const CustomRulesPage = lazy(
   () => import('../pages/custom-rules/CustomRulesPage'),
 )
 const VulnRefsPage = lazy(() => import('../pages/vuln-refs/VulnRefsPage'))
-const VulnIntelPage = lazy(() => import('../pages/vuln-intel/VulnIntelPage'))
+const IntelCenterPage = lazy(
+  () => import('../pages/intel-center/IntelCenterPage'),
+)
 const ExceptionsPage = lazy(() => import('../pages/exceptions/ExceptionsPage'))
 const TrustedProxiesPage = lazy(
   () => import('../pages/trusted-proxies/TrustedProxiesPage'),
@@ -862,11 +864,11 @@ export default function AppRoutes() {
               </RequirePermission>
             }
           />
-          {/* IP 库与威胁情报（GeoIP 归属地库 + 威胁情报 IP 黑名单库，迁移 000256） */}
+          {/* GeoIP 归属地库（迁移 000256；威胁情报已聚合至 /intel-center） */}
           <Route
             path="ip-libraries"
             element={
-              <RequirePermission permission={['geoip.read', 'threat_intel.read']}>
+              <RequirePermission permission="geoip.read">
                 <IpLibrariesPage />
               </RequirePermission>
             }
@@ -1279,12 +1281,21 @@ export default function AppRoutes() {
               </RequireAPIDynamicProtection>
             }
           />
-          {/* 漏洞情报提醒（PHP 场景闭环）：读 vuln_intel.read，写 vuln_intel.manage 页面内控 */}
+          {/* 情报中心（威胁情报 IP 黑名单库 + 漏洞情报统一入口；按权限显隐页签） */}
+          <Route
+            path="intel-center"
+            element={
+              <RequirePermission permission={['threat_intel.read', 'vuln_intel.read']}>
+                <IntelCenterPage />
+              </RequirePermission>
+            }
+          />
+          {/* 历史路由兼容：漏洞情报已并入情报中心 */}
           <Route
             path="vuln-intel"
             element={
               <RequirePermission permission="vuln_intel.read">
-                <VulnIntelPage />
+                <Navigate to="/intel-center?tab=vuln-intel" replace />
               </RequirePermission>
             }
           />

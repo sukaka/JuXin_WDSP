@@ -1864,6 +1864,8 @@ export const COMMON_DETAIL_FIELD_LABELS: Record<string, string> = {
   prepared_by: '编制人',
   reviewed_by: '审核人',
   sections: '报告章节',
+  audience: '报告视角',
+  industry_profile: '行业属性',
   page_orientation: '页面方向',
   last_email_status: '最近邮件发送状态',
   server_ip: '服务端 IP',
@@ -2347,6 +2349,19 @@ export const COMMON_DETAIL_VALUE_LABELS: Record<string, Record<string, string>> 
     EXACT: '精确域名',
     WILDCARD: '通配符域名',
     IP: 'IP 地址',
+  },
+  audience: {
+    COMPREHENSIVE: '综合完整版',
+    OPS: '安全运维运营版',
+    DEV: '客户研发整改版',
+    EXEC: '领导决策专报',
+  },
+  industry_profile: {
+    GENERAL: '通用国企/政企',
+    FINANCE: '金融行业',
+    ENERGY: '能源电力',
+    PUBLIC_SECURITY: '公安政务',
+    DEFENSE: '军工国防',
   },
   page_orientation: {
     P: '纵向',

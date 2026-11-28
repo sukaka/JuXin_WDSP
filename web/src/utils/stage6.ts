@@ -29,6 +29,66 @@ export const CONTENT_SCOPE_META: Record<string, { color: string; label: string }
   API: { color: 'magenta', label: '仅 API 防护' },
 }
 
+/** 报告受众视角 */
+export const REPORT_AUDIENCE_META: Record<
+  string,
+  { color: string; label: string; desc: string; tip: string }
+> = {
+  OPS: {
+    color: 'blue',
+    label: '安全运维运营版',
+    desc: '面向安全运维 / SOC：平台健康、源站耗时、告警/证书/备份/规则库、观察模式核查与规则调优',
+    tip: '适合日常巡检、值守排班与策略误报调优，推荐 HTML 在线预览或 PDF 留存。',
+  },
+  EXEC: {
+    color: 'gold',
+    label: '领导决策专报',
+    desc: '面向国企/政企分管领导与信安委：一页纸红绿灯评分、业务责任红黑榜、行业合规对标与督办清单',
+    tip: '已隐藏底层技术术语，约 4–6 页精炼呈现；推荐导出 PDF 供领导批阅，或 Word 编入公文简报。',
+  },
+  DEV: {
+    color: 'purple',
+    label: '客户研发整改版',
+    desc: '面向业务研发 / 承建商：按接口聚合风险、触发参数、CVE/CNNVD、API弱点/敏数字段与代码级修复指南',
+    tip: '不含未脱敏载荷，附带 Request ID 与修复验证步骤；建议按「应用范围」筛选导出后分发对应研发团队。',
+  },
+  COMPREHENSIVE: {
+    color: 'default',
+    label: '综合完整版',
+    desc: '全量 38 章节原始技术报告，适合合规归档留痕与深度复盘',
+    tip: '完整覆盖 Web 防护上篇与 API 动态防护下篇全部统计明细。',
+  },
+}
+
+/** 报告行业属性（控制合规对标口径、评分严控项、流转密级标注与研发/运维红线） */
+export const REPORT_INDUSTRY_META: Record<string, { color: string; label: string; desc: string }> = {
+  GENERAL: {
+    color: 'default',
+    label: '通用国企/政企',
+    desc: '对标等保 2.0、关基保护条例、数据安全法与国资委隐患动态清零要求',
+  },
+  FINANCE: {
+    color: 'gold',
+    label: '金融行业',
+    desc: '对标 JR/T 0071 金融等保、JR/T 0197 金融数据分级与交易连续性/个人金融信息红线',
+  },
+  ENERGY: {
+    color: 'cyan',
+    label: '能源电力',
+    desc: '对标电力/能源网安管理办法、互联网大区防横向渗透与保供稳产 7×24 连续性',
+  },
+  PUBLIC_SECURITY: {
+    color: 'geekblue',
+    label: '公安政务',
+    desc: '对标公安部等保 2.0 核心要求、门户防篡改、公民信息防拖库与重保零事故',
+  },
+  DEFENSE: {
+    color: 'volcano',
+    label: '军工国防',
+    desc: '对标国防科工局网安与保密规范、防高级渗透与科研数据外泄、纯离线自主可控',
+  },
+}
+
 /** 报告任务状态 */
 export const REPORT_STATUS_META: Record<string, { color: string; label: string }> = {
   PENDING: { color: 'default', label: '排队中' },

@@ -124,8 +124,8 @@ export default function OutboundSettingsDrawer({
         <Alert
           type="info"
           showIcon
-          message="出站 SSRF 防护基线"
-          description="官方源仅允许硬编码官方域名且强制 HTTPS；自定义内网镜像必须登记至白名单，云元数据地址（如 169.254.169.254）永久硬拦截。纯离线环境无需配置。"
+          message="出站 SSRF 防护基线（作用于 GeoIP 与威胁情报 IP）"
+          description="本出站配置由 GeoIP 归属地库与威胁情报 IP 订阅源共用（不影响漏洞情报同步）。官方源仅允许硬编码官方域名且强制 HTTPS；自定义内网镜像必须登记至白名单，云元数据地址（如 169.254.169.254）永久硬拦截。纯离线环境无需配置。"
         />
 
         {settingsQuery.isError && (

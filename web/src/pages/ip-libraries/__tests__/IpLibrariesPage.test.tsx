@@ -2,14 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { App as AntdApp } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import IpLibrariesPage from '../IpLibrariesPage'
 import { setCsrfToken } from '../../../api/client'
-import type {
-  GeoIpStatusResponse,
-  OutboundSettings,
-  ThreatIntelFeedsResponse,
-} from '../../../api/ipLibraries'
+import type { GeoIpStatusResponse, OutboundSettings } from '../../../api/ipLibraries'
 import { useAuthStore } from '../../../stores/auth'
 import type { CurrentUser } from '../../../types'
 
@@ -130,135 +126,6 @@ const GEOIP_STATUS: GeoIpStatusResponse = {
   ],
 }
 
-const THREAT_FEEDS_DATA: ThreatIntelFeedsResponse = {
-  settings: {
-    auto_update_enabled: false,
-    circuit_threshold: 5,
-  },
-  summary: {
-    enabled_count: 1,
-    total_active_rules: 320,
-    circuit_open_count: 1,
-  },
-  presets: [
-    {
-      key: 'ipsum_l5',
-      name: 'IPsum 高置信恶意 IP 清单 (Level 5)',
-      description: '每日更新的高置信恶意 IPv4 清单，收录同时被至少 5 个公开黑名单标记的攻击源',
-      url: 'https://raw.githubusercontent.com/stamparm/ipsum/master/levels/5.txt',
-      format: 'text',
-      license: 'Unlicense',
-      default_ttl_days: 7,
-      default_cron: '0 4 * * *',
-      allow_cidr: false,
-    },
-    {
-      key: 'spamhaus_drop',
-      name: 'Spamhaus DROP 恶意网段清单',
-      description: 'Spamhaus 劫持与僵尸网络恶意网段清单（/16–/32 CIDR）',
-      url: 'https://www.spamhaus.org/drop/drop.txt',
-      format: 'text',
-      license: 'Spamhaus DROP (Free/Permissive)',
-      default_ttl_days: 30,
-      default_cron: '0 */12 * * *',
-      allow_cidr: true,
-    },
-    {
-      key: 'et_compromised',
-      name: 'Emerging Threats 失陷攻击主机清单',
-      description: 'Emerging Threats 活跃失陷攻击主机 IPv4 列表',
-      url: 'https://rules.emergingthreats.net/blockrules/compromised-ips.txt',
-      format: 'text',
-      license: 'BSD-3-Clause',
-      default_ttl_days: 14,
-      default_cron: '0 */6 * * *',
-      allow_cidr: false,
-    },
-    {
-      key: 'feodo',
-      name: 'abuse.ch Feodo C2 IP 清单',
-      description: 'abuse.ch 活跃僵尸网络控制端（C2）精选 IPv4 列表（通常 1–50 条）',
-      url: 'https://feodotracker.abuse.ch/downloads/ipblocklist_recommended.txt',
-      format: 'text',
-      license: 'CC0-1.0',
-      default_ttl_days: 30,
-      default_cron: '0 */6 * * *',
-      allow_cidr: false,
-    },
-  ],
-  feeds: [
-    {
-      id: 'feed-feodo',
-      feed_key: 'feodo',
-      name: 'abuse.ch Feodo C2 IP 清单',
-      description: 'abuse.ch 活跃僵尸网络控制端（C2）精选 IPv4 列表（通常 1–50 条）',
-      is_builtin: true,
-      enabled: true,
-      source_mode: 'OFFICIAL',
-      official_preset: 'feodo',
-      custom_url: '',
-      format: 'text',
-      allow_cidr: false,
-      ttl_days: 30,
-      schedule_cron: '0 */6 * * *',
-      min_entries_guard: true,
-      max_drop_ratio: 0.8,
-      active_rule_count: 200,
-      consecutive_failures: 0,
-      circuit_open: false,
-      last_sync_at: '2026-11-28T05:00:00Z',
-      last_status: 'GUARD_ABORTED',
-      last_error: '新批次条目缩水 92%，触发骤降保护',
-    },
-    {
-      id: 'feed-ipsum',
-      feed_key: 'ipsum_l5',
-      name: 'IPsum 高置信恶意 IP 清单 (Level 5)',
-      description: '每日更新的高置信恶意 IPv4 清单',
-      is_builtin: true,
-      enabled: false,
-      source_mode: 'OFFICIAL',
-      official_preset: 'ipsum_l5',
-      custom_url: '',
-      format: 'text',
-      allow_cidr: false,
-      ttl_days: 7,
-      schedule_cron: '0 4 * * *',
-      min_entries_guard: true,
-      max_drop_ratio: 0.8,
-      active_rule_count: 0,
-      consecutive_failures: 0,
-      circuit_open: false,
-      last_sync_at: null,
-      last_status: 'IDLE',
-      last_error: '',
-    },
-    {
-      id: 'feed-soc',
-      feed_key: 'corp_soc',
-      name: '企业内网 SOC 黑名单',
-      description: '内部威胁情报推送源',
-      is_builtin: false,
-      enabled: true,
-      source_mode: 'CUSTOM_URL',
-      official_preset: '',
-      custom_url: 'https://mirror.corp.local/soc/ips.txt',
-      format: 'text',
-      allow_cidr: true,
-      ttl_days: 7,
-      schedule_cron: '0 */2 * * *',
-      min_entries_guard: true,
-      max_drop_ratio: 0.8,
-      active_rule_count: 120,
-      consecutive_failures: 5,
-      circuit_open: true,
-      last_sync_at: '2026-11-28T04:00:00Z',
-      last_status: 'FAILED',
-      last_error: '上游连接超时',
-    },
-  ],
-}
-
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -374,90 +241,32 @@ function createFetchMock() {
         page_size: 10,
       })
     }
-    if (url.includes('/threat-intel/feeds/feed-feodo/sync') && method === 'POST') {
-      const reqBody = init?.body ? JSON.parse(String(init.body)) : {}
-      const forced = Boolean(reqBody.force_ignore_guard)
-      return ok({
-        run: {
-          id: 'ti-sync-1',
-          feed_key: 'feodo',
-          trigger_type: 'MANUAL',
-          batch_id: forced ? 'batch-force-1' : '',
-          status: forced ? 'SUCCESS' : 'GUARD_ABORTED',
-          total_parsed: 15,
-          added: forced ? 5 : 0,
-          refreshed: forced ? 10 : 0,
-          expired: forced ? 2 : 0,
-          skipped_conflict: 0,
-          invalid_count: 0,
-          published: forced,
-          error_message: forced ? '' : '新批次条目缩水 92%，触发骤降保护',
-          started_at: '2026-11-28T07:00:00Z',
-          finished_at: '2026-11-28T07:00:01Z',
-        },
-        feed: THREAT_FEEDS_DATA.feeds[0],
-        guard_triggered: !forced,
-        guard_reason: forced ? '' : '新批次条目缩水 92%，触发骤降保护',
-        circuit_opened: false,
-        changed_rules: forced ? 17 : 0,
-      })
-    }
-    if (url.includes('/threat-intel/import') && method === 'POST') {
-      return ok({
-        batch_id: 'imp-20261128',
-        feed: 'feodo',
-        ttl_days: 30,
-        total_parsed: 3,
-        added: 2,
-        refreshed: 0,
-        expired: 1,
-        skipped_conflict: 1,
-        invalid: 1,
-        truncated: false,
-        conflicts: [{ address: '203.0.113.99', reason: '命中保护地址，禁止加入黑名单' }],
-        invalid_entries: [{ line: 4, content: 'not-an-ip', error: '非法 IPv4 地址' }],
-      })
-    }
-    if (url.includes('/threat-intel/settings') && method === 'PUT') {
-      return ok({ auto_update_enabled: true, circuit_threshold: 5 })
-    }
-    if (url.includes('/threat-intel/feeds') && method === 'POST') {
-      const reqBody = init?.body ? JSON.parse(String(init.body)) : {}
-      return ok({
-        id: 'feed-created',
-        ...reqBody,
-        is_builtin: false,
-        active_rule_count: 0,
-        consecutive_failures: 0,
-        circuit_open: false,
-        last_status: 'IDLE',
-        last_error: '',
-      })
-    }
-    if (url.includes('/threat-intel/feeds') && method === 'GET') {
-      return ok(THREAT_FEEDS_DATA)
-    }
-    if (url.includes('/threat-intel/runs') && method === 'GET') {
-      return ok({ items: [], total: 0, page: 1, page_size: 10 })
-    }
     return Promise.reject(new Error(`unexpected request: ${method} ${url}`))
   })
 }
 
-function renderPage() {
+function IntelCenterStub() {
+  const location = useLocation()
+  return <div>intel-center:{location.search}</div>
+}
+
+function renderPage(initialEntry = '/ip-libraries') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
       <AntdApp>
-        <MemoryRouter initialEntries={['/ip-libraries']}>
-          <IpLibrariesPage />
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <Routes>
+            <Route path="/ip-libraries" element={<IpLibrariesPage />} />
+            <Route path="/intel-center" element={<IntelCenterStub />} />
+          </Routes>
         </MemoryRouter>
       </AntdApp>
     </QueryClientProvider>,
   )
 }
 
-describe('IpLibrariesPage IP 库与威胁情报', () => {
+describe('IpLibrariesPage GeoIP 归属地库', () => {
   let fetchMock: ReturnType<typeof createFetchMock>
 
   beforeEach(() => {
@@ -467,8 +276,6 @@ describe('IpLibrariesPage IP 库与威胁情报', () => {
         'geoip.read',
         'geoip.manage',
         'threat_intel.read',
-        'threat_intel.manage',
-        'access_rules.import',
       ]),
       csrfToken: 'csrf-ui-token',
       initialized: true,
@@ -483,10 +290,12 @@ describe('IpLibrariesPage IP 库与威胁情报', () => {
     useAuthStore.getState().reset()
   })
 
-  it('GeoIP 页签展示引擎概览、HA 漂移告警并支持重新同步备节点与历史回滚', async () => {
+  it('GeoIP 页展示引擎概览、HA 漂移告警，提供情报中心快捷入口，并支持重新同步备节点与历史回滚', async () => {
     renderPage()
 
     expect(await screen.findByText('ip2region IPv4（国内省市/运营商）')).toBeInTheDocument()
+    expect(screen.getByText('GeoIP 归属地库')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /前往情报中心/ })).toBeInTheDocument()
     expect(screen.getByText(/检测到 1 个 HA 备节点 GeoIP 库版本不一致/)).toBeInTheDocument()
 
     // 触发 HA 重新同步
@@ -611,14 +420,12 @@ describe('IpLibrariesPage IP 库与威胁情报', () => {
     fireEvent.click(screen.getByRole('button', { name: /定时与 MaxMind 设置/ }))
     const drawer = await screen.findByRole('dialog')
 
-    // 确认已配置状态标签出现且密码框为空（绝不回显明文）
     expect(within(drawer).getByText('已配置密钥')).toBeInTheDocument()
     const keyInput = within(drawer).getByPlaceholderText(
       /已保存密钥（留空不修改，输入新密钥覆盖）/,
     ) as HTMLInputElement
     expect(keyInput.value).toBe('')
 
-    // 勾选清除密钥后密码框禁用，保存提交 clear_maxmind_license_key=true
     fireEvent.click(within(drawer).getByLabelText('清除已保存的 MaxMind License Key'))
     await waitFor(() => {
       expect(keyInput).toBeDisabled()
@@ -634,66 +441,6 @@ describe('IpLibrariesPage IP 库与威胁情报', () => {
       expect(payload.clear_maxmind_license_key).toBe(true)
       expect(payload.maxmind_license_key).toBeUndefined()
     })
-  })
-
-  it('威胁情报页签展示熔断横幅、支持护栏中止后二次确认强制同步与离线快照导入', async () => {
-    renderPage()
-    await screen.findByText('ip2region IPv4（国内省市/运营商）')
-
-    // 切换到威胁情报页签
-    fireEvent.click(screen.getByRole('tab', { name: /威胁情报 IP 黑名单库/ }))
-    expect(await screen.findByText('abuse.ch Feodo C2 IP 清单')).toBeInTheDocument()
-    expect(screen.getByText('IPsum 高置信恶意 IP 清单 (Level 5)')).toBeInTheDocument()
-    // 内置标签显示「内置」与真实许可证标签，不再硬编码「内置 CC0」
-    expect(screen.queryByText('内置 CC0')).not.toBeInTheDocument()
-    expect(screen.getAllByText('内置').length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText('Unlicense')).toBeInTheDocument()
-    expect(screen.getByText('CC0-1.0')).toBeInTheDocument()
-    expect(screen.getByText(/共有 1 个威胁情报源处于熔断状态/)).toBeInTheDocument()
-
-    // 护栏中止源显示强制同步按钮，二次确认后调用 force_ignore_guard: true
-    fireEvent.click(screen.getByRole('button', { name: /强制同步/ }))
-    const confirmModal = await screen.findByRole('dialog')
-    fireEvent.click(within(confirmModal).getByRole('button', { name: /确认强制同步/ }))
-
-    await waitFor(() => {
-      const call = fetchMock.mock.calls.find(
-        (c) =>
-          String(c[0]).includes('/threat-intel/feeds/feed-feodo/sync') &&
-          c[1]?.method === 'POST' &&
-          JSON.parse(String(c[1]?.body)).force_ignore_guard === true,
-      )
-      expect(call).toBeDefined()
-    })
-
-    // 点击普通「立即拉取」触发护栏中止时，二次确认后同样以 force_ignore_guard: true 重试
-    const pullButtons = screen.getAllByRole('button', { name: /立即拉取/ })
-    fireEvent.click(pullButtons[0])
-    const guardModal = await screen.findByRole('dialog')
-    expect(within(guardModal).getAllByText(/安全护栏已中止对账/).length).toBeGreaterThan(0)
-    fireEvent.click(within(guardModal).getByRole('button', { name: /忽略保护强制同步/ }))
-
-    await waitFor(() => {
-      const forcedCalls = fetchMock.mock.calls.filter(
-        (c) =>
-          String(c[0]).includes('/threat-intel/feeds/feed-feodo/sync') &&
-          c[1]?.method === 'POST' &&
-          JSON.parse(String(c[1]?.body)).force_ignore_guard === true,
-      )
-      expect(forcedCalls.length).toBeGreaterThanOrEqual(2)
-    })
-
-    // 离线快照导入抽屉
-    fireEvent.click(screen.getByRole('button', { name: /离线快照导入/ }))
-    const drawer = await screen.findByRole('dialog')
-    fireEvent.change(within(drawer).getByPlaceholderText(/每行一个 IPv4/), {
-      target: { value: '203.0.113.10\n203.0.113.99\nnot-an-ip' },
-    })
-    fireEvent.click(within(drawer).getByRole('button', { name: /执行对账导入/ }))
-
-    expect(await within(drawer).findByText(/对账导入结果（批次 imp-20261128）/)).toBeInTheDocument()
-    expect(within(drawer).getByText('203.0.113.99')).toBeInTheDocument()
-    expect(within(drawer).getByText(/命中保护地址/)).toBeInTheDocument()
   })
 
   it('共用出站代理抽屉：不回显代理密码明文，支持勾选清除凭据并提交 PUT /ip-libraries/outbound-settings', async () => {
@@ -726,9 +473,9 @@ describe('IpLibrariesPage IP 库与威胁情报', () => {
     })
   })
 
-  it('RBAC 只读用户（AUDIT_ADMIN）隐藏全部写操作与导入按钮，出站配置抽屉只读', async () => {
+  it('RBAC 只读用户（仅 geoip.read）隐藏全部写操作、情报中心入口，出站配置抽屉只读', async () => {
     useAuthStore.setState({
-      user: makeUser('AUDIT_ADMIN', ['geoip.read', 'threat_intel.read']),
+      user: makeUser('AUDIT_ADMIN', ['geoip.read']),
       csrfToken: 'csrf-audit',
       initialized: true,
     })
@@ -736,95 +483,20 @@ describe('IpLibrariesPage IP 库与威胁情报', () => {
     renderPage()
     expect(await screen.findByText('ip2region IPv4（国内省市/运营商）')).toBeInTheDocument()
 
-    // GeoIP 页签无写按钮
+    expect(screen.queryByRole('button', { name: /前往情报中心/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /离线上传/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /同步全部启用槽位/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /定时与 MaxMind 设置/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /重新同步备节点/ })).not.toBeInTheDocument()
 
-    // 出站代理抽屉为只读且无保存按钮
     fireEvent.click(screen.getByRole('button', { name: /出站代理与镜像白名单/ }))
     const drawer = await screen.findByRole('dialog')
     expect(await within(drawer).findByText('已保存凭据')).toBeInTheDocument()
     expect(within(drawer).queryByRole('button', { name: /保存配置/ })).not.toBeInTheDocument()
-    fireEvent.click(within(drawer).getByRole('button', { name: 'Close' }))
-
-    // 威胁情报页签同样无新建/离线导入/强制同步/保存调度按钮
-    fireEvent.click(screen.getByRole('tab', { name: /威胁情报 IP 黑名单库/ }))
-    expect(await screen.findByText('abuse.ch Feodo C2 IP 清单')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /新建自定义源/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /离线快照导入/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /强制同步/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /保存调度设置/ })).not.toBeInTheDocument()
   })
 
-  it('威胁情报新建弹窗切换官方预置源自动联动 allow_cidr / ttl_days / schedule_cron 默认值', async () => {
-    renderPage()
-    await screen.findByText('ip2region IPv4（国内省市/运营商）')
-
-    fireEvent.click(screen.getByRole('tab', { name: /威胁情报 IP 黑名单库/ }))
-    expect(await screen.findByText('abuse.ch Feodo C2 IP 清单')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: /新建自定义源/ }))
-    const dialog = await screen.findByRole('dialog')
-
-    // 填写 feed_key 并切换来源模式为 OFFICIAL（自动选中首个预置源 ipsum_l5）
-    fireEvent.change(within(dialog).getByPlaceholderText(/corp_soc_blocklist/), {
-      target: { value: 'custom_drop' },
-    })
-    const modeSelect = within(dialog).getByLabelText('来源模式')
-    fireEvent.mouseDown(modeSelect)
-    fireEvent.click(await screen.findByText('官方源（硬编码域名白名单 HTTPS）'))
-
-    await waitFor(() => {
-      expect((within(dialog).getByLabelText('定时 Cron（5 位）') as HTMLInputElement).value).toBe(
-        '0 4 * * *',
-      )
-      expect(
-        (within(dialog).getByLabelText('规则有效期（天，0=永久）') as HTMLInputElement).value,
-      ).toBe('7')
-      expect(within(dialog).getByLabelText('允许解析 IPv4 CIDR')).toHaveAttribute(
-        'aria-checked',
-        'false',
-      )
-    })
-
-    // 切换预置源至 spamhaus_drop -> 自动开启 allow_cidr 并更新 TTL=30 与 Cron=0 */12 * * *
-    const presetSelect = within(dialog).getByLabelText('官方预置源（宽松许可）')
-    fireEvent.mouseDown(presetSelect)
-    fireEvent.click(
-      await screen.findByText('Spamhaus DROP 恶意网段清单（Spamhaus DROP (Free/Permissive)）'),
-    )
-
-    await waitFor(() => {
-      expect((within(dialog).getByLabelText('定时 Cron（5 位）') as HTMLInputElement).value).toBe(
-        '0 */12 * * *',
-      )
-      expect(
-        (within(dialog).getByLabelText('规则有效期（天，0=永久）') as HTMLInputElement).value,
-      ).toBe('30')
-      expect(within(dialog).getByLabelText('允许解析 IPv4 CIDR')).toHaveAttribute(
-        'aria-checked',
-        'true',
-      )
-    })
-
-    // 提交保存，验证 POST /threat-intel/feeds 携带联动后的字段
-    fireEvent.click(within(dialog).getByRole('button', { name: /保\s*存/ }))
-    await waitFor(() => {
-      const postCall = fetchMock.mock.calls.find(
-        (c) => String(c[0]).includes('/threat-intel/feeds') && c[1]?.method === 'POST',
-      )
-      expect(postCall).toBeDefined()
-      expect(JSON.parse(String(postCall?.[1]?.body))).toMatchObject({
-        feed_key: 'custom_drop',
-        source_mode: 'OFFICIAL',
-        official_preset: 'spamhaus_drop',
-        format: 'text',
-        allow_cidr: true,
-        ttl_days: 30,
-        schedule_cron: '0 */12 * * *',
-      })
-    })
+  it('兼容历史书签 /ip-libraries?tab=threat-intel：自动跳转至情报中心威胁情报页签', async () => {
+    renderPage('/ip-libraries?tab=threat-intel')
+    expect(await screen.findByText('intel-center:?tab=threat-intel')).toBeInTheDocument()
   })
 })
