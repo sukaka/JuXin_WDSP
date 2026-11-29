@@ -230,7 +230,7 @@ func (s *Service) evaluateClusterPrecheck(ctx context.Context, pkg *Package) []C
 		items = append(items, CheckItem{
 			Name:    "cluster_split_brain",
 			Result:  CheckFail,
-			Message: "存在未处置的主备双主脑裂告警（HA_SPLIT_BRAIN），必须先解决脑裂后再执行集群滚动升级",
+			Message: "存在未处置的主备双主脑裂告警，必须先解决脑裂后再执行集群滚动升级",
 		})
 	default:
 		items = append(items, CheckItem{
@@ -255,7 +255,7 @@ func (s *Service) evaluateClusterPrecheck(ctx context.Context, pkg *Package) []C
 		items = append(items, CheckItem{
 			Name:    "cluster_standby_nodes",
 			Result:  CheckFail,
-			Message: "未发现已启用协同同步（sync_enabled + sync_agent_addr）的备节点，请选择单机升级或先配置备节点协同代理",
+			Message: "未发现已启用协同同步的备节点，请选择单机升级或先配置备节点协同代理地址",
 		})
 		return items
 	}
@@ -298,12 +298,12 @@ func (s *Service) checkStandbyPrecheckNode(ctx context.Context, node ClusterNode
 	}
 	if !health.UpgradeReady {
 		it.Result = CheckFail
-		it.Message = fmt.Sprintf("备节点 %s 升级执行器目录未就绪（upgrade_ready=false）", node.NodeName)
+		it.Message = fmt.Sprintf("备节点 %s 升级执行器目录未就绪", node.NodeName)
 		return it
 	}
 	if !health.CaddyReachable {
 		it.Result = CheckFail
-		it.Message = fmt.Sprintf("备节点 %s 防护网关不可达（caddy_reachable=false），无法安全承接主节点升级期间流量", node.NodeName)
+		it.Message = fmt.Sprintf("备节点 %s 防护网关不可达，无法安全承接主节点升级期间流量", node.NodeName)
 		return it
 	}
 
@@ -692,9 +692,9 @@ func (s *Service) executeStandbyNode(ctx context.Context, remoteJobID string, ro
 		}
 		msg := strings.TrimSpace(res.Message)
 		if msg == "" {
-			msg = "备节点宿主机执行器返回 FAILED"
+			msg = "备节点宿主机执行器执行失败"
 		}
-		return code, fmt.Errorf("备节点执行失败（%s）：%s", code, msg)
+		return code, fmt.Errorf("备节点执行失败（%s）：%s", FailureCodeLabel(code), msg)
 	}
 
 	// 3. VERIFYING：轮询备机 /v1/health 直到网关可达且上报版本已切换为 version_to

@@ -293,8 +293,53 @@ func TestEvaluateRecentBackup(t *testing.T) {
 func TestEvaluateCriticalAlerts(t *testing.T) {
 	f := baseFacts()
 	f.CriticalOpenAlerts = 2
-	if got := itemByName(Evaluate(f), "no_critical_alerts"); got.Result != CheckFail {
+	got := itemByName(Evaluate(f), "no_critical_alerts")
+	if got.Result != CheckFail {
 		t.Errorf("存在严重告警 = %s, want FAIL", got.Result)
+	}
+	if !strings.Contains(got.Message, "运维管理员") {
+		t.Errorf("存在严重告警提示应引导运维管理员处置，got = %q", got.Message)
+	}
+
+	// 查询失败（<0）也须保守阻断，并与真实告警数区分
+	f.CriticalOpenAlerts = -1
+	gotErr := itemByName(Evaluate(f), "no_critical_alerts")
+	if gotErr.Result != CheckFail {
+		t.Errorf("告警查询失败 = %s, want FAIL", gotErr.Result)
+	}
+	if !strings.Contains(gotErr.Message, "无法查询系统告警状态") {
+		t.Errorf("告警查询失败应明确提示查询异常，got = %q", gotErr.Message)
+	}
+}
+
+func TestFirstFailMessageAndLabelsChinese(t *testing.T) {
+	f := baseFacts()
+	f.CriticalOpenAlerts = 1
+	msg := firstFailMessage(Evaluate(f))
+	if strings.Contains(msg, "no_critical_alerts") {
+		t.Fatalf("firstFailMessage 不得暴露英文预检项编码，got = %q", msg)
+	}
+	if !strings.HasPrefix(msg, "严重告警检查：") {
+		t.Fatalf("firstFailMessage 应使用中文预检项名称前缀，got = %q", msg)
+	}
+
+	if got := PrecheckItemLabel("cluster_node_gw-b"); got != "备节点升级就绪检查（gw-b）" {
+		t.Fatalf("PrecheckItemLabel(cluster_node_gw-b) = %q", got)
+	}
+	for code, want := range map[string]string{
+		FailPrecheck:          "升级前检查未通过",
+		FailBackup:            "升级前备份失败",
+		FailApply:             "镜像切换或组件更新失败",
+		FailMigrate:           "数据库结构迁移失败",
+		FailVerify:            "升级后健康校验失败",
+		FailRollback:          "自动回滚失败",
+		FailExecutorTimeout:   "宿主机升级执行器超时",
+		FailStandbyUpgrade:    "备节点升级失败",
+		FailClusterSplitBrain: "检测到主备双主脑裂",
+	} {
+		if got := FailureCodeLabel(code); got != want {
+			t.Errorf("FailureCodeLabel(%s) = %q, want %q", code, got, want)
+		}
 	}
 }
 

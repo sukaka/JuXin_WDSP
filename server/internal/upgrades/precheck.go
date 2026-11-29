@@ -227,13 +227,56 @@ func checkRecentBackup(f Facts) CheckItem {
 	return it
 }
 
+// PrecheckItemLabel 返回预检项的中文名称（供失败原因与诊断摘要使用；CheckItem.Name 仍保持机器码）。
+func PrecheckItemLabel(name string) string {
+	switch name {
+	case "version_match":
+		return "版本兼容性检查"
+	case "disk_space":
+		return "磁盘空间检查"
+	case "postgres_reachable":
+		return "数据库连接检查"
+	case "valkey_reachable":
+		return "缓存服务连接检查"
+	case "no_active_tasks":
+		return "进行中任务检查"
+	case "migration_compat":
+		return "数据库迁移兼容性检查"
+	case "master_key":
+		return "主密钥就绪检查"
+	case "recent_backup":
+		return "近期备份检查"
+	case "no_critical_alerts":
+		return "严重告警检查"
+	case "package_file":
+		return "升级包文件检查"
+	case "package_artifact":
+		return "升级包产物校验"
+	case "cluster_sync_configured":
+		return "集群同步通道配置检查"
+	case "cluster_split_brain":
+		return "集群脑裂状态检查"
+	case "cluster_standby_nodes":
+		return "备节点健康与数量检查"
+	default:
+		if strings.HasPrefix(name, "cluster_node_") {
+			return "备节点升级就绪检查（" + strings.TrimPrefix(name, "cluster_node_") + "）"
+		}
+		return name
+	}
+}
+
 func checkCriticalAlerts(f Facts) CheckItem {
 	it := CheckItem{Name: "no_critical_alerts"}
-	if f.CriticalOpenAlerts == 0 {
-		it.Result, it.Message = CheckPass, "无未处置的严重告警"
-	} else {
+	switch {
+	case f.CriticalOpenAlerts < 0:
 		it.Result = CheckFail
-		it.Message = fmt.Sprintf("存在 %d 条未处置的严重告警，须先处置", f.CriticalOpenAlerts)
+		it.Message = "无法查询系统告警状态，已保守阻断升级，请检查数据库连接与后端服务日志"
+	case f.CriticalOpenAlerts == 0:
+		it.Result, it.Message = CheckPass, "无未处置的严重告警"
+	default:
+		it.Result = CheckFail
+		it.Message = fmt.Sprintf("存在 %d 条未处置的严重告警，须先由运维管理员处置", f.CriticalOpenAlerts)
 	}
 	return it
 }
@@ -488,14 +531,14 @@ WHERE backup_type = 'FULL' AND status = 'SUCCESS' AND verified`).Scan(&t)
 	return t
 }
 
-// criticalOpenAlerts 未处置 CRITICAL 告警数。
+// criticalOpenAlerts 未处置 CRITICAL 告警数；查询失败返回 -1（保守阻断升级并与真实告警数区分）。
 func (p *Prechecker) criticalOpenAlerts(ctx context.Context) int {
 	var n int
 	err := p.db.QueryRow(ctx, `
 SELECT count(*) FROM system_alerts WHERE severity = 'CRITICAL' AND status = 'OPEN'`).Scan(&n)
 	if err != nil {
-		// 查询失败按存在告警处理（保守阻断升级）
-		return 1
+		// 查询失败返回 -1，保守阻断升级并明确区分数据库查询异常与真实告警数量
+		return -1
 	}
 	return n
 }

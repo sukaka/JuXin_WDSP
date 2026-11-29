@@ -31,6 +31,13 @@ import {
   isTransientUpgradePollError,
   type ActiveUpgradeContext,
 } from './upgradeProgressState'
+import UpgradeFailureGuidePanel from './UpgradeFailureGuidePanel'
+import {
+  formatNodeErrorText,
+  formatUpgradeFailureCode,
+  formatUpgradeFailureMessage,
+  resolveUpgradeFailureGuides,
+} from './upgradeFailureGuide'
 
 function formatElapsed(seconds: number): string {
   const safe = Math.max(0, Math.floor(seconds))
@@ -223,6 +230,12 @@ export default function UpgradeProgressScreen({
         ? `V${displayVersion}`
         : ''
   const currentStep = resolveStepIndex(currentStatus, reconnecting, isBackendVerifiedSuccess)
+  const formattedFailureCode = formatUpgradeFailureCode(job?.failure_code)
+  const formattedFailureMessage = formatUpgradeFailureMessage(job?.failure_message)
+  const failureGuides = useMemo(
+    () => (isTerminalFailure ? resolveUpgradeFailureGuides(job) : []),
+    [isTerminalFailure, job],
+  )
 
   const nodeColumns: ColumnsType<UpgradeNodeExecution> = useMemo(
     () => [
@@ -259,7 +272,7 @@ export default function UpgradeProgressScreen({
         render: (_, row) =>
           row.error_message || row.error_code ? (
             <Typography.Text type="danger" style={{ fontSize: 12 }}>
-              {[row.error_code, row.error_message].filter(Boolean).join('：')}
+              {formatNodeErrorText(row.error_code, row.error_message)}
             </Typography.Text>
           ) : (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -326,10 +339,10 @@ export default function UpgradeProgressScreen({
                       : '系统升级失败'
                 }
                 subTitle={
-                  job?.failure_message ||
+                  formattedFailureMessage ||
                   (currentStatus === 'ROLLED_BACK'
                     ? '升级过程中检测到异常，系统已自动恢复至升级前状态。'
-                    : '升级过程发生异常，请查看下方失败原因并排查后重试。')
+                    : '升级过程发生异常，请查看下方失败原因与解决方案并排查后重试。')
                 }
                 extra={
                   <Button type="primary" onClick={() => triggerExit(false)}>
@@ -345,13 +358,18 @@ export default function UpgradeProgressScreen({
                 {versionRangeText && (
                   <Descriptions.Item label="目标版本">{versionRangeText}</Descriptions.Item>
                 )}
-                {job?.failure_code && (
-                  <Descriptions.Item label="失败码">{job.failure_code}</Descriptions.Item>
+                {formattedFailureCode && (
+                  <Descriptions.Item label="失败码">
+                    <Tag color="red" style={{ marginInlineEnd: 0 }}>
+                      {formattedFailureCode}
+                    </Tag>
+                  </Descriptions.Item>
                 )}
                 {job?.finished_at && (
                   <Descriptions.Item label="结束时间">{formatDateTime(job.finished_at)}</Descriptions.Item>
                 )}
               </Descriptions>
+              <UpgradeFailureGuidePanel guides={failureGuides} />
               {(job?.node_executions?.length ?? 0) > 0 && (
                 <Table<UpgradeNodeExecution>
                   size="small"

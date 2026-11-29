@@ -39,7 +39,6 @@ import RecordDetailDrawer from '../../components/RecordDetailDrawer'
 import StatusTag from '../../components/StatusTag'
 import { useAuthStore } from '../../stores/auth'
 import { formatBytes, formatDateTime } from '../../utils/format'
-import { PRECHECK_NAME_LABELS } from '../../utils/i18nLabels'
 import { hasPermission } from '../../utils/permission'
 import { truncateHash } from '../../utils/stage3'
 import {
@@ -49,7 +48,16 @@ import {
   isActiveUpgradingStatus,
   isTerminalUpgradeStatus,
 } from '../../utils/stage6'
+import UpgradeFailureGuidePanel from './UpgradeFailureGuidePanel'
 import UpgradeProgressScreen from './UpgradeProgressScreen'
+import {
+  formatNodeErrorText,
+  formatUpgradeFailureCode,
+  formatUpgradeFailureMessage,
+  formatUpgradePrecheckName,
+  resolvePrecheckFailureGuides,
+  resolveUpgradeFailureGuides,
+} from './upgradeFailureGuide'
 import {
   clearActiveUpgrade,
   loadActiveUpgrade,
@@ -124,21 +132,6 @@ const CLUSTER_MODE_OPTIONS: { value: UpgradeClusterMode; label: string }[] = [
   { value: 'HA_ROLLING', label: 'HA 集群滚动升级（先备后主，推荐）' },
   { value: 'LOCAL', label: '仅升级本节点' },
 ]
-
-const UPGRADE_PRECHECK_LABELS: Record<string, string> = {
-  ...PRECHECK_NAME_LABELS,
-  cluster_sync_configured: '集群同步通道配置检查',
-  cluster_split_brain: '集群脑裂状态检查',
-  cluster_standby_nodes: '备节点健康与数量检查',
-}
-
-function formatPrecheckName(name: string): string {
-  if (UPGRADE_PRECHECK_LABELS[name]) return UPGRADE_PRECHECK_LABELS[name]
-  if (name.startsWith('cluster_node_')) {
-    return `备节点升级就绪检查（${name.slice('cluster_node_'.length)}）`
-  }
-  return name
-}
 
 export interface SystemUpgradePageProps {
   /** 升级成功确认后的整页刷新钩子（生产默认 window.location.reload 以加载新版本静态资源；测试可注入桩函数） */
@@ -611,7 +604,7 @@ export default function SystemUpgradePage({
       render: (_, row) =>
         row.error_message || row.error_code ? (
           <Typography.Text type="danger" style={{ fontSize: 12 }}>
-            {[row.error_code, row.error_message].filter(Boolean).join('：')}
+            {formatNodeErrorText(row.error_code, row.error_message)}
           </Typography.Text>
         ) : (
           '-'
@@ -696,36 +689,51 @@ export default function SystemUpgradePage({
       key: 'actions',
       width: 180,
       fixed: 'right',
-      render: (_, record) => (
-        <Space size={0} wrap>
-          {record.status === 'FAILED' && record.failure_message && (
-            <Typography.Text type="danger" style={{ fontSize: 12 }} ellipsis={{ tooltip: record.failure_message }}>
-              {record.failure_message}
-            </Typography.Text>
-          )}
-          {canRollback && (record.status === 'FAILED' || record.status === 'SUCCESS') && (
-            <Button type="link" size="small" danger icon={<RollbackOutlined />} onClick={() => confirmRollback(record)}>
-              回滚
-            </Button>
-          )}
-          {canExecute && record.status === 'SCHEDULED' && (
-            <Popconfirm
-              title="确定取消该定时升级？"
-              okText="确定"
-              onConfirm={() => cancelMutation.mutate(record.id)}
-            >
-              <Button type="link" size="small" danger>
-                取消
+      render: (_, record) => {
+        const formattedFailureMsg = formatUpgradeFailureMessage(record.failure_message)
+        const hasNodeDetails =
+          record.cluster_mode === 'HA_ROLLING' || (record.node_executions?.length ?? 0) > 0
+        const hasFailureDetail =
+          record.status === 'FAILED' || record.status === 'ROLLED_BACK'
+        return (
+          <Space size={0} wrap>
+            {record.status === 'FAILED' && formattedFailureMsg && (
+              <Typography.Text
+                type="danger"
+                style={{ fontSize: 12 }}
+                ellipsis={{ tooltip: formattedFailureMsg }}
+              >
+                {formattedFailureMsg}
+              </Typography.Text>
+            )}
+            {canRollback && (record.status === 'FAILED' || record.status === 'SUCCESS') && (
+              <Button type="link" size="small" danger icon={<RollbackOutlined />} onClick={() => confirmRollback(record)}>
+                回滚
               </Button>
-            </Popconfirm>
-          )}
-          {(record.cluster_mode === 'HA_ROLLING' || (record.node_executions?.length ?? 0) > 0) && (
-            <Button type="link" size="small" onClick={() => setDetailJob(record)}>
-              节点明细
-            </Button>
-          )}
-        </Space>
-      ),
+            )}
+            {canExecute && record.status === 'SCHEDULED' && (
+              <Popconfirm
+                title="确定取消该定时升级？"
+                okText="确定"
+                onConfirm={() => cancelMutation.mutate(record.id)}
+              >
+                <Button type="link" size="small" danger>
+                  取消
+                </Button>
+              </Popconfirm>
+            )}
+            {hasNodeDetails ? (
+              <Button type="link" size="small" onClick={() => setDetailJob(record)}>
+                节点明细
+              </Button>
+            ) : hasFailureDetail ? (
+              <Button type="link" size="small" onClick={() => setDetailJob(record)}>
+                失败详情
+              </Button>
+            ) : null}
+          </Space>
+        )
+      },
     },
   ]
 
@@ -925,7 +933,7 @@ export default function SystemUpgradePage({
                     title: '检查项',
                     dataIndex: 'name',
                     width: 220,
-                    render: (v: string) => formatPrecheckName(v),
+                    render: (v: string) => formatUpgradePrecheckName(v),
                   },
                   {
                     title: '结果',
@@ -938,9 +946,17 @@ export default function SystemUpgradePage({
                       </Space>
                     ),
                   },
-                  { title: '说明', dataIndex: 'message', ellipsis: true, render: (v: string) => v || '-' },
+                  {
+                    title: '说明',
+                    dataIndex: 'message',
+                    ellipsis: true,
+                    render: (v: string) => formatUpgradeFailureMessage(v) || '-',
+                  },
                 ]}
               />
+              {precheckBlocked && (
+                <UpgradeFailureGuidePanel guides={resolvePrecheckFailureGuides(precheck.items)} />
+              )}
             </>
           )}
         </Space>
@@ -1144,7 +1160,8 @@ export default function SystemUpgradePage({
           detailPrecheck
             ? ({
                 ...detailPrecheck,
-                name: formatPrecheckName(detailPrecheck.name),
+                name: formatUpgradePrecheckName(detailPrecheck.name),
+                message: formatUpgradeFailureMessage(detailPrecheck.message),
               } as Record<string, unknown>)
             : null
         }
@@ -1184,14 +1201,24 @@ export default function SystemUpgradePage({
                 {formatDateTime(activeDetailJob.finished_at)}
               </Descriptions.Item>
               {activeDetailJob.failure_code && (
-                <Descriptions.Item label="失败码">{activeDetailJob.failure_code}</Descriptions.Item>
+                <Descriptions.Item label="失败码">
+                  <Tag color="red" style={{ marginInlineEnd: 0 }}>
+                    {formatUpgradeFailureCode(activeDetailJob.failure_code)}
+                  </Tag>
+                </Descriptions.Item>
               )}
               {activeDetailJob.failure_message && (
                 <Descriptions.Item label="失败原因" span={2}>
-                  <Typography.Text type="danger">{activeDetailJob.failure_message}</Typography.Text>
+                  <Typography.Text type="danger">
+                    {formatUpgradeFailureMessage(activeDetailJob.failure_message)}
+                  </Typography.Text>
                 </Descriptions.Item>
               )}
             </Descriptions>
+
+            {(activeDetailJob.status === 'FAILED' || activeDetailJob.status === 'ROLLED_BACK') && (
+              <UpgradeFailureGuidePanel guides={resolveUpgradeFailureGuides(activeDetailJob)} />
+            )}
 
             {(activeDetailJob.node_executions?.length ?? 0) > 0 && (
               <div>

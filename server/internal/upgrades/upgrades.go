@@ -56,6 +56,39 @@ const (
 	FailClusterSplitBrain = "CLUSTER_SPLIT_BRAIN"
 )
 
+// FailureCodeLabel 返回升级失败码的中文说明（供告警文案与诊断展示使用；API 枚举仍保持规范失败码）。
+func FailureCodeLabel(code string) string {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case FailPrecheck:
+		return "升级前检查未通过"
+	case FailBackup:
+		return "升级前备份失败"
+	case FailApply:
+		return "镜像切换或组件更新失败"
+	case FailMigrate:
+		return "数据库结构迁移失败"
+	case FailVerify:
+		return "升级后健康校验失败"
+	case FailRollback:
+		return "自动回滚失败"
+	case FailExecutorTimeout:
+		return "宿主机升级执行器超时"
+	case FailStandbyUpgrade:
+		return "备节点升级失败"
+	case FailClusterSplitBrain:
+		return "检测到主备双主脑裂"
+	case "EXECUTOR_FAILED":
+		return "宿主机执行器执行失败"
+	case "IMAGE_VERIFY_FAILED":
+		return "镜像校验失败"
+	default:
+		if strings.TrimSpace(code) == "" {
+			return "未知失败"
+		}
+		return code
+	}
+}
+
 // 集群升级模式（与迁移 000237 upgrade_jobs.cluster_mode 列一致）。
 const (
 	ClusterModeLocal     = "LOCAL"

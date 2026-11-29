@@ -863,7 +863,11 @@ describe('SystemUpgradePage HA 集群滚动升级（节点版本、模式选择�
     // 打开任务详情抽屉
     fireEvent.click(screen.getByRole('button', { name: '节点明细' }))
     expect(await screen.findByText('逐节点执行明细', undefined, SLOW)).toBeInTheDocument()
-    expect(screen.getByText(/EXECUTOR_FAILED：compose pull error/)).toBeInTheDocument()
+    expect(screen.getByText('备节点升级失败')).toBeInTheDocument()
+    expect(screen.queryByText('STANDBY_UPGRADE_FAILED')).toBeNull()
+    expect(screen.getByText(/宿主机执行器执行失败：compose pull error/)).toBeInTheDocument()
+    expect(screen.getByTestId('upgrade-failure-guide-panel')).toBeInTheDocument()
+    expect(screen.getByText(/点击「重试节点升级」完成补升/)).toBeInTheDocument()
 
     // 仅 STANDBY FAILED 节点展示「重试节点升级」，PRIMARY SKIPPED 不展示
     const retryBtns = screen.getAllByRole('button', { name: /重试节点升级/ })
@@ -1020,11 +1024,112 @@ describe('SystemUpgradePage 独立「系统正在升级」页面与后端自主�
 
     expect(await screen.findByText('升级未成功，系统已自动回滚', undefined, SLOW)).toBeInTheDocument()
     expect(screen.getByText('宿主机镜像校验失败，已自动恢复原版本')).toBeInTheDocument()
+    expect(screen.getByText('镜像切换或组件更新失败')).toBeInTheDocument()
+    expect(screen.queryByText('APPLY_FAILED')).toBeNull()
+    expect(screen.getByTestId('upgrade-failure-guide-panel')).toBeInTheDocument()
     expect(reloadSpy).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: '返回系统升级页' }))
     expect(await screen.findByText('升级包与预检', undefined, SLOW)).toBeInTheDocument()
     expect(screen.queryByTestId('upgrade-progress-screen')).toBeNull()
     expect(reloadSpy).not.toHaveBeenCalled()
+  })
+
+  it('预检失败（严重告警阻断）在升级结果页展示全中文失败码、中文原因与 4 步详细解决方案', async () => {
+    const pkg = uploadedPackage()
+
+    requestMock.mockImplementation(async (path, options) => {
+      const method = options?.method ?? 'GET'
+      if (method === 'GET' && path === '/upgrades') {
+        return { items: [], page: 1, page_size: 20, total: 0 }
+      }
+      if (method === 'GET' && path === '/upgrade-packages') {
+        return { items: [pkg], page: 1, page_size: 50, total: 1 }
+      }
+      if (method === 'GET' && path === '/upgrades/nodes') {
+        return { items: [], current_version: '1.21.1', split_brain: false, cluster_ready: false }
+      }
+      if (method === 'GET' && path === '/upgrades/job-1') {
+        return {
+          job: {
+            ...startedExecution(),
+            status: 'FAILED',
+            failure_code: 'PRECHECK_FAILED',
+            failure_message: '升级前检查未通过：no_critical_alerts: 存在 1 条未处置的严重告警，须先处置',
+          },
+          server_status: { ready: false, current_version: '1.21.1', health_ok: true },
+        }
+      }
+      throw new ApiError(`未打桩的请求：${method} ${path}`, 'MOCK_MISS', 500)
+    })
+    uploadMock.mockResolvedValue({ package: pkg, execution: startedExecution() })
+
+    renderPage({
+      upgradePollIntervalMs: 30,
+      upgradeSuccessRedirectDelayMs: 30,
+    })
+
+    const pkgInput = await openUploadModal()
+    selectPackageFile(pkgInput)
+    await waitFor(() => expect(okButton()).toBeEnabled(), SLOW)
+    fireEvent.click(okButton())
+
+    expect(await screen.findByText('系统升级失败', undefined, SLOW)).toBeInTheDocument()
+    // 失败码与失败原因均为中文，不再暴露 PRECHECK_FAILED / no_critical_alerts
+    expect(screen.getByText('升级前检查未通过')).toBeInTheDocument()
+    expect(
+      screen.getByText('升级前检查未通过：严重告警检查：存在 1 条未处置的严重告警，须先处置'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/PRECHECK_FAILED/)).toBeNull()
+    expect(screen.queryByText(/no_critical_alerts/)).toBeNull()
+
+    // 展示 4 步详细解决方案与角色切换提醒
+    expect(screen.getByTestId('upgrade-failure-guide-panel')).toBeInTheDocument()
+    expect(screen.getByText(/如何处置未处理的严重告警并继续升级（4 步搞定）/)).toBeInTheDocument()
+    expect(screen.getByText(/切换运维管理员账号/)).toBeInTheDocument()
+    expect(screen.getByText(/筛选定位未处理的严重告警/)).toBeInTheDocument()
+    expect(screen.getByText(/核查内容并完成处置/)).toBeInTheDocument()
+    expect(screen.getByText(/切回系统管理员重新升级/)).toBeInTheDocument()
+  })
+
+  it('在系统升级页「执行预检」命中严重告警失败项时直接展示详细解决方案', async () => {
+    const pkg = uploadedPackage()
+
+    requestMock.mockImplementation(async (path, options) => {
+      const method = options?.method ?? 'GET'
+      if (method === 'GET' && path === '/upgrades') {
+        return { items: [], page: 1, page_size: 20, total: 0 }
+      }
+      if (method === 'GET' && path === '/upgrade-packages') {
+        return { items: [pkg], page: 1, page_size: 50, total: 1 }
+      }
+      if (method === 'GET' && path === '/upgrades/nodes') {
+        return { items: [], current_version: '1.21.1', split_brain: false, cluster_ready: false }
+      }
+      if (method === 'POST' && path === '/upgrades/precheck') {
+        return {
+          passed: false,
+          precheck: [
+            { name: 'version_match', result: 'PASS', message: '版本路径 1.21.1 -> 1.22.0' },
+            {
+              name: 'no_critical_alerts',
+              result: 'FAIL',
+              message: '存在 1 条未处置的严重告警，须先由运维管理员处置',
+            },
+          ],
+        }
+      }
+      throw new ApiError(`未打桩的请求：${method} ${path}`, 'MOCK_MISS', 500)
+    })
+
+    renderPage()
+    const select = await screen.findByRole('combobox', undefined, SLOW)
+    fireEvent.mouseDown(select)
+    fireEvent.click(await screen.findByText(/jiuzhang-wdsp-offline-2\.6\.0-amd64\.tar\.gz/, undefined, SLOW))
+    fireEvent.click(screen.getByRole('button', { name: /执行预检/ }))
+
+    expect(await screen.findByText('严重告警检查', undefined, SLOW)).toBeInTheDocument()
+    expect(screen.getByTestId('upgrade-failure-guide-panel')).toBeInTheDocument()
+    expect(screen.getByText(/如何处置未处理的严重告警并继续升级（4 步搞定）/)).toBeInTheDocument()
   })
 })

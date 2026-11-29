@@ -193,7 +193,7 @@ func (s *Service) processExecutorResult(ctx context.Context, result *ExecutorRes
 		if code == "" {
 			code = FailApply
 		}
-		stepErr := fmt.Errorf("宿主机升级失败（%s）：%s", code, result.Message)
+		stepErr := fmt.Errorf("宿主机升级失败（%s）：%s", FailureCodeLabel(code), result.Message)
 		return s.rollbackExecutorFailure(ctx, repo, id, job.RequestedBy, stepErr, "宿主机执行失败")
 	}
 	if job.Status == StatusApplying {
@@ -360,7 +360,7 @@ func (s *Service) reconcileExpiredApplying(ctx context.Context) {
 		s.markPrimaryNodeTerminal(ctx, job.ID, NodeStatusFailed, FailExecutorTimeout, closeErr.Error())
 		s.recordStrandedAudit(ctx, job)
 		backups.NotifyAlert(s.alertFn, "UPGRADE_FAILED", "UPGRADE", "升级执行器超时，滞留任务已终结",
-			"升级任务 "+job.ID.String()+" 等待宿主机执行器结果超期（含 API 重启前等待），已按中断标记失败（EXECUTOR_TIMEOUT）；不自动重跑，请人工核查后处置")
+			"升级任务 "+job.ID.String()+" 等待宿主机执行器结果超期（含 API 重启前等待），已按中断标记失败（"+FailureCodeLabel(FailExecutorTimeout)+"）；不自动重跑，请人工核查后处置")
 	}
 }
 

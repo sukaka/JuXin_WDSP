@@ -307,7 +307,7 @@ func (s *Service) run(id uuid.UUID) {
 			slog.Error("mark upgrade failed status error", "id", id, "error", dbErr)
 		}
 		backups.NotifyAlert(s.alertFn, "UPGRADE_FAILED", "UPGRADE", "升级任务失败",
-			"升级任务 "+id.String()+" 失败（"+code+"）："+failMsg(err))
+			"升级任务 "+id.String()+" 失败（"+FailureCodeLabel(code)+"）："+failMsg(err))
 	}
 
 	job, err := repo.GetJob(ctx, id)
@@ -476,7 +476,7 @@ func (s *Service) applyDryRun(packageID uuid.UUID) error {
 func checkMigrationFiles(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("read migrations dir: %w", err)
+		return fmt.Errorf("读取数据库迁移目录失败：%w", err)
 	}
 	ups := map[string]string{}
 	downs := map[string]bool{}
@@ -491,12 +491,12 @@ func checkMigrationFiles(dir string) error {
 		}
 	}
 	if len(ups) == 0 {
-		return fmt.Errorf("no migration files found in %s", dir)
+		return fmt.Errorf("迁移目录 %s 中未找到迁移文件", dir)
 	}
 	for v, up := range ups {
 		down := up[:len(up)-len(".up.sql")] + ".down.sql"
 		if !downs[down] {
-			return fmt.Errorf("migration %s (version %s) missing down file %s（迁移必须具备回滚能力）", up, v, down)
+			return fmt.Errorf("迁移文件 %s（版本 %s）缺少回滚文件 %s（迁移必须具备回滚能力）", up, v, down)
 		}
 	}
 	return nil
@@ -508,16 +508,16 @@ var downRe = regexp.MustCompile(`^\d{6}_[a-z0-9_]+\.down\.sql$`)
 // verify 升级后验证：db ping、迁移版本核对（当前版本应为本地最大版本）。
 func (s *Service) verify(ctx context.Context) error {
 	if err := s.db.Ping(ctx); err != nil {
-		return fmt.Errorf("postgres ping: %w", err)
+		return fmt.Errorf("数据库连接检测失败：%w", err)
 	}
 	if s.prechecker.pingValkey != nil {
 		if err := s.prechecker.pingValkey(ctx); err != nil {
-			return fmt.Errorf("valkey ping: %w", err)
+			return fmt.Errorf("缓存服务连接检测失败：%w", err)
 		}
 	}
 	cur, err := backups.SchemaVersion(ctx, s.db)
 	if err != nil {
-		return fmt.Errorf("read schema version: %w", err)
+		return fmt.Errorf("读取数据库迁移版本失败：%w", err)
 	}
 	maxLocal := MaxMigrationVersion(s.migrationsDir)
 	if cur != maxLocal {
@@ -654,11 +654,11 @@ func (s *Service) Rollback(ctx context.Context, jobID, requestedBy uuid.UUID) (*
 	return s.store.GetJob(ctx, jobID)
 }
 
-// firstFailMessage 取首个 FAIL 预检项描述。
+// firstFailMessage 取首个 FAIL 预检项中文描述。
 func firstFailMessage(items []CheckItem) string {
 	for _, it := range items {
 		if it.Result == CheckFail {
-			return it.Name + ": " + it.Message
+			return PrecheckItemLabel(it.Name) + "：" + it.Message
 		}
 	}
 	return ""

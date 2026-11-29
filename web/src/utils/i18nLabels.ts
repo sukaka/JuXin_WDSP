@@ -569,6 +569,21 @@ export const RULEPACK_ALERT_TYPE_LABELS: Record<string, string> = {
   RULEPACK_NODE_DRIFT: 'HA 规则包版本漂移',
 }
 
+/** 系统升级失败码与逐节点执行错误码（server/internal/upgrades/upgrades.go） */
+export const UPGRADE_FAILURE_CODE_LABELS: Record<string, string> = {
+  PRECHECK_FAILED: '升级前检查未通过',
+  BACKUP_FAILED: '升级前备份失败',
+  APPLY_FAILED: '镜像切换或组件更新失败',
+  MIGRATE_FAILED: '数据库结构迁移失败',
+  VERIFY_FAILED: '升级后健康校验失败',
+  ROLLBACK_FAILED: '自动回滚失败',
+  EXECUTOR_TIMEOUT: '宿主机升级执行器超时',
+  STANDBY_UPGRADE_FAILED: '备节点升级失败',
+  CLUSTER_SPLIT_BRAIN: '检测到主备双主脑裂',
+  EXECUTOR_FAILED: '宿主机执行器执行失败',
+  IMAGE_VERIFY_FAILED: '镜像校验失败',
+}
+
 /** 网关请求决策原因码（gateway/modules/jiuzhang_guard） */
 export const DECISION_REASON_CODE_LABELS: Record<string, string> = {
   WAF_INTERCEPT: 'WAF 规则拦截',
@@ -806,6 +821,13 @@ export const PRECHECK_NAME_LABELS: Record<string, string> = {
   no_critical_alerts: '严重告警检查',
   package_file: '升级包文件检查',
   package_artifact: '升级包产物校验',
+}
+
+/** 系统升级集群滚动预检扩展项名称（server/internal/upgrades/cluster.go） */
+export const UPGRADE_CLUSTER_PRECHECK_LABELS: Record<string, string> = {
+  cluster_sync_configured: '集群同步通道配置检查',
+  cluster_split_brain: '集群脑裂状态检查',
+  cluster_standby_nodes: '备节点健康与数量检查',
 }
 
 /** 系统运行监控组件指标键（server/internal/runtimehealth/health.go） */
@@ -2405,11 +2427,13 @@ export const COMMON_DETAIL_VALUE_LABELS: Record<string, Record<string, string>> 
     bank_card: '银行卡号',
   },
   failure_code: {
+    ...UPGRADE_FAILURE_CODE_LABELS,
     ...PUBLISH_FAILURE_CODE_LABELS,
     ...RULEPACK_FAILURE_CODE_LABELS,
     ...UPSTREAM_ERROR_CODE_LABELS,
   },
   error_code: {
+    ...UPGRADE_FAILURE_CODE_LABELS,
     ...UPSTREAM_ERROR_CODE_LABELS,
     ...RULEPACK_FAILURE_CODE_LABELS,
     ...PUBLISH_FAILURE_CODE_LABELS,
