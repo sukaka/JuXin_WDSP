@@ -4,30 +4,38 @@ import { App as AntdApp } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import dayjs from 'dayjs'
 import SystemUpgradePage, { type SystemUpgradePageProps } from '../SystemUpgradePage'
+import { defaultProbeFrontendReady, resolveFullUpgradeStepIndex } from '../upgradeProgressState'
 import { useAuthStore } from '../../../stores/auth'
-import { ApiError, type UploadProgress } from '../../../api/client'
+import { ApiError, type BinaryUploadOptions, type UploadProgress } from '../../../api/client'
 import { formatDateTime } from '../../../utils/format'
 import type { CurrentUser } from '../../../types'
 
 // 在 client 层打桩：保留 upgradesApi.uploadPackage 真实的 FormData 组装逻辑，直接断言最终请求体
 vi.mock('../../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../api/client')>()
-  return { ...actual, request: vi.fn(), upload: vi.fn() }
+  return { ...actual, request: vi.fn(), upload: vi.fn(), uploadBinaryWithProgress: vi.fn() }
 })
 
-import { request, upload } from '../../../api/client'
+import { request, upload, uploadBinaryWithProgress } from '../../../api/client'
 
 const requestMock = vi.mocked(
   request as unknown as (
     path: string,
-    options?: { method?: string; body?: unknown },
+    options?: { method?: string; body?: unknown; signal?: AbortSignal },
   ) => Promise<unknown>,
 )
 const uploadMock = vi.mocked(
   upload as unknown as (
     path: string,
     form: FormData,
-    options?: { onProgress?: (progress: UploadProgress) => void },
+    options?: { onProgress?: (progress: UploadProgress) => void; signal?: AbortSignal },
+  ) => Promise<unknown>,
+)
+const uploadBinaryMock = vi.mocked(
+  uploadBinaryWithProgress as unknown as (
+    path: string,
+    body: Blob | ArrayBuffer,
+    options?: BinaryUploadOptions,
   ) => Promise<unknown>,
 )
 
@@ -77,6 +85,9 @@ function renderPage(props?: SystemUpgradePageProps) {
           onReloadAfterUpgrade={props?.onReloadAfterUpgrade ?? vi.fn()}
           upgradePollIntervalMs={props?.upgradePollIntervalMs ?? 30}
           upgradeSuccessRedirectDelayMs={props?.upgradeSuccessRedirectDelayMs ?? 30}
+          probeFrontendReady={props?.probeFrontendReady ?? (() => Promise.resolve(true))}
+          frontendProbeIntervalMs={props?.frontendProbeIntervalMs ?? 20}
+          frontendProbeMaxAttempts={props?.frontendProbeMaxAttempts ?? 5}
         />
       </AntdApp>
     </QueryClientProvider>,
@@ -1131,5 +1142,557 @@ describe('SystemUpgradePage 独立「系统正在升级」页面与后端自主�
     expect(await screen.findByText('严重告警检查', undefined, SLOW)).toBeInTheDocument()
     expect(screen.getByTestId('upgrade-failure-guide-panel')).toBeInTheDocument()
     expect(screen.getByText(/如何处置未处理的严重告警并继续升级（4 步搞定）/)).toBeInTheDocument()
+  })
+})
+
+describe('SystemUpgradePage 全量编排升级（update-full）、分片续传、7 步进度与前端资源探测重载', () => {
+  function fullPackage() {
+    return {
+      id: 'pkg-full-1',
+      file_name: 'jiuzhang-wdsp-update-full-1.23.0-amd64.tar.gz',
+      package_type: 'update-full' as const,
+      version_from: '*',
+      version_to: '1.23.0',
+      file_size: 700 * 1024 * 1024,
+      file_hash: 'b'.repeat(64),
+      status: 'VERIFIED',
+      uploaded_at: '2026-11-29T00:00:00Z',
+      manifest: {
+        format_version: '1',
+        package_type: 'update-full',
+        image_mode: 'full',
+        version_from: '*',
+        version_to: '1.23.0',
+        min_executor_protocol: 2,
+        compose_changes: ['docker-compose.yml'],
+        host_components: ['hostctl', 'upgrade-executor'],
+        images: [
+          { component: 'api', service: 'api' },
+          { component: 'web', service: 'web' },
+          { component: 'gateway', service: 'gateway' },
+        ],
+      },
+    }
+  }
+
+  function readyCapabilities() {
+    return {
+      executor_ready: true,
+      executor_version: '1.23.0',
+      protocol_version: 2,
+      min_full_upgrade_protocol: 2,
+      supports_update_full: true,
+      supports_chunked_upload: true,
+      max_upload_bytes: 4 * 1024 ** 3,
+      supported_package_types: ['runtime-patch', 'upgrade', 'update-full'],
+    }
+  }
+
+  beforeEach(() => {
+    window.sessionStorage.clear()
+    useAuthStore.setState({
+      user: makeUser(['upgrades.execute', 'upgrades.precheck', 'upgrades.rollback']),
+      csrfToken: null,
+      initialized: true,
+    })
+  })
+
+  afterEach(() => {
+    window.sessionStorage.clear()
+    vi.clearAllMocks()
+    vi.unstubAllGlobals()
+    useAuthStore.getState().reset()
+  })
+
+  it('上传前置校验拒绝 .run 安装器、.sig 文件与空文件，并支持上传中点击「取消上传」中止', async () => {
+    requestMock.mockImplementation(async (path, options) => {
+      const method = options?.method ?? 'GET'
+      if (method === 'GET' && path === '/upgrades/capabilities') return readyCapabilities()
+      if (method === 'GET' && path === '/upgrades') return { items: [], page: 1, page_size: 20, total: 0 }
+      if (method === 'GET' && path === '/upgrade-packages') return { items: [], page: 1, page_size: 50, total: 0 }
+      if (method === 'GET' && path === '/upgrades/nodes') {
+        return { items: [], current_version: '1.22.0', split_brain: false, cluster_ready: false }
+      }
+      throw new ApiError(`未打桩的请求：${method} ${path}`, 'MOCK_MISS', 500)
+    })
+
+    let capturedSignal: AbortSignal | undefined
+    uploadMock.mockImplementation((_path, _form, options) => {
+      capturedSignal = options?.signal
+      return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => {
+          reject(new ApiError('上传已取消', 'UPLOAD_CANCELLED', 0))
+        })
+      })
+    })
+
+    renderPage()
+    await openUploadModal()
+    const getPkgInput = () =>
+      document.querySelector<HTMLInputElement>('input[type="file"][accept=".tar.gz"]')!
+
+    // 拒绝 .run 安装器
+    fireEvent.change(getPkgInput(), {
+      target: { files: [new File(['bin'], 'jiuzhang-wdsp-install-1.23.0-amd64.run')] },
+    })
+    expect(await screen.findByText(/不支持上传 \.run 安装器/, undefined, SLOW)).toBeInTheDocument()
+
+    // 拒绝 .sig 文件（rc-upload 在 LIST_IGNORE 后可能重建 input，重新获取 DOM 节点）
+    fireEvent.change(getPkgInput(), {
+      target: { files: [new File(['sig'], 'pkg.tar.gz.sig')] },
+    })
+    expect(await screen.findByText(/无需单独上传 \.sig 签名文件/, undefined, SLOW)).toBeInTheDocument()
+
+    // 拒绝空文件
+    fireEvent.change(getPkgInput(), {
+      target: { files: [new File([], 'empty.tar.gz')] },
+    })
+    expect(await screen.findByText(/升级包文件为空/, undefined, SLOW)).toBeInTheDocument()
+
+    // 选中合法文件并开始上传，随后点击「取消上传」
+    selectPackageFile(getPkgInput())
+    await waitFor(() => expect(okButton()).toBeEnabled(), SLOW)
+    fireEvent.click(okButton())
+
+    const cancelBtn = await screen.findByRole('button', { name: /取消上传/ }, SLOW)
+    fireEvent.click(cancelBtn)
+    await waitFor(() => expect(capturedSignal?.aborted).toBe(true), SLOW)
+    expect(await screen.findByText('已取消升级包上传', undefined, SLOW)).toBeInTheDocument()
+  })
+
+  it('update-full 包上传后绝不自动执行，展示全量编排披露卡、老执行器引导横幅与 HA 一期拦截提示', async () => {
+    const pkg = fullPackage()
+    let packagesList: unknown[] = []
+    requestMock.mockImplementation(async (path, options) => {
+      const method = options?.method ?? 'GET'
+      if (method === 'GET' && path === '/upgrades/capabilities') {
+        return {
+          executor_ready: true,
+          executor_version: '1.22.0',
+          protocol_version: 1,
+          min_full_upgrade_protocol: 2,
+          supports_update_full: false,
+          supports_chunked_upload: true,
+          max_upload_bytes: 4 * 1024 ** 3,
+          reason: 'protocol_version=1 < 2',
+        }
+      }
+      if (method === 'GET' && path === '/upgrades') return { items: [], page: 1, page_size: 20, total: 0 }
+      if (method === 'GET' && path === '/upgrade-packages') {
+        return { items: packagesList, page: 1, page_size: 50, total: packagesList.length }
+      }
+      if (method === 'GET' && path === '/upgrades/nodes') {
+        return {
+          current_version: '1.22.0',
+          split_brain: false,
+          cluster_ready: true,
+          items: [
+            {
+              node_id: 'n1',
+              node_name: 'gw-a',
+              role: 'PRIMARY',
+              sync_agent_addr: '',
+              sync_enabled: false,
+              reported_version: '1.22.0',
+              version_aligned: true,
+              reachable: true,
+              caddy_reachable: true,
+              hostctl_ready: true,
+              upgrade_ready: true,
+            },
+            {
+              node_id: 'n2',
+              node_name: 'gw-b',
+              role: 'STANDBY',
+              sync_agent_addr: 'https://10.0.0.2:18443',
+              sync_enabled: true,
+              reported_version: '1.22.0',
+              version_aligned: true,
+              reachable: true,
+              caddy_reachable: true,
+              hostctl_ready: true,
+              upgrade_ready: true,
+            },
+          ],
+        }
+      }
+      throw new ApiError(`未打桩的请求：${method} ${path}`, 'MOCK_MISS', 500)
+    })
+
+    uploadMock.mockImplementation(async () => {
+      packagesList = [pkg]
+      return { package: pkg, execution: null, requires_confirmation: true }
+    })
+
+    renderPage()
+    const pkgInput = await openUploadModal()
+    fireEvent.change(pkgInput, {
+      target: { files: [new File(['full-bytes'], pkg.file_name)] },
+    })
+
+    // 弹窗检测到 update-full 后隐藏「立即更新 / 定时更新」并给出提示
+    expect(await screen.findByText('全量编排升级包不会上传即自动执行', undefined, SLOW)).toBeInTheDocument()
+    expect(screen.queryByLabelText('定时更新')).toBeNull()
+
+    fireEvent.click(okButton())
+
+    // 上传后不切入全屏进度页，自动选中该包并渲染全量编排风险披露 + 老执行器引导 + HA 一期提示
+    expect(await screen.findByTestId('upgrade-package-inspect-card', undefined, SLOW)).toBeInTheDocument()
+    expect(screen.queryByTestId('upgrade-progress-screen')).toBeNull()
+    expect(screen.getAllByText('全量编排升级（update-full）').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByTestId('executor-bootstrap-banner')).toBeInTheDocument()
+    expect(screen.getByTestId('ha-full-upgrade-banner')).toBeInTheDocument()
+    expect(
+      screen.getAllByText(
+        /sudo bash \/opt\/jiuzhang-wdsp\/current\/ops\/upgrade\/update-full\.sh --package \/path\/to\/jiuzhang-wdsp-update-full-1\.23\.0-amd64\.tar\.gz/,
+      ).length,
+    ).toBeGreaterThanOrEqual(2)
+
+    // HA_ROLLING 单选在 update-full 下被禁用
+    const haRadio = screen.getByLabelText(/HA 集群滚动升级（全量编排升级一期暂不支持/)
+    expect(haRadio).toBeDisabled()
+  })
+
+  it('超过 64 MiB 大包走分片上传，瞬时失败后展示断点续传按钮并成功续传', async () => {
+    const pkg = fullPackage()
+    const bigFile = new File(['x'], pkg.file_name, { lastModified: 1700000001000 })
+    Object.defineProperty(bigFile, 'size', { value: 80 * 1024 * 1024 })
+
+    let packagesList: unknown[] = []
+    let uploadedChunks: number[] = []
+    let failChunk1Once = true
+
+    requestMock.mockImplementation(async (path, options) => {
+      const method = options?.method ?? 'GET'
+      if (method === 'GET' && path === '/upgrades/capabilities') return readyCapabilities()
+      if (method === 'GET' && path === '/upgrades') return { items: [], page: 1, page_size: 20, total: 0 }
+      if (method === 'GET' && path === '/upgrade-packages') {
+        return { items: packagesList, page: 1, page_size: 50, total: packagesList.length }
+      }
+      if (method === 'GET' && path === '/upgrades/nodes') {
+        return { items: [], current_version: '1.22.0', split_brain: false, cluster_ready: false }
+      }
+      if (method === 'POST' && path === '/upgrades/packages/uploads') {
+        return {
+          upload_id: 'up-big-1',
+          file_name: pkg.file_name,
+          file_size: bigFile.size,
+          chunk_size: 40 * 1024 * 1024,
+          total_chunks: 2,
+          uploaded_chunks: [],
+          status: 'UPLOADING',
+        }
+      }
+      if (method === 'GET' && path === '/upgrades/packages/uploads/up-big-1') {
+        return {
+          upload_id: 'up-big-1',
+          file_name: pkg.file_name,
+          file_size: bigFile.size,
+          chunk_size: 40 * 1024 * 1024,
+          total_chunks: 2,
+          uploaded_chunks: [...uploadedChunks],
+          status: 'UPLOADING',
+        }
+      }
+      if (method === 'POST' && path === '/upgrades/packages/uploads/up-big-1/complete') {
+        packagesList = [pkg]
+        return { package: pkg, execution: null, requires_confirmation: true }
+      }
+      throw new ApiError(`未打桩的请求：${method} ${path}`, 'MOCK_MISS', 500)
+    })
+
+    uploadBinaryMock.mockImplementation(async (path) => {
+      if (path.endsWith('/chunks/0')) {
+        uploadedChunks = [0]
+        return { index: 0 }
+      }
+      if (path.endsWith('/chunks/1')) {
+        if (failChunk1Once) {
+          failChunk1Once = false
+          // 返回非瞬时 400（避免 3x backoff 等待），测试 UI 保留断点会话并手动「继续上传（断点续传）」
+          throw new ApiError('分片校验暂时异常，请续传', 'CHUNK_ERROR', 400)
+        }
+        uploadedChunks = [0, 1]
+        return { index: 1 }
+      }
+      throw new ApiError(`unexpected chunk path: ${path}`, 'MOCK_MISS', 500)
+    })
+
+    renderPage()
+    const pkgInput = await openUploadModal()
+    fireEvent.change(pkgInput, { target: { files: [bigFile] } })
+    expect(await screen.findByText('分片断点续传模式', undefined, SLOW)).toBeInTheDocument()
+
+    fireEvent.click(okButton())
+    const resumeBtn = await screen.findByRole('button', { name: /继续上传（断点续传）/ }, SLOW)
+    expect(screen.getByRole('button', { name: /重新上传/ })).toBeInTheDocument()
+
+    // 点击断点续传：跳过 chunk 0，只重传 chunk 1
+    const chunk0CallsBefore = uploadBinaryMock.mock.calls.filter(([p]) => p.endsWith('/chunks/0')).length
+    expect(chunk0CallsBefore).toBe(1)
+    fireEvent.click(resumeBtn)
+
+    expect(await screen.findByTestId('upgrade-package-inspect-card', undefined, SLOW)).toBeInTheDocument()
+    const chunk0CallsAfter = uploadBinaryMock.mock.calls.filter(([p]) => p.endsWith('/chunks/0')).length
+    expect(chunk0CallsAfter).toBe(1)
+    expect(uploadMock).not.toHaveBeenCalled()
+  })
+
+  it('全量升级必须勾选维护窗口确认、展示 7 步宿主机阶段、探测 /index.html 后重载；带自更新告警时暂停自动刷新', async () => {
+    const pkg = fullPackage()
+    const reloadSpy = vi.fn()
+    let pollStep = 0
+
+    // 先验证 canonical 8 阶段映射到 7 步索引的纯函数契约
+    expect(resolveFullUpgradeStepIndex('PRECHECK', 'VERIFY_PACKAGE', false, false)).toBe(0)
+    expect(resolveFullUpgradeStepIndex('BACKUP', 'PRECHECK_BACKUP', false, false)).toBe(1)
+    expect(resolveFullUpgradeStepIndex('APPLYING', 'UNPACK_RELEASE', false, false)).toBe(2)
+    expect(resolveFullUpgradeStepIndex('APPLYING', 'MIGRATE_VOLUMES', false, false)).toBe(2)
+    expect(resolveFullUpgradeStepIndex('APPLYING', 'LOAD_IMAGES', false, false)).toBe(3)
+    expect(resolveFullUpgradeStepIndex('APPLYING', 'RECREATE_SERVICES', false, false)).toBe(3)
+    expect(resolveFullUpgradeStepIndex('VERIFYING', 'VERIFY_HEALTH_SWITCH', false, false)).toBe(4)
+    expect(resolveFullUpgradeStepIndex('APPLYING', 'SELF_UPDATE_EXECUTOR', false, false)).toBe(5)
+    expect(resolveFullUpgradeStepIndex('ROLLING_BACK', 'ROLLING_BACK', false, false)).toBe(6)
+    expect(resolveFullUpgradeStepIndex('SUCCESS', undefined, false, true)).toBe(6)
+
+    // 验证默认 /index.html 探针：先 502 返回 false，再 200 text/html 返回 true
+    const fetchProbeMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('bad gateway', { status: 502, headers: { 'Content-Type': 'text/html' } }))
+      .mockResolvedValueOnce(new Response('<html></html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } }))
+    vi.stubGlobal('fetch', fetchProbeMock)
+    expect(await defaultProbeFrontendReady()).toBe(false)
+    expect(await defaultProbeFrontendReady()).toBe(true)
+
+    requestMock.mockImplementation(async (path, options) => {
+      const method = options?.method ?? 'GET'
+      if (method === 'GET' && path === '/upgrades/capabilities') return readyCapabilities()
+      if (method === 'GET' && path === '/upgrades') {
+        return {
+          items: [
+            {
+              id: 'job-hist-full',
+              package_id: pkg.id,
+              package_type: 'update-full',
+              status: 'SUCCESS',
+              requested_at: '2026-11-28T00:00:00Z',
+              warnings: [
+                {
+                  code: 'EXECUTOR_SELF_UPDATE_WARNING',
+                  message: '宿主机执行器自更新未完成',
+                },
+              ],
+            },
+          ],
+          page: 1,
+          page_size: 20,
+          total: 1,
+        }
+      }
+      if (method === 'GET' && path === '/upgrade-packages') {
+        return { items: [pkg], page: 1, page_size: 50, total: 1 }
+      }
+      if (method === 'GET' && path === '/upgrades/nodes') {
+        return { items: [], current_version: '1.22.0', split_brain: false, cluster_ready: false }
+      }
+      if (method === 'POST' && path === '/upgrades/precheck') {
+        return {
+          passed: true,
+          precheck: [
+            { name: 'executor_capability', result: 'PASS', critical: true, message: 'protocol v2 就绪' },
+            { name: 'host_disk_space', result: 'PASS', critical: true, message: '宿主机磁盘充足' },
+            { name: 'hostctl_ready', result: 'PASS', critical: true, message: 'hostctl 就绪' },
+          ],
+        }
+      }
+      if (method === 'POST' && path === '/upgrades') {
+        return {
+          job: {
+            id: 'job-full-run',
+            package_id: pkg.id,
+            package_type: 'update-full',
+            status: 'APPLYING',
+            requested_at: '2026-11-29T00:00:00Z',
+          },
+        }
+      }
+      if (method === 'GET' && path === '/upgrades/job-full-run') {
+        pollStep += 1
+        if (pollStep === 1) {
+          return {
+            job: {
+              id: 'job-full-run',
+              package_id: pkg.id,
+              package_type: 'update-full',
+              status: 'APPLYING',
+              requested_at: '2026-11-29T00:00:00Z',
+            },
+            server_status: { ready: false, current_version: '1.22.0', health_ok: true },
+            executor_progress: {
+              stage: 'LOAD_IMAGES',
+              percent: 55,
+              detail: '正在加载镜像 8/15（gateway）',
+            },
+          }
+        }
+        return {
+          job: {
+            id: 'job-full-run',
+            package_id: pkg.id,
+            package_type: 'update-full',
+            status: 'SUCCESS',
+            requested_at: '2026-11-29T00:00:00Z',
+          },
+          server_status: { ready: true, current_version: '1.23.0', health_ok: true },
+          warnings: [
+            {
+              code: 'EXECUTOR_SELF_UPDATE_WARNING',
+              message: '执行器自更新未完成，业务已成功升级',
+            },
+          ],
+        }
+      }
+      throw new ApiError(`未打桩的请求：${method} ${path}`, 'MOCK_MISS', 500)
+    })
+
+    const probeSpy = vi.fn().mockResolvedValue(true)
+    renderPage({
+      onReloadAfterUpgrade: reloadSpy,
+      probeFrontendReady: probeSpy,
+      upgradePollIntervalMs: 30,
+      upgradeSuccessRedirectDelayMs: 30,
+    })
+
+    // 历史全量任务行：带「全量编排」与「执行器待补升」标签，且 Web 回滚按钮禁用
+    expect(await screen.findByText('全量编排', undefined, SLOW)).toBeInTheDocument()
+    expect(screen.getByText('执行器待补升')).toBeInTheDocument()
+    const histRow = screen.getByText('job-hist').closest('tr')!
+    const histRollbackBtn = Array.from(histRow.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('回滚'),
+    )
+    expect(histRollbackBtn).toBeDisabled()
+
+    // 选择全量包并执行预检（有历史任务行时分页器也含 combobox，取首个升级包选择器）
+    const select = (await screen.findAllByRole('combobox', undefined, SLOW))[0]
+    fireEvent.mouseDown(select)
+    fireEvent.click(await screen.findByText(/\[全量编排\] jiuzhang-wdsp-update-full-1\.23\.0/, undefined, SLOW))
+    fireEvent.click(screen.getByRole('button', { name: /执行预检/ }))
+    expect(await screen.findByText('宿主机执行器能力检查', undefined, SLOW)).toBeInTheDocument()
+    expect(screen.getByText('宿主机磁盘空间检查')).toBeInTheDocument()
+    expect(screen.getByText('宿主控制与服务单元检查')).toBeInTheDocument()
+
+    // 点击执行升级弹出强化确认框：未勾选维护窗口前确认按钮禁用
+    fireEvent.click(screen.getByRole('button', { name: /执行升级/ }))
+    const confirmFullBtn = await screen.findByRole('button', { name: /确认执行全量升级/ }, SLOW)
+    expect(confirmFullBtn).toBeDisabled()
+
+    fireEvent.click(screen.getByLabelText(/我已确认当前处于维护窗口/))
+    await waitFor(() => expect(confirmFullBtn).toBeEnabled(), SLOW)
+    fireEvent.click(confirmFullBtn)
+
+    // 进入 7 步全屏进度视图，随后收到 SUCCESS + EXECUTOR_SELF_UPDATE_WARNING
+    expect(await screen.findByTestId('upgrade-progress-screen', undefined, SLOW)).toBeInTheDocument()
+    expect(await screen.findByTestId('executor-self-update-warning-alert', undefined, SLOW)).toBeInTheDocument()
+    expect(screen.getByText('业务服务已成功升级，请勿回滚')).toBeInTheDocument()
+    expect(
+      screen.getAllByText(/sudo bash \/opt\/jiuzhang-wdsp\/current\/ops\/upgrade\/install-executor\.sh/).length,
+    ).toBeGreaterThanOrEqual(1)
+
+    // 携带自更新告警时不得自动刷新，需用户手动点击「刷新并进入新版页面」
+    await new Promise((r) => setTimeout(r, 80))
+    expect(reloadSpy).not.toHaveBeenCalled()
+    expect(probeSpy).toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /刷新并进入新版页面/ }))
+    await waitFor(() => expect(reloadSpy).toHaveBeenCalledTimes(1), SLOW)
+  })
+
+  it('全量升级进行中渲染 7 步宿主机阶段与实时详情，无告警 SUCCESS 必须等 /index.html 探针就绪后再自动重载', async () => {
+    const pkg = fullPackage()
+    const reloadSpy = vi.fn()
+    let pollStep = 0
+    let probeCalls = 0
+    const probeSpy = vi.fn(async () => {
+      probeCalls += 1
+      return probeCalls >= 2
+    })
+
+    requestMock.mockImplementation(async (path, options) => {
+      const method = options?.method ?? 'GET'
+      if (method === 'GET' && path === '/upgrades/capabilities') return readyCapabilities()
+      if (method === 'GET' && path === '/upgrades') {
+        return {
+          items: [
+            {
+              id: 'job-full-live',
+              package_id: pkg.id,
+              package_type: 'update-full',
+              status: 'APPLYING',
+              requested_at: '2026-11-29T00:00:00Z',
+            },
+          ],
+          page: 1,
+          page_size: 20,
+          total: 1,
+        }
+      }
+      if (method === 'GET' && path === '/upgrade-packages') {
+        return { items: [pkg], page: 1, page_size: 50, total: 1 }
+      }
+      if (method === 'GET' && path === '/upgrades/nodes') {
+        return { items: [], current_version: '1.22.0', split_brain: false, cluster_ready: false }
+      }
+      if (method === 'GET' && path === '/upgrades/job-full-live') {
+        pollStep += 1
+        if (pollStep <= 2) {
+          return {
+            job: {
+              id: 'job-full-live',
+              package_id: pkg.id,
+              package_type: 'update-full',
+              status: 'APPLYING',
+              requested_at: '2026-11-29T00:00:00Z',
+            },
+            server_status: { ready: false, current_version: '1.22.0', health_ok: true },
+            executor_progress: {
+              stage: 'LOAD_IMAGES',
+              percent: 55,
+              detail: '正在加载镜像 8/15（gateway）',
+            },
+          }
+        }
+        return {
+          job: {
+            id: 'job-full-live',
+            package_id: pkg.id,
+            package_type: 'update-full',
+            status: 'SUCCESS',
+            requested_at: '2026-11-29T00:00:00Z',
+          },
+          server_status: { ready: true, current_version: '1.23.0', health_ok: true },
+        }
+      }
+      throw new ApiError(`未打桩的请求：${method} ${path}`, 'MOCK_MISS', 500)
+    })
+
+    renderPage({
+      onReloadAfterUpgrade: reloadSpy,
+      probeFrontendReady: probeSpy,
+      upgradePollIntervalMs: 30,
+      upgradeSuccessRedirectDelayMs: 30,
+      frontendProbeIntervalMs: 25,
+    })
+
+    expect(await screen.findByTestId('full-upgrade-steps', undefined, SLOW)).toBeInTheDocument()
+    expect(screen.getByText('解包与卷权限迁移')).toBeInTheDocument()
+    expect(screen.getByText('镜像加载与编排重建')).toBeInTheDocument()
+    expect(screen.getByText('执行器自更新')).toBeInTheDocument()
+    expect(await screen.findByTestId('executor-progress-detail', undefined, SLOW)).toHaveTextContent(
+      '正在加载镜像 8/15（gateway）',
+    )
+
+    // 等到 SUCCESS + ready=true + 第 2 次 /index.html 探针返回 true 后才自动重载
+    await waitFor(() => expect(reloadSpy).toHaveBeenCalledTimes(1), SLOW)
+    expect(probeCalls).toBeGreaterThanOrEqual(2)
   })
 })

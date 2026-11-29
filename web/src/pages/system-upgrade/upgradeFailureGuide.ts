@@ -3,18 +3,27 @@ import {
   UPGRADE_CLUSTER_PRECHECK_LABELS,
   UPGRADE_FAILURE_CODE_LABELS,
 } from '../../utils/i18nLabels'
-import type { UpgradeJobItem, UpgradePrecheckItem } from '../../types'
+import type { UpgradeJobItem, UpgradeJobWarning, UpgradePrecheckItem } from '../../types'
+import {
+  buildCliFullUpgradeCommand,
+  CLI_HOST_ROLLBACK_COMMAND,
+  CLI_INSTALL_EXECUTOR_COMMAND,
+} from './upgradeManifest'
 
 export interface UpgradeResolutionStep {
   title: string
   detail: string
+  command?: string
 }
 
 export interface UpgradeResolutionGuide {
   key: string
   title: string
   summary: string
+  severity?: 'error' | 'warning' | 'info'
   notice?: string
+  copyableCommand?: string
+  copyableCommandLabel?: string
   steps: UpgradeResolutionStep[]
 }
 
@@ -118,10 +127,176 @@ export function parseJobPrecheckItems(raw: unknown): UpgradePrecheckItem[] {
   )
 }
 
+function buildExecutorBootstrapGuide(packageFileName?: string | null): UpgradeResolutionGuide {
+  const cliCmd = buildCliFullUpgradeCommand(packageFileName)
+  return {
+    key: 'executor_capability',
+    title: '宿主机执行器版本过旧，如何完成一次性命令行引导升级',
+    summary:
+      '当前宿主机运行的是旧版升级执行器（protocol v1 或缺少能力清单 capabilities.json），尚不支持从 Web 直接触发全量编排升级；当前系统未作任何改动。仅需在宿主机通过命令行完成本次引导升级，此后所有全量与增量版本均可在 Web 页面一键完成。',
+    notice:
+      '一次性引导说明：管理 API 容器出于安全底线不挂载 Docker Socket，无法自行提权替换旧版宿主执行器；完成本次 CLI 全量升级后，新版执行器将支持后续版本的 Web 全量编排升级与自动安全自更新。',
+    copyableCommandLabel: '在宿主机以 root 执行一次性命令行全量升级：',
+    copyableCommand: cliCmd,
+    steps: [
+      {
+        title: '登录宿主机并执行一次性命令行全量升级',
+        detail:
+          '将已验签的官方 update-full 升级包传至宿主机目录，执行上方 `update-full.sh` 命令完成本次升级（将同步安装 v2 执行器、能力定时刷新器与开机自愈单元）。',
+      },
+      {
+        title: '确认新版执行器与定时能力单元已激活',
+        detail: '升级完成后在宿主机执行以下命令，确认两个单元均为 active 状态且 capabilities.json 已生成。',
+        command: 'sudo systemctl is-active jiuzhang-upgrade-executor.path jiuzhang-upgrade-capabilities.timer',
+      },
+      {
+        title: '返回 Web 刷新确认后续全量升级就绪',
+        detail:
+          '刷新「系统运维 → 系统升级」页面，确认引导提示消失，后续新版本即可直接通过 Web 上传、预检并完成全量编排升级。',
+      },
+    ],
+  }
+}
+
+function buildFullUpgradeDiskSpaceGuide(): UpgradeResolutionGuide {
+  return {
+    key: 'host_disk_space',
+    title: '全量编排升级磁盘空间不足，如何排查并清理 3 处关键目录',
+    summary:
+      '全量编排升级需要同时为加密备份区、宿主机 Docker 镜像存储与发布槽位目录预留充足余量（备份/数据盘 ≥ 8 GiB 或 2×包体积+4 GiB、发布目录 ≥ 6 GiB、Docker 存储 ≥ 8 GiB），当前空间不足已提前拦截。',
+    steps: [
+      {
+        title: '清理管理数据与备份目录（容器备份区）',
+        detail:
+          '进入「系统运维 → 存储容量」与「系统运维 → 备份恢复」，删除过期或不再需要的历史备份归档，确保管理备份目录可用空间满足全量备份门槛。',
+      },
+      {
+        title: '清理宿主机 Docker 镜像存储（/var/lib/docker）',
+        detail:
+          '登录宿主机执行 `docker system df` 查看镜像与悬空层占用，清理不再使用的旧版本构建缓存或悬空镜像（请保留当前运行与最近一次回滚基线镜像）。',
+        command: 'docker system df && docker image prune -f',
+      },
+      {
+        title: '清理宿主机历史发布槽位目录（/opt/jiuzhang-wdsp/releases）',
+        detail:
+          '核对 `/opt/jiuzhang-wdsp/current` 指向的当前版本槽位并保留最近 1 个回滚槽位后，移除更早期的历史发布目录，然后返回「系统升级」重新点击「执行预检」。',
+        command: 'ls -lh /opt/jiuzhang-wdsp/releases && readlink -f /opt/jiuzhang-wdsp/current',
+      },
+    ],
+  }
+}
+
+function buildHaFullUpgradeGuide(packageFileName?: string | null): UpgradeResolutionGuide {
+  const cliCmd = buildCliFullUpgradeCommand(packageFileName)
+  return {
+    key: 'ha_full_upgrade_unsupported',
+    title: 'HA 集群暂不支持 Web 全量编排升级，如何按「先备后主」命令行升级',
+    summary:
+      '一期 Web 全量编排升级（update-full）仅面向单节点实例；检测到当前存在 HA 主备节点时，系统已采用 fail-closed 机制拦截 Web 全量升级，防止主备版本撕裂或脑裂（HA 集群 Web 滚动全量升级将在二期提供）。',
+    copyableCommandLabel: '在各节点宿主机按「先备后主」顺序执行全量升级命令：',
+    copyableCommand: cliCmd,
+    steps: [
+      {
+        title: '先在所有备节点宿主机执行命令行全量升级',
+        detail:
+          '逐台登录备节点宿主机执行上方 `update-full.sh` 命令，确认备节点容器、防护网关与 `hasyncd` 协同同步全部恢复健康。',
+      },
+      {
+        title: '再在主节点宿主机执行命令行全量升级',
+        detail:
+          '确认全部备节点升级成功后再登录主节点执行相同 `update-full.sh` 命令；期间如有需要可提前规划维护窗口或平滑切主。',
+      },
+      {
+        title: '核验主备版本一致与业务流量正常',
+        detail:
+          '返回管理台「系统运维 → HA 主备」与「系统升级」顶部节点卡片，确认主备节点版本号一致、无脑裂告警且防护转发正常。',
+      },
+    ],
+  }
+}
+
+function buildExecutorSelfUpdateWarningGuide(): UpgradeResolutionGuide {
+  return {
+    key: 'EXECUTOR_SELF_UPDATE_WARNING',
+    severity: 'warning',
+    title: '业务服务已成功升级，如何手动补齐宿主机执行器更新',
+    summary:
+      '本次全量编排升级的业务容器、编排配置、数据库迁移与发布目录切换均已成功完成，当前管理面与防护网关已运行在新版本，请勿执行回滚。仅宿主机升级执行器自更新步骤未完成，需在宿主机补执行一次安装脚本。',
+    notice: '请勿回滚：业务服务已经成功升级并健康运行，只需按下方步骤补执行一次执行器安装脚本即可。',
+    copyableCommandLabel: '在宿主机以 root 补执行宿主机执行器更新脚本：',
+    copyableCommand: CLI_INSTALL_EXECUTOR_COMMAND,
+    steps: [
+      {
+        title: '以 root 登录宿主机运行执行器安装脚本',
+        detail: '直接执行上方 `install-executor.sh` 命令，将宿主机执行器脚本、能力定时任务与开机自愈单元更新到新版本。',
+      },
+      {
+        title: '验证执行器与能力刷新单元状态',
+        detail: '执行以下命令确认 `jiuzhang-upgrade-executor.path` 与 `jiuzhang-upgrade-capabilities.timer` 均为 active。',
+        command: 'sudo systemctl is-active jiuzhang-upgrade-executor.path jiuzhang-upgrade-capabilities.timer',
+      },
+      {
+        title: '刷新管理台页面确认告警消除',
+        detail: '返回「系统运维 → 系统升级」刷新页面，确认宿主机执行器版本号与能力已更新，保障下次 Web 升级畅通。',
+      },
+    ],
+  }
+}
+
+function isFullUpgradeDiskMessage(msg: string): boolean {
+  return /全量|update-full|docker|releases|8\s*GiB|6\s*GiB|host_disk_space/i.test(msg)
+}
+
 /** 按单个失败的预检项返回分步骤中文解决方案 */
-export function getPrecheckItemGuide(itemName: string, message?: string): UpgradeResolutionGuide | null {
+export function getPrecheckItemGuide(
+  itemName: string,
+  message?: string,
+  packageFileName?: string | null,
+): UpgradeResolutionGuide | null {
   const name = itemName.trim()
   const msg = (message ?? '').trim()
+
+  if (name === 'executor_capability') {
+    return buildExecutorBootstrapGuide(packageFileName)
+  }
+
+  if (name === 'host_disk_space') {
+    return buildFullUpgradeDiskSpaceGuide()
+  }
+
+  if (name === 'hostctl_ready') {
+    return {
+      key: 'hostctl_ready',
+      title: '如何修复宿主控制通道与 systemd 服务单元就绪异常',
+      summary:
+        '升级前检查发现宿主控制目录（runtime/hostctl）、密钥权限或宿主机 systemd 路径单元未就绪，已提前拦截全量编排升级，当前业务未受影响。',
+      copyableCommandLabel: '在宿主机检查并按需重装宿主控制与执行器单元：',
+      copyableCommand:
+        'sudo bash /opt/jiuzhang-wdsp/current/ops/install/install-hostctl.sh --strict && ' +
+        CLI_INSTALL_EXECUTOR_COMMAND,
+      steps: [
+        {
+          title: '检查宿主机 runtime/hostctl 目录与密钥权限',
+          detail:
+            '登录宿主机确认 `/opt/jiuzhang-wdsp/current/runtime/hostctl` 非符号链接、无全局写权限（0755，属主 1000:1000）且 `.hostctl-secret` 有效。',
+        },
+        {
+          title: '检查并恢复 systemd 路径监听单元',
+          detail:
+            '运行 `systemctl status jiuzhang-hostctl.path jiuzhang-upgrade-executor.path` 排查失败日志；如单元缺失或未激活，执行上方命令修复。',
+        },
+        {
+          title: '返回 Web 重新预检并升级',
+          detail:
+            '确认 `hostctl` 与执行器路径单元均已恢复 active 后，回到「系统升级」重新点击「执行预检」，全部通过后再发起全量升级。',
+        },
+      ],
+    }
+  }
+
+  if (name === 'ha_full_upgrade_unsupported') {
+    return buildHaFullUpgradeGuide(packageFileName)
+  }
 
   if (name === 'no_critical_alerts') {
     if (msg.includes('无法查询系统告警状态')) {
@@ -198,6 +373,9 @@ export function getPrecheckItemGuide(itemName: string, message?: string): Upgrad
   }
 
   if (name === 'disk_space') {
+    if (isFullUpgradeDiskMessage(msg)) {
+      return buildFullUpgradeDiskSpaceGuide()
+    }
     return {
       key: 'disk_space',
       title: '如何清理磁盘空间并继续升级',
@@ -410,15 +588,242 @@ function buildSplitBrainGuide(): UpgradeResolutionGuide {
   }
 }
 
-/** 按升级失败码返回分步骤中文解决方案 */
+/** 按升级失败码或非致命告警码返回分步骤中文解决方案 */
 export function getFailureCodeGuide(
   failureCode?: string | null,
   status?: string | null,
+  packageFileName?: string | null,
 ): UpgradeResolutionGuide | null {
   const code = (failureCode ?? '').trim().toUpperCase()
   const rolledBack = status === 'ROLLED_BACK'
 
   switch (code) {
+    case 'EXECUTOR_CAPABILITY_MISMATCH':
+      return buildExecutorBootstrapGuide(packageFileName)
+
+    case 'HA_FULL_UPGRADE_UNSUPPORTED':
+      return buildHaFullUpgradeGuide(packageFileName)
+
+    case 'DISK_SPACE_INSUFFICIENT':
+      return buildFullUpgradeDiskSpaceGuide()
+
+    case 'EXECUTOR_SELF_UPDATE_WARNING':
+      return buildExecutorSelfUpdateWarningGuide()
+
+    case 'UNPACK_FAILED':
+      return {
+        key: 'UNPACK_FAILED',
+        title: '全量升级包验签或解包失败，如何排查并重新上传',
+        summary:
+          '宿主机执行器在根信任域独立校验 Ed25519 内嵌签名、1:1 文件清单或解包至发布槽位时失败，生产容器未被改动，业务完全不受影响。',
+        steps: [
+          {
+            title: '核对官方签名包完整性与版本号',
+            detail:
+              '确认上传的是官方正式发布的签名 `update-full` 升级包（含内嵌 `manifest.sig`），目标版本严格高于当前运行版本，且包内未包含非法符号链接或篡改文件。',
+          },
+          {
+            title: '查看宿主机执行器验签日志',
+            detail: '登录宿主机查看 `jiuzhang-upgrade-executor` 日志，确认具体失败点（哈希不匹配、签名校验失败、路径非法或目标版本过低）。',
+            command: 'sudo journalctl -u jiuzhang-upgrade-executor -n 100 --no-pager',
+          },
+          {
+            title: '重新上传完整官方升级包并预检',
+            detail: '确认升级包与磁盘空间正常后，在「系统升级」重新上传该升级包并执行预检后再发起升级。',
+          },
+        ],
+      }
+
+    case 'BACKUP_VERIFY_FAILED':
+      return {
+        key: 'BACKUP_VERIFY_FAILED',
+        title: '宿主机复核升级前加密备份失败，如何核查并重试',
+        summary:
+          '宿主机在切换容器前独立复核数据库 `backup_jobs` 记录与磁盘加密备份文件哈希时未通过，已安全中止升级，当前运行版本未作任何变更。',
+        steps: [
+          {
+            title: '核查最近一条升级前全量备份记录',
+            detail:
+              '进入「系统运维 → 备份恢复」，确认最近自动生成的全量备份状态为「成功」且已校验通过（2 小时内有效）。',
+          },
+          {
+            title: '排查宿主机备份挂载目录与文件完整性',
+            detail:
+              '登录宿主机检查 runtime 备份目录是否存在截断、磁盘满或异常符号链接，并查看执行器日志中 `apply.sh --existing-backup-id` 的具体报错。',
+            command: 'sudo journalctl -u jiuzhang-upgrade-executor -n 100 --no-pager',
+          },
+          {
+            title: '验证手工备份通过后重新发起全量升级',
+            detail: '先在「备份恢复」验证一次加密全量备份成功，再回到「系统升级」重新执行预检并启动升级。',
+          },
+        ],
+      }
+
+    case 'VOLUME_MIGRATION_FAILED':
+      return {
+        key: 'VOLUME_MIGRATION_FAILED',
+        title: rolledBack
+          ? '持久化卷权限迁移失败，系统已自动回滚至原版本'
+          : '持久化卷与权限迁移失败，如何排查并安全恢复',
+        summary: rolledBack
+          ? '升级在迁移 `gateway-certs`、`gateway-rules` 或 `sidecars` 持久化卷与非 root 权限时异常，宿主机已自动回滚至升级前版本与权限。'
+          : '升级在持久化卷与非 root 权限迁移阶段异常，请勿重复发起升级，先登录宿主机核查卷权限与容器运行状态。',
+        notice: rolledBack
+          ? undefined
+          : '高危提示：请优先保留现场日志与升级前全量备份，确认是否需要执行宿主机应急回滚脚本。',
+        copyableCommandLabel: rolledBack ? undefined : '如需人工应急回滚，请在宿主机执行：',
+        copyableCommand: rolledBack ? undefined : CLI_HOST_ROLLBACK_COMMAND,
+        steps: [
+          {
+            title: '查看执行器与卷迁移报错日志',
+            detail: '登录宿主机检查 `jiuzhang-upgrade-executor` 日志，定位具体失败的卷目录或权限项。',
+            command: 'sudo journalctl -u jiuzhang-upgrade-executor -n 120 --no-pager',
+          },
+          {
+            title: '核验关键非 root 卷目录属主与权限',
+            detail:
+              '检查 `gateway-certs`（1000:1000 0700）、`gateway-rules`（1000:1000 0750）、`sidecars/diag`（1000:1000 0770）与 `mirrorcap` 目录是否无只读挂载或不可变属性（chattr）。',
+          },
+          {
+            title: '确认服务健康后再重新预检升级',
+            detail: rolledBack
+              ? '确认全部容器（api/web/gateway/mirrorcap/netmgrd）运行正常且根因已排除后，返回「系统升级」重新预检并重试。'
+              : '若容器或卷仍处于半切换状态，先执行上方宿主机回滚脚本恢复原版本并确认服务健康，再排查重试。',
+          },
+        ],
+      }
+
+    case 'COMPOSE_RECREATE_FAILED':
+      return {
+        key: 'COMPOSE_RECREATE_FAILED',
+        title: rolledBack
+          ? 'Compose 编排重建失败，系统已自动回滚至原版本'
+          : 'Compose 编排重建或镜像加载失败，如何排查与恢复',
+        summary: rolledBack
+          ? '全量升级在加载容器镜像或重建 Compose 服务编排阶段遇到异常，宿主机已自动恢复原版本容器、迁移与配置。'
+          : '全量升级在镜像加载或 Compose 服务重建阶段失败，请立即核查宿主机容器真实状态与磁盘空间，避免残留 Created/未启动容器。',
+        notice: rolledBack
+          ? undefined
+          : '高危提示：请先检查 `docker ps -a` 与执行器日志，若处于半切换状态请通过宿主机 `rollback.sh` 恢复。',
+        copyableCommandLabel: rolledBack ? undefined : '如需人工应急回滚，请在宿主机执行：',
+        copyableCommand: rolledBack ? undefined : CLI_HOST_ROLLBACK_COMMAND,
+        steps: [
+          {
+            title: '核查宿主机全部容器真实状态与执行器日志',
+            detail: '登录宿主机检查是否存在 `Created`/`Restarting`/`Unhealthy` 容器，并查看 `jiuzhang-upgrade-executor` 报错详情。',
+            command: 'docker ps -a && sudo journalctl -u jiuzhang-upgrade-executor -n 120 --no-pager',
+          },
+          {
+            title: '检查 Docker 存储、.env 与附加网络配置',
+            detail:
+              '确认 `/var/lib/docker` 磁盘空间充足、发布目录 `.env` 与 `compose-overrides.d/` 无语法或端口冲突，且外部依赖网络（如 APM ClickHouse 网络）正常。',
+          },
+          {
+            title: '排除故障后重新预检并升级',
+            detail: rolledBack
+              ? '确认全部核心组件与端口访问均已正常，解决根因后返回「系统升级」重新预检并再次发起全量升级。'
+              : '先按上方回滚命令将环境恢复至升级前健康基线，再排查修复故障原因后重新升级。',
+          },
+        ],
+      }
+
+    case 'HOSTCTL_INSTALL_FAILED':
+      return {
+        key: 'HOSTCTL_INSTALL_FAILED',
+        title: rolledBack
+          ? '宿主控制组件更新失败，系统已自动回滚'
+          : '宿主控制组件更新失败，如何排查与修复',
+        summary: rolledBack
+          ? '全量升级在执行 `install-hostctl.sh` 更新宿主控制组件时异常，系统已自动回滚至升级前状态。'
+          : '宿主控制组件（`hostctl`）更新失败，请核查宿主机 systemd 状态与防火墙通道后再决定下一步操作。',
+        notice: rolledBack
+          ? undefined
+          : '高危提示：未完成自动回滚时请勿继续重复升级，请先在宿主机核查服务状态或执行应急回滚。',
+        copyableCommandLabel: rolledBack ? undefined : '如需人工应急回滚，请在宿主机执行：',
+        copyableCommand: rolledBack ? undefined : CLI_HOST_ROLLBACK_COMMAND,
+        steps: [
+          {
+            title: '查看 hostctl 安装报错日志',
+            detail: '登录宿主机查看 `jiuzhang-upgrade-executor` 与 `jiuzhang-hostctl` 日志，确认 systemd 单元或防火墙工具报错原因。',
+            command: 'sudo journalctl -u jiuzhang-upgrade-executor -u jiuzhang-hostctl -n 100 --no-pager',
+          },
+          {
+            title: '核对宿主控制目录与 systemd 环境',
+            detail: '确认 `systemd` 正常运行、`/usr/local/libexec/` 可写且 `/opt/jiuzhang-wdsp/current/runtime/hostctl` 属主与权限正常。',
+          },
+          {
+            title: '修复后验证通道并重试',
+            detail: rolledBack
+              ? '修复宿主环境问题后，返回「系统升级」重新执行预检，确认「宿主控制与服务单元检查」通过后重试。'
+              : '若服务未完整恢复，请先执行宿主机回滚命令恢复稳定版本，再排查修复后重新升级。',
+          },
+        ],
+      }
+
+    case 'RELEASE_SWITCH_FAILED':
+      return {
+        key: 'RELEASE_SWITCH_FAILED',
+        title: rolledBack
+          ? '发布版本目录切换失败，系统已自动回滚'
+          : '发布版本目录切换失败，如何核查并修复 current 软链',
+        summary: rolledBack
+          ? '升级在原子切换 `/opt/jiuzhang-wdsp/current` 发布目录软链时异常，系统已回退至原发布目录。'
+          : '原子切换 `/opt/jiuzhang-wdsp/current` 发布目录软链失败，请登录宿主机核查发布目录指向与容器版本是否一致。',
+        notice: rolledBack
+          ? undefined
+          : '高危提示：请核对 `readlink -f /opt/jiuzhang-wdsp/current` 与当前运行容器镜像版本，避免目录指向与容器失配。',
+        copyableCommandLabel: rolledBack ? undefined : '如需人工应急回滚，请在宿主机执行：',
+        copyableCommand: rolledBack ? undefined : CLI_HOST_ROLLBACK_COMMAND,
+        steps: [
+          {
+            title: '检查 /opt/jiuzhang-wdsp/current 软链与槽位目录',
+            detail: '登录宿主机核对 `current` 软链指向与 `releases/` 目录权限及文件系统是否只读。',
+            command: 'ls -la /opt/jiuzhang-wdsp && readlink -f /opt/jiuzhang-wdsp/current',
+          },
+          {
+            title: '查看执行器提交阶段日志',
+            detail: '检查 `journalctl -u jiuzhang-upgrade-executor -n 100 --no-pager`，确认切换失败的底层文件系统错误。',
+          },
+          {
+            title: '确认一致性后重试或回滚',
+            detail: '确保 `current` 软链、`.env` 与正在运行的容器版本完全一致后再重新执行预检与升级。',
+          },
+        ],
+      }
+
+    case 'EXECUTOR_INTERRUPTED':
+      return {
+        key: 'EXECUTOR_INTERRUPTED',
+        title: rolledBack
+          ? '宿主机升级执行异常中断，系统已完成自动回滚'
+          : '宿主机升级执行异常中断，如何核查现场与开机自愈结果',
+        summary: rolledBack
+          ? '宿主机在全量升级期间发生断电、重启或进程异常中止，开机自愈单元已自动将系统回滚至升级前基线。'
+          : '宿主机升级进程在返回终态前异常中断（如断电、宿主机重启或进程被终止），请先核查开机自愈日志与当前容器真实状态。',
+        notice: rolledBack
+          ? undefined
+          : '高危提示：切勿在未核查宿主机容器与 `current` 目录一致性的情况下直接再次发起升级。',
+        copyableCommandLabel: rolledBack ? undefined : '若核查确认需手工恢复原版本，请在宿主机执行：',
+        copyableCommand: rolledBack ? undefined : CLI_HOST_ROLLBACK_COMMAND,
+        steps: [
+          {
+            title: '检查执行器与开机自愈服务日志',
+            detail: '登录宿主机查看 `jiuzhang-upgrade-executor` 与 `jiuzhang-upgrade-recovery` 日志，确认崩溃发生阶段与自愈动作。',
+            command: 'sudo journalctl -u jiuzhang-upgrade-executor -u jiuzhang-upgrade-recovery -n 120 --no-pager',
+          },
+          {
+            title: '核对所有容器状态与 current 指向',
+            detail: '运行 `docker ps -a` 与 `readlink -f /opt/jiuzhang-wdsp/current`，确认无残留 `Created`/异常重启容器且目录版本与运行容器一致。',
+          },
+          {
+            title: '确认环境稳定后再重新升级',
+            detail: rolledBack
+              ? '确认业务与管理面完全正常且电源/资源稳定后，返回「系统升级」重新预检并再次发起升级。'
+              : '若环境处于半切换状态，先执行上方回滚命令恢复升级前加密全量备份，确认健康后再重试。',
+          },
+        ],
+      }
+
     case 'CLUSTER_SPLIT_BRAIN':
       return buildSplitBrainGuide()
 
@@ -629,6 +1034,18 @@ function inferPrecheckKeyFromMessage(message?: string | null): string | null {
   if (raw.includes('主备双主脑裂')) {
     return 'cluster_split_brain'
   }
+  if (raw.includes('不支持全量编排升级') || raw.includes('执行器能力') || raw.includes('capabilities.json')) {
+    return 'executor_capability'
+  }
+  if (raw.includes('HA 集群暂不支持 Web 全量') || raw.includes('HA 集群全量升级')) {
+    return 'ha_full_upgrade_unsupported'
+  }
+  if (raw.includes('hostctl') || raw.includes('宿主控制')) {
+    return 'hostctl_ready'
+  }
+  if (raw.includes('宿主机磁盘') || raw.includes('docker_disk') || raw.includes('release_disk')) {
+    return 'host_disk_space'
+  }
   if (raw.includes('磁盘剩余') || raw.includes('无法获取磁盘剩余空间')) {
     return 'disk_space'
   }
@@ -639,13 +1056,34 @@ function inferPrecheckKeyFromMessage(message?: string | null): string | null {
 }
 
 /** 从预检项列表中提取全部失败项对应的解决方案（用于「执行预检」面板直接展示） */
-export function resolvePrecheckFailureGuides(items?: UpgradePrecheckItem[] | null): UpgradeResolutionGuide[] {
+export function resolvePrecheckFailureGuides(
+  items?: UpgradePrecheckItem[] | null,
+  packageFileName?: string | null,
+): UpgradeResolutionGuide[] {
   if (!items || items.length === 0) return []
   const seen = new Set<string>()
   const guides: UpgradeResolutionGuide[] = []
   for (const item of items) {
     if (item.result !== 'FAIL') continue
-    const guide = getPrecheckItemGuide(item.name, item.message)
+    const guide = getPrecheckItemGuide(item.name, item.message, packageFileName)
+    if (guide && !seen.has(guide.key)) {
+      seen.add(guide.key)
+      guides.push(guide)
+    }
+  }
+  return guides
+}
+
+/** 解析非致命升级告警（如 EXECUTOR_SELF_UPDATE_WARNING）对应的处置指引 */
+export function resolveUpgradeWarningGuides(
+  warnings?: UpgradeJobWarning[] | null,
+  packageFileName?: string | null,
+): UpgradeResolutionGuide[] {
+  if (!warnings || warnings.length === 0) return []
+  const seen = new Set<string>()
+  const guides: UpgradeResolutionGuide[] = []
+  for (const w of warnings) {
+    const guide = getFailureCodeGuide(w.code, 'SUCCESS', packageFileName)
     if (guide && !seen.has(guide.key)) {
       seen.add(guide.key)
       guides.push(guide)
@@ -657,24 +1095,25 @@ export function resolvePrecheckFailureGuides(items?: UpgradePrecheckItem[] | nul
 /** 根据升级任务状态、失败码、失败原因与预检明细，解析最贴合的分步骤中文解决方案 */
 export function resolveUpgradeFailureGuides(
   job?: Pick<UpgradeJobItem, 'status' | 'failure_code' | 'failure_message' | 'precheck'> | null,
+  packageFileName?: string | null,
 ): UpgradeResolutionGuide[] {
   if (!job) return []
 
   const failedPrechecks = parseJobPrecheckItems(job.precheck).filter((it) => it.result === 'FAIL')
-  const precheckGuides = resolvePrecheckFailureGuides(failedPrechecks)
+  const precheckGuides = resolvePrecheckFailureGuides(failedPrechecks, packageFileName)
   if (precheckGuides.length > 0) {
     return precheckGuides
   }
 
   const inferredKey = inferPrecheckKeyFromMessage(job.failure_message)
   if (inferredKey) {
-    const inferredGuide = getPrecheckItemGuide(inferredKey, job.failure_message)
+    const inferredGuide = getPrecheckItemGuide(inferredKey, job.failure_message, packageFileName)
     if (inferredGuide) {
       return [inferredGuide]
     }
   }
 
-  const codeGuide = getFailureCodeGuide(job.failure_code, job.status)
+  const codeGuide = getFailureCodeGuide(job.failure_code, job.status, packageFileName)
   if (codeGuide) {
     return [codeGuide]
   }

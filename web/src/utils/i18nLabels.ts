@@ -582,6 +582,17 @@ export const UPGRADE_FAILURE_CODE_LABELS: Record<string, string> = {
   CLUSTER_SPLIT_BRAIN: '检测到主备双主脑裂',
   EXECUTOR_FAILED: '宿主机执行器执行失败',
   IMAGE_VERIFY_FAILED: '镜像校验失败',
+  EXECUTOR_CAPABILITY_MISMATCH: '宿主机执行器版本不支持全量编排升级',
+  HA_FULL_UPGRADE_UNSUPPORTED: 'HA 集群暂不支持 Web 全量编排升级',
+  DISK_SPACE_INSUFFICIENT: '磁盘可用空间不足',
+  UNPACK_FAILED: '全量升级包验签或解包失败',
+  BACKUP_VERIFY_FAILED: '宿主机备份复核失败',
+  VOLUME_MIGRATION_FAILED: '持久化卷与权限迁移失败',
+  COMPOSE_RECREATE_FAILED: 'Compose 编排重建或镜像加载失败',
+  HOSTCTL_INSTALL_FAILED: '宿主控制组件更新失败',
+  RELEASE_SWITCH_FAILED: '发布版本目录切换失败',
+  EXECUTOR_INTERRUPTED: '宿主机升级执行异常中断',
+  EXECUTOR_SELF_UPDATE_WARNING: '宿主机执行器自更新未完成（业务升级已成功）',
 }
 
 /** 网关请求决策原因码（gateway/modules/jiuzhang_guard） */
@@ -808,7 +819,7 @@ export const DEVICE_TYPE_LABELS: Record<string, string> = {
 
 /* ==================== 系统升级预检 / 运行监控指标 ==================== */
 
-/** 系统升级预检项名称（server/internal/upgrades/precheck.go 全量 11 项） */
+/** 系统升级预检项名称（server/internal/upgrades/precheck.go 全量 15 项） */
 export const PRECHECK_NAME_LABELS: Record<string, string> = {
   version_match: '版本兼容性检查',
   disk_space: '磁盘空间检查',
@@ -821,6 +832,10 @@ export const PRECHECK_NAME_LABELS: Record<string, string> = {
   no_critical_alerts: '严重告警检查',
   package_file: '升级包文件检查',
   package_artifact: '升级包产物校验',
+  executor_capability: '宿主机执行器能力检查',
+  host_disk_space: '宿主机磁盘空间检查',
+  hostctl_ready: '宿主控制与服务单元检查',
+  ha_full_upgrade_unsupported: 'HA 集群全量升级支持检查',
 }
 
 /** 系统升级集群滚动预检扩展项名称（server/internal/upgrades/cluster.go） */
@@ -828,6 +843,7 @@ export const UPGRADE_CLUSTER_PRECHECK_LABELS: Record<string, string> = {
   cluster_sync_configured: '集群同步通道配置检查',
   cluster_split_brain: '集群脑裂状态检查',
   cluster_standby_nodes: '备节点健康与数量检查',
+  ha_full_upgrade_unsupported: 'HA 集群全量升级支持检查',
 }
 
 /** 系统运行监控组件指标键（server/internal/runtimehealth/health.go） */

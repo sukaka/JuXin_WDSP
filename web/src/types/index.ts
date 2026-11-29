@@ -3077,10 +3077,75 @@ export interface RestoreJobItem {
 
 /* ---------- 升级与交付（后端并行开发中，按任务书契约定义） ---------- */
 
+/** 升级包类型（应用增量补丁 / 增量升级 / 全量编排升级） */
+export type UpgradePackageType = 'upgrade' | 'runtime-patch' | 'update-full'
+
+/** 宿主机磁盘剩余摘要（GET /api/v1/upgrades/capabilities.host_disk） */
+export interface UpgradeHostDiskStatus {
+  release_disk_free_bytes?: number
+  docker_disk_free_bytes?: number
+  updated_at?: string
+  stale?: boolean
+}
+
+/** 宿主机升级执行器能力与上传限制（GET /api/v1/upgrades/capabilities） */
+export interface UpgradeExecutorCapabilities {
+  executor_ready: boolean
+  executor_version?: string
+  protocol_version?: number
+  min_full_upgrade_protocol?: number
+  min_full_upgrade_version?: string
+  supports_update_full: boolean
+  supports_chunked_upload?: boolean
+  max_upload_bytes?: number
+  max_expanded_bytes?: number
+  supported_package_types?: (UpgradePackageType | string)[]
+  capabilities?: string[]
+  systemd_available?: boolean
+  executor_path_active?: boolean
+  hostctl_path_active?: boolean
+  release_layout?: string
+  host_disk?: UpgradeHostDiskStatus | null
+  updated_at?: string
+  reason?: string
+}
+
+/** 宿主机执行器实时阶段枚举（progress/<job_id>.json，#11 §1.4 锁定契约） */
+export type UpgradeExecutorStage =
+  | 'VERIFY_PACKAGE'
+  | 'PRECHECK_BACKUP'
+  | 'UNPACK_RELEASE'
+  | 'MIGRATE_VOLUMES'
+  | 'LOAD_IMAGES'
+  | 'RECREATE_SERVICES'
+  | 'VERIFY_HEALTH_SWITCH'
+  | 'SELF_UPDATE_EXECUTOR'
+  | 'ROLLING_BACK'
+
+/** 宿主机执行器实时进度（progress/<job_id>.json） */
+export interface UpgradeExecutorProgress {
+  job_id?: string
+  package_type?: UpgradePackageType | string
+  stage: UpgradeExecutorStage | string
+  step?: number
+  total_steps?: number
+  percent?: number
+  message?: string
+  detail?: string
+  updated_at?: string
+}
+
+/** 升级非致命告警项（如 EXECUTOR_SELF_UPDATE_WARNING） */
+export interface UpgradeJobWarning {
+  code: string
+  message: string
+}
+
 /** 升级包 */
 export interface UpgradePackageItem {
   id: string
   file_name: string
+  package_type?: UpgradePackageType | string
   version_from: string
   version_to: string
   file_hash: string
@@ -3089,6 +3154,39 @@ export interface UpgradePackageItem {
   status: string
   uploaded_by?: string | null
   uploaded_at: string
+}
+
+/** 升级包登记/上传响应（data 为 {package} 包装；登记校验未通过时带 message 说明） */
+export interface UpgradePackageResp {
+  package: UpgradePackageItem
+  message?: string
+  /** 上传专用：校验通过且已创建升级任务时为升级任务（立即升级为执行态；定时升级为 SCHEDULED 并携带 scheduled_at）；null 表示未自动执行（原因见 warning） */
+  execution?: UpgradeJobItem | null
+  /** 上传专用：execution 为 null 时说明未自动开始升级的原因（如已有执行中任务或 update-full 禁止自动执行） */
+  warning?: string
+  /** 全量编排升级包（update-full）上传后必须先经预检与风险确认，禁止自动执行 */
+  requires_confirmation?: boolean
+}
+
+/** 分片断点续传会话状态（/api/v1/upgrades/packages/uploads*） */
+export interface ChunkedUploadSession {
+  upload_id: string
+  file_name: string
+  file_size: number
+  chunk_size: number
+  total_chunks: number
+  uploaded_chunks: number[]
+  uploaded_bytes?: number
+  status?: 'UPLOADING' | 'VERIFYING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | string
+  expires_at?: string
+  error_code?: string
+  error_message?: string
+  /** 异步验签完成时随 GET 状态返回的最终包结果 */
+  result?: UpgradePackageResp | null
+  package?: UpgradePackageItem | null
+  execution?: UpgradeJobItem | null
+  requires_confirmation?: boolean
+  warning?: string
 }
 
 /** 升级预检单项 */
@@ -3152,10 +3250,19 @@ export interface UpgradeClusterNodesResult {
   cluster_ready: boolean
 }
 
+/** 后端自主检测升级完成与核心服务就绪态（GET /api/v1/upgrades/{id} 附带） */
+export interface UpgradeServerStatus {
+  ready: boolean
+  current_version?: string
+  health_ok?: boolean
+  health_detail?: string
+}
+
 /** 升级任务 */
 export interface UpgradeJobItem {
   id: string
   package_id: string | null
+  package_type?: UpgradePackageType | string
   status: string
   cluster_mode?: UpgradeClusterMode | string
   precheck?: unknown
@@ -3170,6 +3277,16 @@ export interface UpgradeJobItem {
   failure_message?: string
   request_id?: string
   node_executions?: UpgradeNodeExecution[]
+  executor_progress?: UpgradeExecutorProgress | null
+  warnings?: UpgradeJobWarning[] | null
+}
+
+/** 单条升级任务状态、宿主实时阶段与后端就绪核验响应 */
+export interface UpgradeJobStatusResp {
+  job: UpgradeJobItem
+  server_status?: UpgradeServerStatus
+  executor_progress?: UpgradeExecutorProgress | null
+  warnings?: UpgradeJobWarning[] | null
 }
 
 /** 交付检查结果项 */

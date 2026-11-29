@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError,
+  DEFAULT_CHUNK_UPLOAD_TIMEOUT_MS,
   buildUrl,
   request,
   upload,
+  uploadBinaryWithProgress,
   setCsrfToken,
   setLicenseInvalidHandler,
   setSessionExpiredHandler,
@@ -368,5 +370,70 @@ describe('api client', () => {
     expect(err2).toBeInstanceOf(ApiError)
     expect((err2 as ApiError).code).toBe('RESPONSE_TOO_LARGE')
     expect((err2 as ApiError).status).toBe(200)
+  })
+
+  it('upload 传入 AbortSignal 取消时立即中止 XHR 并抛 UPLOAD_CANCELLED', async () => {
+    MockXMLHttpRequest.instances = []
+    vi.stubGlobal('XMLHttpRequest', MockXMLHttpRequest)
+    const controller = new AbortController()
+    const pending = upload('/upgrades/packages/upload', new FormData(), {
+      onProgress: vi.fn(),
+      signal: controller.signal,
+    })
+    const xhr = MockXMLHttpRequest.instances[0]
+    expect(xhr.aborted).toBe(false)
+    controller.abort()
+    expect(xhr.aborted).toBe(true)
+    const err = await pending.catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect((err as ApiError).code).toBe('UPLOAD_CANCELLED')
+
+    // 预取消信号直接拒绝且不创建 XHR
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const countBefore = MockXMLHttpRequest.instances.length
+    const err2 = await upload('/upgrades/packages/upload', new FormData(), {
+      onProgress: vi.fn(),
+      signal: preAborted.signal,
+    }).catch((e: unknown) => e)
+    expect(MockXMLHttpRequest.instances.length).toBe(countBefore)
+    expect((err2 as ApiError).code).toBe('UPLOAD_CANCELLED')
+  })
+
+  it('uploadBinaryWithProgress 使用 PUT octet-stream、120s 超时、CSRF 与 X-Chunk-SHA256 头并支持取消与 204', async () => {
+    setCsrfToken('csrf-bin')
+    MockXMLHttpRequest.instances = []
+    vi.stubGlobal('XMLHttpRequest', MockXMLHttpRequest)
+    const onProgress = vi.fn()
+    const chunk = new Blob(['chunk-data'])
+    const pending = uploadBinaryWithProgress<null>('/upgrades/packages/uploads/u1/chunks/0', chunk, {
+      headers: { 'X-Chunk-SHA256': 'a'.repeat(64) },
+      onProgress,
+    })
+    const xhr = MockXMLHttpRequest.instances[0]
+    expect(xhr.method).toBe('PUT')
+    expect(xhr.path).toBe('/api/v1/upgrades/packages/uploads/u1/chunks/0')
+    expect(xhr.timeout).toBe(DEFAULT_CHUNK_UPLOAD_TIMEOUT_MS)
+    expect(xhr.withCredentials).toBe(true)
+    expect(xhr.headers['Content-Type']).toBe('application/octet-stream')
+    expect(xhr.headers['X-CSRF-Token']).toBe('csrf-bin')
+    expect(xhr.headers['X-Chunk-SHA256']).toBe('a'.repeat(64))
+
+    xhr.upload.onprogress?.({ loaded: 5, total: 10, lengthComputable: true } as ProgressEvent)
+    expect(onProgress).toHaveBeenCalledWith({ loaded: 5, total: 10, lengthComputable: true })
+    xhr.status = 204
+    xhr.responseText = ''
+    xhr.onload?.()
+    await expect(pending).resolves.toBeNull()
+
+    // 取消二进制分片上传
+    const ctrl = new AbortController()
+    const pending2 = uploadBinaryWithProgress('/upgrades/packages/uploads/u1/chunks/1', chunk, {
+      signal: ctrl.signal,
+    })
+    ctrl.abort()
+    const cancelErr = await pending2.catch((e: unknown) => e)
+    expect(MockXMLHttpRequest.instances[1].aborted).toBe(true)
+    expect((cancelErr as ApiError).code).toBe('UPLOAD_CANCELLED')
   })
 })

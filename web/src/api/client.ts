@@ -93,6 +93,47 @@ export interface RequestOptions {
   branchCodes?: string[]
   /** 请求超时（毫秒），默认 60s；超时/读取超时统一抛 ApiError(code=TIMEOUT) */
   timeoutMs?: number
+  /** 外部取消信号（可选）；取消时抛 ApiError(code=UPLOAD_CANCELLED) */
+  signal?: AbortSignal
+}
+
+/** 单分片二进制上传默认超时（120 秒） */
+export const DEFAULT_CHUNK_UPLOAD_TIMEOUT_MS = 120_000
+
+/** 组合超时信号与可选外部取消信号，确保外部取消与超时互不干扰并及时释放监听 */
+function createRequestSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal,
+): { signal: AbortSignal; cleanup: () => void; isExternalAborted: () => boolean } {
+  if (!externalSignal) {
+    return {
+      signal: AbortSignal.timeout(timeoutMs),
+      cleanup: () => undefined,
+      isExternalAborted: () => false,
+    }
+  }
+  const controller = new AbortController()
+  let timedOut = false
+  const onExternalAbort = () => {
+    controller.abort(externalSignal.reason)
+  }
+  if (externalSignal.aborted) {
+    controller.abort(externalSignal.reason)
+  } else {
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true
+    controller.abort(new DOMException('The operation timed out', 'TimeoutError'))
+  }, timeoutMs)
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      globalThis.clearTimeout(timer)
+      externalSignal.removeEventListener('abort', onExternalAbort)
+    },
+    isExternalAborted: () => !timedOut && externalSignal.aborted,
+  }
 }
 
 export function buildUrl(path: string, query?: Record<string, QueryValue>): string {
@@ -161,6 +202,11 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     headers['X-CSRF-Token'] = csrfToken
   }
 
+  if (options.signal?.aborted) {
+    throw new ApiError('请求已取消', 'UPLOAD_CANCELLED', 0)
+  }
+
+  const reqSig = createRequestSignal(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, options.signal)
   let resp: Response
   try {
     resp = await fetch(buildUrl(path, options.query), {
@@ -168,13 +214,18 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       headers,
       credentials: 'include',
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      signal: reqSig.signal,
     })
   } catch (e) {
+    if (reqSig.isExternalAborted()) {
+      throw new ApiError('请求已取消', 'UPLOAD_CANCELLED', 0)
+    }
     if (e instanceof DOMException && e.name === 'TimeoutError') {
       throw new ApiError('请求超时，请稍后重试', 'TIMEOUT', 0)
     }
     throw new ApiError('网络异常，请检查网络连接后重试', 'NETWORK_ERROR', 0)
+  } finally {
+    reqSig.cleanup()
   }
 
   // 仅对公开/探测认证端点忽略 401 全局会话失效回调，已认证接口 401 必须触发会话失效处理
@@ -255,6 +306,17 @@ export interface UploadProgress {
 export interface UploadOptions {
   timeoutMs?: number
   onProgress?: (progress: UploadProgress) => void
+  /** 可选取消信号；触发后立即中止上传并抛出 ApiError(code=UPLOAD_CANCELLED) */
+  signal?: AbortSignal
+}
+
+export interface BinaryUploadOptions {
+  method?: 'PUT' | 'POST'
+  contentType?: string
+  headers?: Record<string, string>
+  timeoutMs?: number
+  onProgress?: (progress: UploadProgress) => void
+  signal?: AbortSignal
 }
 
 export async function upload<T>(
@@ -265,11 +327,15 @@ export async function upload<T>(
   if (options.onProgress) {
     return uploadWithProgress<T>(path, form, options)
   }
+  if (options.signal?.aborted) {
+    throw new ApiError('上传已取消', 'UPLOAD_CANCELLED', 0)
+  }
   const headers: Record<string, string> = {}
   if (csrfToken) {
     headers['X-CSRF-Token'] = csrfToken
   }
 
+  const reqSig = createRequestSignal(options.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS, options.signal)
   let resp: Response
   try {
     resp = await fetch(buildUrl(path), {
@@ -277,13 +343,18 @@ export async function upload<T>(
       headers,
       credentials: 'include',
       body: form,
-      signal: AbortSignal.timeout(options.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS),
+      signal: reqSig.signal,
     })
   } catch (e) {
+    if (reqSig.isExternalAborted()) {
+      throw new ApiError('上传已取消', 'UPLOAD_CANCELLED', 0)
+    }
     if (e instanceof DOMException && e.name === 'TimeoutError') {
       throw new ApiError('请求超时，请稍后重试', 'TIMEOUT', 0)
     }
     throw new ApiError('网络异常，请检查网络连接后重试', 'NETWORK_ERROR', 0)
+  } finally {
+    reqSig.cleanup()
   }
 
   if (resp.status === 401) {
@@ -312,15 +383,47 @@ export async function upload<T>(
   return env.data
 }
 
-function uploadWithProgress<T>(path: string, form: FormData, options: UploadOptions): Promise<T> {
+interface XhrUploadParams {
+  method: 'POST' | 'PUT'
+  path: string
+  body: FormData | Blob | ArrayBuffer
+  headers?: Record<string, string>
+  timeoutMs: number
+  onProgress?: (progress: UploadProgress) => void
+  signal?: AbortSignal
+}
+
+function xhrUpload<T>({
+  method,
+  path,
+  body,
+  headers,
+  timeoutMs,
+  onProgress,
+  signal,
+}: XhrUploadParams): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ApiError('上传已取消', 'UPLOAD_CANCELLED', 0))
+      return
+    }
+
     const xhr = new XMLHttpRequest()
     let settled = false
     let abortedForSize = false
 
+    const onExternalAbort = () => {
+      xhr.abort()
+    }
+
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onExternalAbort)
+    }
+
     const rejectOnce = (err: ApiError) => {
       if (settled) return
       settled = true
+      cleanup()
       reject(err)
     }
 
@@ -338,13 +441,20 @@ function uploadWithProgress<T>(path: string, form: FormData, options: UploadOpti
       return true
     }
 
-    xhr.open('POST', buildUrl(path))
+    signal?.addEventListener('abort', onExternalAbort, { once: true })
+
+    xhr.open(method, buildUrl(path))
     xhr.withCredentials = true
-    xhr.timeout = options.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS
+    xhr.timeout = timeoutMs
     if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken)
+    if (headers) {
+      for (const [k, v] of Object.entries(headers)) {
+        xhr.setRequestHeader(k, v)
+      }
+    }
 
     xhr.upload.onprogress = (event) => {
-      options.onProgress?.({
+      onProgress?.({
         loaded: event.loaded,
         total: event.lengthComputable ? event.total : 0,
         lengthComputable: event.lengthComputable,
@@ -373,6 +483,12 @@ function uploadWithProgress<T>(path: string, form: FormData, options: UploadOpti
         rejectOnce(new ApiError('响应体超过大小上限，已中断接收', 'RESPONSE_TOO_LARGE', xhr.status))
         return
       }
+      if (xhr.status >= 200 && xhr.status < 300 && !xhr.responseText) {
+        settled = true
+        cleanup()
+        resolve(null as T)
+        return
+      }
       let payload: unknown = null
       if (xhr.responseText) {
         try {
@@ -389,8 +505,44 @@ function uploadWithProgress<T>(path: string, form: FormData, options: UploadOpti
         return
       }
       settled = true
+      cleanup()
       resolve(env.data)
     }
-    xhr.send(form)
+    xhr.send(body)
+  })
+}
+
+function uploadWithProgress<T>(path: string, form: FormData, options: UploadOptions): Promise<T> {
+  return xhrUpload<T>({
+    method: 'POST',
+    path,
+    body: form,
+    timeoutMs: options.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS,
+    onProgress: options.onProgress,
+    signal: options.signal,
+  })
+}
+
+/**
+ * 原始二进制分片上传（默认 PUT application/octet-stream，单分片 120s 超时）：
+ * 复用统一 CSRF、Cookie、AbortSignal 取消、401/423 全局回调与响应大小上限防护。
+ */
+export function uploadBinaryWithProgress<T>(
+  path: string,
+  body: Blob | ArrayBuffer,
+  options: BinaryUploadOptions = {},
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': options.contentType ?? 'application/octet-stream',
+    ...options.headers,
+  }
+  return xhrUpload<T>({
+    method: options.method ?? 'PUT',
+    path,
+    body,
+    headers,
+    timeoutMs: options.timeoutMs ?? DEFAULT_CHUNK_UPLOAD_TIMEOUT_MS,
+    onProgress: options.onProgress,
+    signal: options.signal,
   })
 }

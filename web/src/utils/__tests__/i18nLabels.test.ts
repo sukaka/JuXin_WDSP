@@ -191,8 +191,12 @@ describe('i18nLabels 核心词表完整性', () => {
     expect(MODEL_MATURITY_METRIC_LABELS.enforced_formal_constraints).toBe('已下发生效约束')
     expect(Object.keys(CORAZA_VARIABLE_LABELS)).toHaveLength(18)
     expect(CORAZA_VARIABLE_LABELS.ARGS_GET).toBe('查询字符串参数')
-    expect(Object.keys(PRECHECK_NAME_LABELS)).toHaveLength(11)
+    expect(Object.keys(PRECHECK_NAME_LABELS)).toHaveLength(15)
     expect(PRECHECK_NAME_LABELS.postgres_reachable).toBe('数据库连接检查')
+    expect(PRECHECK_NAME_LABELS.executor_capability).toBe('宿主机执行器能力检查')
+    expect(PRECHECK_NAME_LABELS.host_disk_space).toBe('宿主机磁盘空间检查')
+    expect(PRECHECK_NAME_LABELS.hostctl_ready).toBe('宿主控制与服务单元检查')
+    expect(PRECHECK_NAME_LABELS.ha_full_upgrade_unsupported).toBe('HA 集群全量升级支持检查')
     expect(COMPONENT_METRIC_LABELS.config_hash).toBe('配置哈希')
     expect(COMPONENT_METRIC_LABELS.software_bypass_enabled).toBe('自动软件旁路开关')
     expect(COMPONENT_METRIC_LABELS.bytes_in_per_second).toBe('入站带宽速率')
@@ -284,7 +288,24 @@ describe('i18nLabels 核心词表完整性', () => {
     expect(COMMON_DETAIL_VALUE_LABELS.alert_type.RULEPACK_NODE_DRIFT).toBe('HA 规则包版本漂移')
     expect(UPGRADE_FAILURE_CODE_LABELS.PRECHECK_FAILED).toBe('升级前检查未通过')
     expect(UPGRADE_FAILURE_CODE_LABELS.STANDBY_UPGRADE_FAILED).toBe('备节点升级失败')
+    expect(UPGRADE_FAILURE_CODE_LABELS.EXECUTOR_CAPABILITY_MISMATCH).toBe('宿主机执行器版本不支持全量编排升级')
+    expect(UPGRADE_FAILURE_CODE_LABELS.HA_FULL_UPGRADE_UNSUPPORTED).toBe('HA 集群暂不支持 Web 全量编排升级')
+    expect(UPGRADE_FAILURE_CODE_LABELS.DISK_SPACE_INSUFFICIENT).toBe('磁盘可用空间不足')
+    expect(UPGRADE_FAILURE_CODE_LABELS.UNPACK_FAILED).toBe('全量升级包验签或解包失败')
+    expect(UPGRADE_FAILURE_CODE_LABELS.BACKUP_VERIFY_FAILED).toBe('宿主机备份复核失败')
+    expect(UPGRADE_FAILURE_CODE_LABELS.VOLUME_MIGRATION_FAILED).toBe('持久化卷与权限迁移失败')
+    expect(UPGRADE_FAILURE_CODE_LABELS.COMPOSE_RECREATE_FAILED).toBe('Compose 编排重建或镜像加载失败')
+    expect(UPGRADE_FAILURE_CODE_LABELS.HOSTCTL_INSTALL_FAILED).toBe('宿主控制组件更新失败')
+    expect(UPGRADE_FAILURE_CODE_LABELS.RELEASE_SWITCH_FAILED).toBe('发布版本目录切换失败')
+    expect(UPGRADE_FAILURE_CODE_LABELS.EXECUTOR_INTERRUPTED).toBe('宿主机升级执行异常中断')
+    expect(UPGRADE_FAILURE_CODE_LABELS.EXECUTOR_SELF_UPDATE_WARNING).toBe(
+      '宿主机执行器自更新未完成（业务升级已成功）',
+    )
+    expect(COMMON_DETAIL_VALUE_LABELS.failure_code.COMPOSE_RECREATE_FAILED).toBe(
+      'Compose 编排重建或镜像加载失败',
+    )
     expect(UPGRADE_CLUSTER_PRECHECK_LABELS.cluster_split_brain).toBe('集群脑裂状态检查')
+    expect(UPGRADE_CLUSTER_PRECHECK_LABELS.ha_full_upgrade_unsupported).toBe('HA 集群全量升级支持检查')
   })
 })
 

@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import dayjs, { type Dayjs } from 'dayjs'
 import {
   Alert,
   App as AntdApp,
   Button,
   Card,
-  DatePicker,
+  Checkbox,
   Descriptions,
   Drawer,
   Form,
@@ -14,25 +13,23 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
-  Progress,
   Radio,
   Select,
   Space,
   Table,
   Tag,
+  Tooltip,
   Typography,
-  Upload,
 } from 'antd'
 import SmartTable from '../../components/SmartTable'
 import type { ColumnsType } from 'antd/es/table'
 import {
-  InboxOutlined,
   PlusOutlined,
   ReloadOutlined,
   RollbackOutlined,
   UploadOutlined,
 } from '@ant-design/icons'
-import { ApiError, type UploadProgress } from '../../api/client'
+import { ApiError } from '../../api/client'
 import { upgradesApi, type UpgradePackageResp } from '../../api/upgrades'
 import QueryErrorAlert from '../../components/QueryErrorAlert'
 import RecordDetailDrawer from '../../components/RecordDetailDrawer'
@@ -49,7 +46,9 @@ import {
   isTerminalUpgradeStatus,
 } from '../../utils/stage6'
 import UpgradeFailureGuidePanel from './UpgradeFailureGuidePanel'
+import UpgradePackageInspectCard from './UpgradePackageInspectCard'
 import UpgradeProgressScreen from './UpgradeProgressScreen'
+import UpgradeUploadModal from './UpgradeUploadModal'
 import {
   formatNodeErrorText,
   formatUpgradeFailureCode,
@@ -57,7 +56,14 @@ import {
   formatUpgradePrecheckName,
   resolvePrecheckFailureGuides,
   resolveUpgradeFailureGuides,
+  resolveUpgradeWarningGuides,
 } from './upgradeFailureGuide'
+import {
+  formatManifestSuffix,
+  formatPackageVersionPath,
+  parseUpgradeManifestMeta,
+  resolveJobPackageType,
+} from './upgradeManifest'
 import {
   clearActiveUpgrade,
   loadActiveUpgrade,
@@ -81,37 +87,6 @@ interface PackageFormValues {
   file_size: number
 }
 
-/** 更新时机：立即更新 / 定时更新（定时需选择将来的开始时间） */
-type UpgradeTiming = 'NOW' | 'SCHEDULED'
-
-interface UpgradeManifestMeta {
-  components: string[]
-  hasLayerDelta: boolean
-}
-
-function parseUpgradeManifestMeta(manifest: unknown): UpgradeManifestMeta {
-  if (!manifest || typeof manifest !== 'object') {
-    return { components: [], hasLayerDelta: false }
-  }
-  const m = manifest as {
-    components?: unknown
-    images?: Array<{ delivery_mode?: unknown }>
-  }
-  const components = Array.isArray(m.components)
-    ? m.components.filter((c): c is string => typeof c === 'string' && c.length > 0)
-    : []
-  const hasLayerDelta = Array.isArray(m.images)
-    ? m.images.some((img) => Boolean(img && img.delivery_mode === 'layer-delta'))
-    : false
-  return { components, hasLayerDelta }
-}
-
-function formatManifestSuffix(manifest: unknown): string {
-  const { components, hasLayerDelta } = parseUpgradeManifestMeta(manifest)
-  if (components.length === 0) return ''
-  return `（变更组件：${components.join('、')}${hasLayerDelta ? '，镜像层差量包' : ''}）`
-}
-
 /** 逐节点升级执行状态词表（upgrade_node_executions.status） */
 const NODE_EXECUTION_STATUS_META: Record<string, { color: string; label: string }> = {
   PENDING: { color: 'default', label: '待执行' },
@@ -128,10 +103,8 @@ const CLUSTER_MODE_LABELS: Record<string, string> = {
   HA_ROLLING: 'HA 集群滚动升级（先备后主）',
 }
 
-const CLUSTER_MODE_OPTIONS: { value: UpgradeClusterMode; label: string }[] = [
-  { value: 'HA_ROLLING', label: 'HA 集群滚动升级（先备后主，推荐）' },
-  { value: 'LOCAL', label: '仅升级本节点' },
-]
+const FULL_UPGRADE_WEB_ROLLBACK_TOOLTIP =
+  '全量编排升级涉及 Compose 编排、持久化卷与宿主组件变更，Web 端不支持纯数据库回滚；如需手工回退请在宿主机执行 ops/upgrade/rollback.sh --restore-backup'
 
 export interface SystemUpgradePageProps {
   /** 升级成功确认后的整页刷新钩子（生产默认 window.location.reload 以加载新版本静态资源；测试可注入桩函数） */
@@ -140,6 +113,12 @@ export interface SystemUpgradePageProps {
   upgradePollIntervalMs?: number
   /** 升级成功后自动返回正常页前的停留时间（毫秒），默认 1500 */
   upgradeSuccessRedirectDelayMs?: number
+  /** 升级成功后重载前的管理前端资源就绪探测钩子（测试可注入桩函数） */
+  probeFrontendReady?: () => Promise<boolean>
+  /** 前端资源探测间隔（毫秒），默认 1500 */
+  frontendProbeIntervalMs?: number
+  /** 前端资源探测最大重试次数，默认 10 */
+  frontendProbeMaxAttempts?: number
 }
 
 function normalizeClusterMode(mode?: string | null): UpgradeClusterMode {
@@ -154,11 +133,14 @@ function defaultReloadBrowserPage(): void {
   }
 }
 
-/** 系统升级：升级包上传/登记 → 预检 → 执行升级（独立升级中视图 + 后端自检）→ 失败回滚 */
+/** 系统升级：升级包上传/登记 → 变更披露与预检 → 执行升级（独立升级中视图 + 后端自检）→ 失败回滚 */
 export default function SystemUpgradePage({
   onReloadAfterUpgrade,
   upgradePollIntervalMs,
   upgradeSuccessRedirectDelayMs,
+  probeFrontendReady,
+  frontendProbeIntervalMs,
+  frontendProbeMaxAttempts,
 }: SystemUpgradePageProps = {}) {
   const { message, modal } = AntdApp.useApp()
   const queryClient = useQueryClient()
@@ -174,27 +156,32 @@ export default function SystemUpgradePage({
   const [pageSize, setPageSize] = useState(20)
   const [registerOpen, setRegisterOpen] = useState(false)
   const [uploadOpen, setUploadOpen] = useState(false)
-  const [uploadFile, setUploadFile] = useState<File | null>(null)
-  const [uploadTiming, setUploadTiming] = useState<UpgradeTiming>('NOW')
-  const [uploadScheduledAt, setUploadScheduledAt] = useState<Dayjs | null>(null)
-  const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null)
   const [uploadResult, setUploadResult] = useState<UpgradePackageResp | null>(null)
   const [selectedPackageId, setSelectedPackageId] = useState<string>()
   const selectedPackageIdRef = useRef<string | undefined>(undefined)
   selectedPackageIdRef.current = selectedPackageId
   const [precheck, setPrecheck] = useState<UpgradePrecheckResult | null>(null)
+  const [fullConfirmOpen, setFullConfirmOpen] = useState(false)
+  const [fullConfirmChecked, setFullConfirmChecked] = useState(false)
 
   const selectPackage = (nextId: string | undefined) => {
     selectedPackageIdRef.current = nextId
     setSelectedPackageId(nextId)
     setPrecheck(null)
   }
+
   const [detailJob, setDetailJob] = useState<UpgradeJobItem | null>(null)
   const [detailPrecheck, setDetailPrecheck] = useState<UpgradePrecheckItem | null>(null)
   const [clusterModeChoice, setClusterModeChoice] = useState<UpgradeClusterMode | null>(null)
-  const [uploadClusterModeChoice, setUploadClusterModeChoice] = useState<UpgradeClusterMode | null>(null)
   const [retryingNodeId, setRetryingNodeId] = useState<string | null>(null)
   const [form] = Form.useForm<PackageFormValues>()
+
+  const capabilitiesQuery = useQuery({
+    queryKey: ['upgrade-capabilities'],
+    queryFn: () => upgradesApi.getCapabilities(),
+    enabled: !isUpgradingView,
+    retry: false,
+  })
 
   const clusterNodesQuery = useQuery({
     queryKey: ['upgrade-cluster-nodes'],
@@ -209,12 +196,6 @@ export default function SystemUpgradePage({
     [clusterNodes],
   )
   const hasClusterNodes = remoteStandbyNodes.length > 0
-  const effectiveClusterMode: UpgradeClusterMode = hasClusterNodes
-    ? (clusterModeChoice ?? 'HA_ROLLING')
-    : 'LOCAL'
-  const effectiveUploadClusterMode: UpgradeClusterMode = hasClusterNodes
-    ? (uploadClusterModeChoice ?? 'HA_ROLLING')
-    : 'LOCAL'
 
   const detailJobQuery = useQuery({
     queryKey: ['upgrade-job', detailJob?.id],
@@ -235,12 +216,35 @@ export default function SystemUpgradePage({
   const packageMap = useMemo(() => new Map(packages.map((p) => [p.id, p])), [packages])
   const selectedPackage = selectedPackageId ? packageMap.get(selectedPackageId) : undefined
   const selectedManifestMeta = useMemo(
-    () => parseUpgradeManifestMeta(selectedPackage?.manifest),
-    [selectedPackage?.manifest],
+    () => parseUpgradeManifestMeta(selectedPackage?.manifest, selectedPackage?.package_type),
+    [selectedPackage?.manifest, selectedPackage?.package_type],
   )
+  const selectedPackageIsFull = Boolean(selectedPackage && selectedManifestMeta.packageType === 'update-full')
+
+  // 全量编排升级一期仅支持单节点模式，选中 update-full 时强制禁选 HA_ROLLING
+  const effectiveClusterMode: UpgradeClusterMode = selectedPackageIsFull
+    ? 'LOCAL'
+    : hasClusterNodes
+      ? (clusterModeChoice ?? 'HA_ROLLING')
+      : 'LOCAL'
+
+  const clusterModeOptions = useMemo(
+    () => [
+      {
+        value: 'HA_ROLLING' as UpgradeClusterMode,
+        label: selectedPackageIsFull
+          ? 'HA 集群滚动升级（全量编排升级一期暂不支持，将于二期提供）'
+          : 'HA 集群滚动升级（先备后主，推荐）',
+        disabled: selectedPackageIsFull,
+      },
+      { value: 'LOCAL' as UpgradeClusterMode, label: '仅升级本节点' },
+    ],
+    [selectedPackageIsFull],
+  )
+
   const formatJobVersion = (job: UpgradeJobItem) => {
     const pkg = job.package_id ? packageMap.get(job.package_id) : undefined
-    return pkg ? `${pkg.version_from} → ${pkg.version_to}` : '-'
+    return pkg ? formatPackageVersionPath(pkg.version_from, pkg.version_to) : '-'
   }
 
   const listQuery = useQuery({
@@ -262,14 +266,17 @@ export default function SystemUpgradePage({
     const runningJob = (listQuery.data?.items ?? []).find((j) => isActiveUpgradingStatus(j.status))
     if (!runningJob) return
     const pkg = runningJob.package_id ? packageMap.get(runningJob.package_id) : undefined
-    const meta = parseUpgradeManifestMeta(pkg?.manifest)
+    const meta = parseUpgradeManifestMeta(pkg?.manifest, runningJob.package_type ?? pkg?.package_type)
     enterUpgradingView({
       jobId: runningJob.id,
       initialStatus: runningJob.status,
+      packageType: meta.packageType,
       versionFrom: pkg?.version_from,
       versionTo: pkg?.version_to,
       components: meta.components,
+      hostComponents: [...meta.composeChanges, ...meta.hostComponents],
       hasLayerDelta: meta.hasLayerDelta,
+      hasVolumeMigration: meta.volumeMigrations.length > 0,
       clusterMode: normalizeClusterMode(runningJob.cluster_mode),
       startedAtMs: runningJob.started_at ? Date.parse(runningJob.started_at) || Date.now() : Date.now(),
     })
@@ -282,6 +289,7 @@ export default function SystemUpgradePage({
     invalidatePackages()
     invalidate()
     void queryClient.invalidateQueries({ queryKey: ['product-edition'] })
+    void queryClient.invalidateQueries({ queryKey: ['upgrade-capabilities'] })
     if (succeeded) {
       if (onReloadAfterUpgrade) {
         onReloadAfterUpgrade()
@@ -325,69 +333,39 @@ export default function SystemUpgradePage({
     onError,
   })
 
-  // 上传弹窗关闭/提交成功后统一复位，避免下次打开残留上次选择
-  const resetUploadForm = () => {
-    setUploadFile(null)
-    setUploadTiming('NOW')
-    setUploadScheduledAt(null)
-    setUploadClusterModeChoice(null)
-    setUploadProgress(null)
-  }
-
-  const uploadMutation = useMutation({
-    mutationFn: (vars: { file: File; scheduledAt?: string; clusterMode?: UpgradeClusterMode }) =>
-      upgradesApi.uploadPackage(vars.file, vars.scheduledAt, setUploadProgress, vars.clusterMode),
-    onSuccess: (resp) => {
-      // 上传响应即最终处置：立即更新创建了进行态任务时切入独立「系统正在升级」页面；
-      // 定时更新（SCHEDULED）或未自动执行（execution=null）仍停留在当前页展示提示。
-      setUploadOpen(false)
-      resetUploadForm()
-      if (resp.package.status !== 'REJECTED') {
-        selectPackage(resp.package.id)
-      }
-      if (resp.execution && isActiveUpgradingStatus(resp.execution.status)) {
-        const meta = parseUpgradeManifestMeta(resp.package.manifest)
-        setUploadResult(null)
-        enterUpgradingView({
-          jobId: resp.execution.id,
-          initialStatus: resp.execution.status,
-          versionFrom: resp.package.version_from,
-          versionTo: resp.package.version_to,
-          components: meta.components,
-          hasLayerDelta: meta.hasLayerDelta,
-          clusterMode: normalizeClusterMode(resp.execution.cluster_mode),
-          startedAtMs: Date.now(),
-        })
-        return
-      }
-      setUploadResult(resp)
-      invalidatePackages()
-      invalidate()
-    },
-    onError: (e) => {
-      setUploadProgress(null)
-      onError(e)
-    },
-  })
-
-  const confirmUpload = () => {
-    if (!uploadFile || uploadMutation.isPending) return
-    setUploadProgress(null)
-    const uploadMode =
-      hasClusterNodes && effectiveUploadClusterMode === 'HA_ROLLING' ? 'HA_ROLLING' : undefined
-    if (uploadTiming === 'SCHEDULED') {
-      if (!uploadScheduledAt) {
-        message.warning('请选择升级开始时间')
-        return
-      }
-      uploadMutation.mutate({
-        file: uploadFile,
-        scheduledAt: uploadScheduledAt.toISOString(),
-        clusterMode: uploadMode,
+  const handlePackageUploaded = (resp: UpgradePackageResp) => {
+    setUploadOpen(false)
+    if (resp.package.status !== 'REJECTED') {
+      selectPackage(resp.package.id)
+    }
+    const meta = parseUpgradeManifestMeta(resp.package.manifest, resp.package.package_type)
+    const isFull = meta.packageType === 'update-full'
+    // 全量编排升级包（update-full）或后端声明 requires_confirmation 时严禁上传后直接切入执行
+    if (
+      !isFull &&
+      !resp.requires_confirmation &&
+      resp.execution &&
+      isActiveUpgradingStatus(resp.execution.status)
+    ) {
+      setUploadResult(null)
+      enterUpgradingView({
+        jobId: resp.execution.id,
+        initialStatus: resp.execution.status,
+        packageType: meta.packageType,
+        versionFrom: resp.package.version_from,
+        versionTo: resp.package.version_to,
+        components: meta.components,
+        hostComponents: [...meta.composeChanges, ...meta.hostComponents],
+        hasLayerDelta: meta.hasLayerDelta,
+        hasVolumeMigration: meta.volumeMigrations.length > 0,
+        clusterMode: normalizeClusterMode(resp.execution.cluster_mode),
+        startedAtMs: Date.now(),
       })
       return
     }
-    uploadMutation.mutate({ file: uploadFile, clusterMode: uploadMode })
+    setUploadResult(resp)
+    invalidatePackages()
+    invalidate()
   }
 
   const precheckMutation = useMutation({
@@ -412,16 +390,21 @@ export default function SystemUpgradePage({
     mutationFn: (vars: { packageId: string; clusterMode?: UpgradeClusterMode }) =>
       upgradesApi.execute(vars.packageId, vars.clusterMode),
     onSuccess: (job, vars) => {
+      setFullConfirmOpen(false)
+      setFullConfirmChecked(false)
       if (job && isActiveUpgradingStatus(job.status)) {
         const pkg = packageMap.get(vars.packageId)
-        const meta = parseUpgradeManifestMeta(pkg?.manifest)
+        const meta = parseUpgradeManifestMeta(pkg?.manifest, job.package_type ?? pkg?.package_type)
         enterUpgradingView({
           jobId: job.id,
           initialStatus: job.status,
+          packageType: meta.packageType,
           versionFrom: pkg?.version_from,
           versionTo: pkg?.version_to,
           components: meta.components,
+          hostComponents: [...meta.composeChanges, ...meta.hostComponents],
           hasLayerDelta: meta.hasLayerDelta,
+          hasVolumeMigration: meta.volumeMigrations.length > 0,
           clusterMode: normalizeClusterMode(job.cluster_mode ?? vars.clusterMode),
           startedAtMs: Date.now(),
         })
@@ -451,9 +434,11 @@ export default function SystemUpgradePage({
     onSuccess: (job) => {
       if (job && isActiveUpgradingStatus(job.status)) {
         const pkg = job.package_id ? packageMap.get(job.package_id) : undefined
+        const meta = parseUpgradeManifestMeta(pkg?.manifest, job.package_type ?? pkg?.package_type)
         enterUpgradingView({
           jobId: job.id,
           initialStatus: job.status,
+          packageType: meta.packageType,
           versionFrom: pkg?.version_from,
           versionTo: pkg?.version_to,
           clusterMode: normalizeClusterMode(job.cluster_mode),
@@ -483,6 +468,11 @@ export default function SystemUpgradePage({
 
   const confirmExecute = () => {
     if (!selectedPackageId || !precheckMatchesSelected || precheckBlocked) return
+    if (selectedPackageIsFull) {
+      setFullConfirmChecked(false)
+      setFullConfirmOpen(true)
+      return
+    }
     const modeArg = hasClusterNodes ? effectiveClusterMode : undefined
     const isRolling = modeArg === 'HA_ROLLING'
     modal.confirm({
@@ -646,19 +636,31 @@ export default function SystemUpgradePage({
     {
       title: '版本',
       key: 'version',
-      width: 160,
+      width: 170,
       render: (_, r) => <Typography.Text>{formatJobVersion(r)}</Typography.Text>,
     },
     {
       title: '状态',
       dataIndex: 'status',
-      width: 150,
-      render: (v: string, r) => (
-        <Space size={4} wrap>
-          <StatusTag value={v} map={UPGRADE_STATUS_META} />
-          {r.cluster_mode === 'HA_ROLLING' && <Tag color="purple">HA滚动</Tag>}
-        </Space>
-      ),
+      width: 210,
+      render: (v: string, r) => {
+        const jobPkgType = resolveJobPackageType(r, packageMap)
+        const hasSelfUpdateWarn = (r.warnings ?? []).some(
+          (w) => w.code === 'EXECUTOR_SELF_UPDATE_WARNING',
+        )
+        return (
+          <Space size={4} wrap>
+            <StatusTag value={v} map={UPGRADE_STATUS_META} />
+            {jobPkgType === 'update-full' ? (
+              <Tag color="volcano">全量编排</Tag>
+            ) : (
+              <Tag color="blue">增量</Tag>
+            )}
+            {r.cluster_mode === 'HA_ROLLING' && <Tag color="purple">HA滚动</Tag>}
+            {hasSelfUpdateWarn && <Tag color="gold">执行器待补升</Tag>}
+          </Space>
+        )
+      },
     },
     {
       title: '计划时间',
@@ -687,14 +689,17 @@ export default function SystemUpgradePage({
     {
       title: '操作',
       key: 'actions',
-      width: 180,
+      width: 200,
       fixed: 'right',
       render: (_, record) => {
         const formattedFailureMsg = formatUpgradeFailureMessage(record.failure_message)
+        const jobPkgType = resolveJobPackageType(record, packageMap)
+        const isFullJob = jobPkgType === 'update-full'
         const hasNodeDetails =
           record.cluster_mode === 'HA_ROLLING' || (record.node_executions?.length ?? 0) > 0
         const hasFailureDetail =
           record.status === 'FAILED' || record.status === 'ROLLED_BACK'
+        const hasWarnings = (record.warnings?.length ?? 0) > 0
         return (
           <Space size={0} wrap>
             {record.status === 'FAILED' && formattedFailureMsg && (
@@ -706,11 +711,26 @@ export default function SystemUpgradePage({
                 {formattedFailureMsg}
               </Typography.Text>
             )}
-            {canRollback && (record.status === 'FAILED' || record.status === 'SUCCESS') && (
-              <Button type="link" size="small" danger icon={<RollbackOutlined />} onClick={() => confirmRollback(record)}>
-                回滚
-              </Button>
-            )}
+            {canRollback && (record.status === 'FAILED' || record.status === 'SUCCESS') &&
+              (isFullJob ? (
+                <Tooltip title={FULL_UPGRADE_WEB_ROLLBACK_TOOLTIP}>
+                  <span style={{ display: 'inline-block' }}>
+                    <Button type="link" size="small" disabled icon={<RollbackOutlined />}>
+                      回滚
+                    </Button>
+                  </span>
+                </Tooltip>
+              ) : (
+                <Button
+                  type="link"
+                  size="small"
+                  danger
+                  icon={<RollbackOutlined />}
+                  onClick={() => confirmRollback(record)}
+                >
+                  回滚
+                </Button>
+              ))}
             {canExecute && record.status === 'SCHEDULED' && (
               <Popconfirm
                 title="确定取消该定时升级？"
@@ -730,6 +750,10 @@ export default function SystemUpgradePage({
               <Button type="link" size="small" onClick={() => setDetailJob(record)}>
                 失败详情
               </Button>
+            ) : hasWarnings ? (
+              <Button type="link" size="small" onClick={() => setDetailJob(record)}>
+                告警详情
+              </Button>
             ) : null}
           </Space>
         )
@@ -743,13 +767,71 @@ export default function SystemUpgradePage({
         context={activeUpgrade}
         pollIntervalMs={upgradePollIntervalMs}
         successRedirectDelayMs={upgradeSuccessRedirectDelayMs}
+        probeFrontendReady={probeFrontendReady}
+        frontendProbeIntervalMs={frontendProbeIntervalMs}
+        frontendProbeMaxAttempts={frontendProbeMaxAttempts}
         onFinish={handleUpgradeFinished}
       />
     )
   }
 
+  const renderUploadResultAlert = () => {
+    if (!uploadResult) return null
+    const uploadedMeta = parseUpgradeManifestMeta(
+      uploadResult.package.manifest,
+      uploadResult.package.package_type,
+    )
+    const isFull = uploadedMeta.packageType === 'update-full'
+    if (isFull || uploadResult.requires_confirmation) {
+      return (
+        <Alert
+          type="info"
+          showIcon
+          closable
+          onClose={() => setUploadResult(null)}
+          title={`已上传并校验全量编排升级包：${formatPackageVersionPath(uploadResult.package.version_from, uploadResult.package.version_to)}`}
+          description={
+            uploadResult.warning ||
+            `全量编排升级包禁止自动执行；请查看下方变更影响披露，先点击「执行预检」确认全部通过，再手动勾选维护窗口确认后发起升级${formatManifestSuffix(uploadResult.package.manifest, uploadResult.package.package_type)}`
+          }
+        />
+      )
+    }
+    if (uploadResult.execution?.status === 'SCHEDULED') {
+      return (
+        <Alert
+          type="info"
+          showIcon
+          closable
+          onClose={() => setUploadResult(null)}
+          title={`已创建定时升级：检测版本 ${uploadResult.package.version_from} → ${uploadResult.package.version_to}`}
+          description={`将于 ${formatDateTime(uploadResult.execution.scheduled_at)} 自动开始；开始升级前会自动创建全量备份${formatManifestSuffix(uploadResult.package.manifest, uploadResult.package.package_type)}`}
+        />
+      )
+    }
+    return (
+      <Alert
+        type={uploadResult.execution ? 'success' : 'warning'}
+        showIcon
+        closable
+        onClose={() => setUploadResult(null)}
+        title={`检测到的版本：从 ${uploadResult.package.version_from} → ${uploadResult.package.version_to}`}
+        description={
+          uploadResult.execution
+            ? `已开始自动升级，可在下方列表查看进度${formatManifestSuffix(uploadResult.package.manifest, uploadResult.package.package_type)}`
+            : `${uploadResult.warning ?? '可稍后手动执行升级'}${formatManifestSuffix(uploadResult.package.manifest, uploadResult.package.package_type)}`
+        }
+      />
+    )
+  }
+
+  const detailJobPkg = activeDetailJob?.package_id ? packageMap.get(activeDetailJob.package_id) : undefined
+  const detailJobPkgType = activeDetailJob
+    ? resolveJobPackageType(activeDetailJob, packageMap)
+    : 'upgrade'
+
   return (
-    <Space direction="vertical" size={16} style={{ display: 'flex' }}>
+    <Space orientation="vertical" size={16} style={{ display: 'flex' }}>
       {hasClusterNodes && clusterNodesData && (
         <Card
           size="small"
@@ -773,12 +855,12 @@ export default function SystemUpgradePage({
             </Space>
           }
         >
-          <Space direction="vertical" size={12} style={{ width: '100%' }}>
+          <Space orientation="vertical" size={12} style={{ width: '100%' }}>
             {clusterNodesData.split_brain && (
               <Alert
                 type="error"
                 showIcon
-                message="检测到主备双主脑裂（HA_SPLIT_BRAIN），已禁止启动 HA 集群滚动升级"
+                title="检测到主备双主脑裂（HA_SPLIT_BRAIN），已禁止启动 HA 集群滚动升级"
                 description="请先在「主备高可用」页面排查并恢复单主状态后，再重新执行集群滚动升级。"
               />
             )}
@@ -808,34 +890,11 @@ export default function SystemUpgradePage({
           )
         }
       >
-        <Space direction="vertical" size={16} style={{ display: 'flex' }}>
-          {uploadResult &&
-            (uploadResult.execution?.status === 'SCHEDULED' ? (
-              <Alert
-                type="info"
-                showIcon
-                closable
-                onClose={() => setUploadResult(null)}
-                message={`已创建定时升级：检测版本 ${uploadResult.package.version_from} → ${uploadResult.package.version_to}`}
-                description={`将于 ${formatDateTime(uploadResult.execution.scheduled_at)} 自动开始；开始升级前会自动创建全量备份${formatManifestSuffix(uploadResult.package.manifest)}`}
-              />
-            ) : (
-              <Alert
-                type={uploadResult.execution ? 'success' : 'warning'}
-                showIcon
-                closable
-                onClose={() => setUploadResult(null)}
-                message={`检测到的版本：从 ${uploadResult.package.version_from} → ${uploadResult.package.version_to}`}
-                description={
-                  uploadResult.execution
-                    ? `已开始自动升级，可在下方列表查看进度${formatManifestSuffix(uploadResult.package.manifest)}`
-                    : `${uploadResult.warning ?? '可稍后手动执行升级'}${formatManifestSuffix(uploadResult.package.manifest)}`
-                }
-              />
-            ))}
+        <Space orientation="vertical" size={16} style={{ display: 'flex' }}>
+          {renderUploadResultAlert()}
           <Space wrap>
             <Select
-              style={{ minWidth: 420 }}
+              style={{ minWidth: 460 }}
               placeholder="选择升级包"
               loading={packagesQuery.isLoading}
               value={selectedPackageId}
@@ -843,15 +902,20 @@ export default function SystemUpgradePage({
                 selectPackage(v)
               }}
               options={packages.map((p) => {
-                const meta = parseUpgradeManifestMeta(p.manifest)
+                const meta = parseUpgradeManifestMeta(p.manifest, p.package_type)
+                const typePrefix = meta.packageType === 'update-full' ? '[全量编排] ' : '[增量升级] '
                 const diffInfo =
-                  meta.components.length > 0
-                    ? `，组件 ${meta.components.join('/')}${meta.hasLayerDelta ? '，层差量' : ''}`
-                    : ''
+                  meta.packageType === 'update-full'
+                    ? meta.hasLayerDelta
+                      ? '，全量层差量'
+                      : '，全量镜像'
+                    : meta.components.length > 0
+                      ? `，组件 ${meta.components.join('/')}${meta.hasLayerDelta ? '，层差量' : ''}`
+                      : ''
                 return {
                   value: p.id,
                   disabled: p.status === 'REJECTED',
-                  label: `${p.file_name}（${p.version_from} → ${p.version_to}，${formatBytes(p.file_size)}${diffInfo}，哈希 ${truncateHash(p.file_hash, 8)}，${UPGRADE_PACKAGE_STATUS_META[p.status]?.label ?? p.status}）`,
+                  label: `${typePrefix}${p.file_name}（${formatPackageVersionPath(p.version_from, p.version_to)}，${formatBytes(p.file_size)}${diffInfo}，哈希 ${truncateHash(p.file_hash, 8)}，${UPGRADE_PACKAGE_STATUS_META[p.status]?.label ?? p.status}）`,
                 }
               })}
               notFoundContent="请先上传或登记升级包"
@@ -893,29 +957,31 @@ export default function SystemUpgradePage({
                   setClusterModeChoice(e.target.value as UpgradeClusterMode)
                   setPrecheck(null)
                 }}
-                options={CLUSTER_MODE_OPTIONS}
+                options={clusterModeOptions}
               />
             </Space>
           )}
 
-          {selectedPackage && selectedManifestMeta.components.length > 0 && (
-            <Space wrap size={6}>
-              <Typography.Text type="secondary">
-                精确差量路径：{selectedPackage.version_from} → {selectedPackage.version_to}
-              </Typography.Text>
-              {selectedManifestMeta.hasLayerDelta && <Tag color="blue">镜像层差量</Tag>}
-              {selectedManifestMeta.components.map((comp) => (
-                <Tag key={comp}>{comp}</Tag>
-              ))}
-            </Space>
+          {selectedPackage && (
+            <UpgradePackageInspectCard
+              pkg={selectedPackage}
+              capabilities={capabilitiesQuery.data ?? null}
+              hasClusterNodes={hasClusterNodes}
+            />
           )}
 
           {precheckMatchesSelected && precheck && (
             <>
               <Alert
-                type={precheck.overall_result === 'PASS' ? 'success' : precheck.overall_result === 'WARNING' ? 'warning' : 'error'}
+                type={
+                  precheck.overall_result === 'PASS'
+                    ? 'success'
+                    : precheck.overall_result === 'WARNING'
+                      ? 'warning'
+                      : 'error'
+                }
                 showIcon
-                message={`预检结果：${CHECK_RESULT_META[precheck.overall_result]?.label ?? precheck.overall_result}`}
+                title={`预检结果：${CHECK_RESULT_META[precheck.overall_result]?.label ?? precheck.overall_result}`}
                 description={precheckBlocked ? '存在失败项，禁止执行升级。' : undefined}
               />
               <SmartTable
@@ -932,13 +998,13 @@ export default function SystemUpgradePage({
                   {
                     title: '检查项',
                     dataIndex: 'name',
-                    width: 220,
+                    width: 240,
                     render: (v: string) => formatUpgradePrecheckName(v),
                   },
                   {
                     title: '结果',
                     dataIndex: 'result',
-                    width: 100,
+                    width: 110,
                     render: (v: string, record) => (
                       <Space size={4}>
                         <StatusTag value={v} map={CHECK_RESULT_META} />
@@ -955,7 +1021,9 @@ export default function SystemUpgradePage({
                 ]}
               />
               {precheckBlocked && (
-                <UpgradeFailureGuidePanel guides={resolvePrecheckFailureGuides(precheck.items)} />
+                <UpgradeFailureGuidePanel
+                  guides={resolvePrecheckFailureGuides(precheck.items, selectedPackage?.file_name)}
+                />
               )}
             </>
           )}
@@ -972,7 +1040,7 @@ export default function SystemUpgradePage({
             loading={listQuery.isLoading}
             columns={columns}
             dataSource={listQuery.data?.items}
-            scroll={{ x: 1270 }}
+            scroll={{ x: 1360 }}
             onRow={(record) => ({
               onDoubleClick: () => setDetailJob(record),
               style: { cursor: 'pointer' },
@@ -992,121 +1060,68 @@ export default function SystemUpgradePage({
         )}
       </Card>
 
-      <Modal
-        title="上传升级包"
+      <UpgradeUploadModal
         open={uploadOpen}
+        hasClusterNodes={hasClusterNodes}
+        capabilities={capabilitiesQuery.data ?? null}
+        onClose={() => setUploadOpen(false)}
+        onUploaded={handlePackageUploaded}
+      />
+
+      <Modal
+        title="全量编排升级高风险确认"
+        open={fullConfirmOpen}
         onCancel={() => {
-          if (uploadMutation.isPending) return
-          setUploadOpen(false)
-          resetUploadForm()
+          if (executeMutation.isPending) return
+          setFullConfirmOpen(false)
+          setFullConfirmChecked(false)
         }}
-        onOk={confirmUpload}
-        okText="确认上传"
-        okButtonProps={{ disabled: !uploadFile || uploadMutation.isPending }}
-        cancelButtonProps={{ disabled: uploadMutation.isPending }}
-        confirmLoading={uploadMutation.isPending}
-        closable={!uploadMutation.isPending}
+        onOk={() => {
+          if (!selectedPackageId || !fullConfirmChecked) return
+          executeMutation.mutate({ packageId: selectedPackageId, clusterMode: 'LOCAL' })
+        }}
+        okText="确认执行全量升级"
+        okButtonProps={{
+          danger: true,
+          disabled: !fullConfirmChecked,
+          loading: executeMutation.isPending,
+        }}
+        cancelButtonProps={{ disabled: executeMutation.isPending }}
         maskClosable={false}
-        keyboard={!uploadMutation.isPending}
         destroyOnHidden
       >
-        <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-          升级仅可通过本页面发起，支持按起始版本→目标版本生成的精确差量升级包（仅含变更组件与差量镜像层）。上传后系统自动校验签名与版本；选择立即更新时校验通过将自动开始升级，选择定时更新时将创建定时任务，
-          到达计划时间后自动开始；开始升级前会自动创建全量备份。上传大小上限默认 4GiB。
-        </Typography.Paragraph>
-        <Upload.Dragger
-          accept=".tar.gz"
-          maxCount={1}
-          disabled={uploadMutation.isPending}
-          beforeUpload={(file) => {
-            if (uploadMutation.isPending) return Upload.LIST_IGNORE
-            if (!file.name.toLowerCase().endsWith('.tar.gz')) {
-              message.error('仅支持 .tar.gz 格式的升级包')
-              return Upload.LIST_IGNORE
-            }
-            setUploadFile(file)
-            return false
-          }}
-          onRemove={() => {
-            if (uploadMutation.isPending) return false
-            setUploadFile(null)
-            return true
-          }}
-        >
-          <p className="ant-upload-drag-icon">
-            <InboxOutlined />
-          </p>
-          <p className="ant-upload-text">点击或拖拽升级包文件到此区域</p>
-          <p className="ant-upload-hint">仅支持 .tar.gz 格式，如：jiuzhang-wdsp-upgrade-1.3.0-amd64.tar.gz</p>
-        </Upload.Dragger>
-        {uploadMutation.isPending && (
-          <div style={{ marginTop: 16 }} role="status" aria-live="polite">
-            <Progress
-              percent={
-                uploadProgress?.lengthComputable && uploadProgress.total > 0
-                  ? Math.min(100, Math.round((uploadProgress.loaded / uploadProgress.total) * 100))
-                  : 0
-              }
-              status="active"
-            />
-            <Typography.Text type="secondary">
-              {uploadProgress?.lengthComputable && uploadProgress.total > 0 && uploadProgress.loaded >= uploadProgress.total
-                ? '升级包已上传，正在等待服务端验签并创建升级任务…'
-                : uploadProgress
-                  ? `正在上传：${formatBytes(uploadProgress.loaded)}${uploadProgress.lengthComputable ? ` / ${formatBytes(uploadProgress.total)}` : ''}`
-                  : '正在准备上传…'}
-            </Typography.Text>
-          </div>
-        )}
-        <div style={{ marginTop: 16 }}>
-          <Typography.Text strong>更新时机</Typography.Text>
-          <div style={{ marginTop: 8 }}>
-            <Radio.Group
-              value={uploadTiming}
-              disabled={uploadMutation.isPending}
-              onChange={(e) => setUploadTiming(e.target.value as UpgradeTiming)}
-              options={[
-                { value: 'NOW', label: '立即更新' },
-                { value: 'SCHEDULED', label: '定时更新' },
-              ]}
-            />
-          </div>
-          {uploadTiming === 'SCHEDULED' && (
-            <DatePicker
-              showTime
-              format="YYYY-MM-DD HH:mm"
-              placeholder="选择升级开始时间"
-              style={{ width: '100%', marginTop: 8 }}
-              value={uploadScheduledAt}
-              disabled={uploadMutation.isPending}
-              onChange={(v) => setUploadScheduledAt(v)}
-              disabledDate={(current) => current.isBefore(dayjs().startOf('day'))}
-              disabledTime={(date) => {
-                // 与后端「必须是将来的时间」约束对齐：今天禁选当前时刻之前的小时/分钟
-                const now = dayjs()
-                if (!date || !date.isSame(now, 'day')) return {}
-                return {
-                  disabledHours: () => Array.from({ length: now.hour() }, (_, i) => i),
-                  disabledMinutes: (hour) =>
-                    hour === now.hour() ? Array.from({ length: now.minute() }, (_, i) => i) : [],
-                }
-              }}
-            />
+        <Space orientation="vertical" size={14} style={{ width: '100%' }}>
+          <Alert
+            type="warning"
+            showIcon
+            title="即将执行全量编排升级（update-full）"
+            description="本次操作将更新 Compose 编排、持久化卷权限、宿主 hostctl 与执行器，并在约 3–8 分钟内重建管理面（web / api）与防护网关（gateway / 边车）容器。"
+          />
+          {selectedPackage && (
+            <Descriptions bordered size="small" column={1}>
+              <Descriptions.Item label="升级包">{selectedPackage.file_name}</Descriptions.Item>
+              <Descriptions.Item label="目标版本">
+                {formatPackageVersionPath(selectedPackage.version_from, selectedPackage.version_to)}
+              </Descriptions.Item>
+              <Descriptions.Item label="变更范围">
+                {[
+                  ...selectedManifestMeta.composeChanges,
+                  ...selectedManifestMeta.volumeMigrations,
+                  ...selectedManifestMeta.hostComponents,
+                ].join('、')}
+              </Descriptions.Item>
+              <Descriptions.Item label="安全保障">
+                升级前自动执行加密全量备份并由宿主机独立复核；关键阶段失败时自动回滚至原版本。
+              </Descriptions.Item>
+            </Descriptions>
           )}
-        </div>
-        {hasClusterNodes && (
-          <div style={{ marginTop: 16 }}>
-            <Typography.Text strong>升级模式</Typography.Text>
-            <div style={{ marginTop: 8 }}>
-              <Radio.Group
-                value={effectiveUploadClusterMode}
-                disabled={uploadMutation.isPending}
-                onChange={(e) => setUploadClusterModeChoice(e.target.value as UpgradeClusterMode)}
-                options={CLUSTER_MODE_OPTIONS}
-              />
-            </div>
-          </div>
-        )}
+          <Checkbox
+            checked={fullConfirmChecked}
+            onChange={(e) => setFullConfirmChecked(e.target.checked)}
+          >
+            我已确认当前处于维护窗口，了解管理面与防护网关将短暂重建，并同意执行全量编排升级
+          </Checkbox>
+        </Space>
       </Modal>
 
       <Modal
@@ -1176,10 +1191,21 @@ export default function SystemUpgradePage({
         destroyOnHidden
       >
         {activeDetailJob && (
-          <Space direction="vertical" size={16} style={{ width: '100%' }}>
+          <Space orientation="vertical" size={16} style={{ width: '100%' }}>
             <Descriptions column={2} bordered size="small">
               <Descriptions.Item label="任务ID">{activeDetailJob.id}</Descriptions.Item>
               <Descriptions.Item label="版本">{formatJobVersion(activeDetailJob)}</Descriptions.Item>
+              <Descriptions.Item label="升级类型">
+                {detailJobPkgType === 'update-full' ? (
+                  <Tag color="volcano" style={{ marginInlineEnd: 0 }}>
+                    全量编排升级（update-full）
+                  </Tag>
+                ) : (
+                  <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                    应用增量升级
+                  </Tag>
+                )}
+              </Descriptions.Item>
               <Descriptions.Item label="升级模式">
                 {CLUSTER_MODE_LABELS[activeDetailJob.cluster_mode ?? 'LOCAL'] ??
                   activeDetailJob.cluster_mode ??
@@ -1216,8 +1242,20 @@ export default function SystemUpgradePage({
               )}
             </Descriptions>
 
+            {(activeDetailJob.warnings?.length ?? 0) > 0 && (
+              <UpgradeFailureGuidePanel
+                guides={resolveUpgradeWarningGuides(
+                  activeDetailJob.warnings,
+                  detailJobPkg?.file_name,
+                )}
+                heading="后续处置建议"
+              />
+            )}
+
             {(activeDetailJob.status === 'FAILED' || activeDetailJob.status === 'ROLLED_BACK') && (
-              <UpgradeFailureGuidePanel guides={resolveUpgradeFailureGuides(activeDetailJob)} />
+              <UpgradeFailureGuidePanel
+                guides={resolveUpgradeFailureGuides(activeDetailJob, detailJobPkg?.file_name)}
+              />
             )}
 
             {(activeDetailJob.node_executions?.length ?? 0) > 0 && (
