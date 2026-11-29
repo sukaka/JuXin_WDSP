@@ -561,4 +561,426 @@ func TestHandlerValidateAutoPhase(t *testing.T) {
 	if valid {
 		t.Error("phase=6 should fail validation")
 	}
+
+	// 6. 响应头变量自动推导 phase:3，响应体变量自动推导 phase:4
+	valid, gen, errMsg = callValidate(`{"rule_id":7100007,"name":"resp status","operator":"rx","operator_value":"^5\\d{2}$","target_variables":["RESPONSE_STATUS"],"action":"OBSERVE"}`)
+	if !valid || !strings.Contains(gen, "phase:3") {
+		t.Errorf("omitted phase + RESPONSE_STATUS: valid=%v gen=%q err=%q", valid, gen, errMsg)
+	}
+	valid, gen, errMsg = callValidate(`{"rule_id":7100008,"name":"resp body","operator":"contains","operator_value":"SQLSTATE","target_variables":["RESPONSE_BODY"],"action":"BLOCK"}`)
+	if !valid || !strings.Contains(gen, "phase:4") {
+		t.Errorf("omitted phase + RESPONSE_BODY: valid=%v gen=%q err=%q", valid, gen, errMsg)
+	}
+
+	// 7. 混选请求与响应变量 / 非集合选择器 / 显式 phase 低于最小就绪阶段 -> valid=false
+	valid, _, errMsg = callValidate(`{"rule_id":7100009,"name":"mixed","operator":"contains","operator_value":"x","target_variables":["REQUEST_URI","RESPONSE_BODY"],"action":"OBSERVE"}`)
+	if valid || !strings.Contains(errMsg, "混选") {
+		t.Errorf("mixed request/response should fail with clear msg: valid=%v err=%q", valid, errMsg)
+	}
+	valid, _, errMsg = callValidate(`{"rule_id":7100010,"name":"bad selector","operator":"contains","operator_value":"x","target_variables":["RESPONSE_BODY:foo"],"action":"BLOCK"}`)
+	if valid || !strings.Contains(errMsg, "选择器") {
+		t.Errorf("non-selectable RESPONSE_BODY:foo should fail: valid=%v err=%q", valid, errMsg)
+	}
+	valid, _, errMsg = callValidate(`{"rule_id":7100011,"name":"phase too low","phase":2,"operator":"contains","operator_value":"x","target_variables":["RESPONSE_BODY"],"action":"BLOCK"}`)
+	if valid || !strings.Contains(errMsg, "阶段 4") {
+		t.Errorf("phase=2 with RESPONSE_BODY should fail: valid=%v err=%q", valid, errMsg)
+	}
+}
+
+func TestInferPhaseResponseVariables(t *testing.T) {
+	cases := []struct {
+		name string
+		vars []string
+		want int
+	}{
+		{"RESPONSE_STATUS", []string{"RESPONSE_STATUS"}, 3},
+		{"RESPONSE_HEADERS", []string{"RESPONSE_HEADERS"}, 3},
+		{"RESPONSE_HEADERS with selector", []string{"RESPONSE_HEADERS:Access-Control-Allow-Origin"}, 3},
+		{"RESPONSE_HEADERS_NAMES", []string{"RESPONSE_HEADERS_NAMES"}, 3},
+		{"RESPONSE_CONTENT_TYPE", []string{"RESPONSE_CONTENT_TYPE"}, 3},
+		{"RESPONSE_PROTOCOL", []string{"RESPONSE_PROTOCOL"}, 3},
+		{"RESPONSE_BODY", []string{"RESPONSE_BODY"}, 4},
+		{"RESPONSE_CONTENT_LENGTH", []string{"RESPONSE_CONTENT_LENGTH"}, 4},
+		{"mixed response header and body", []string{"RESPONSE_STATUS", "RESPONSE_BODY"}, 4},
+		{"mixed response header and content length", []string{"RESPONSE_HEADERS:Content-Type", "RESPONSE_CONTENT_LENGTH"}, 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := InferPhase(tc.vars); got != tc.want {
+				t.Errorf("InferPhase(%v) = %d, want %d", tc.vars, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResponseVariablesWhitelistAndRejectUnsupported(t *testing.T) {
+	// 7 个 Coraza v3.7.0 实测合法响应变量全部通过
+	allowedResp := []struct {
+		variable  string
+		wantPhase int
+	}{
+		{"RESPONSE_STATUS", 3},
+		{"RESPONSE_HEADERS", 3},
+		{"RESPONSE_HEADERS:X-Debug-Token", 3},
+		{"RESPONSE_HEADERS_NAMES", 3},
+		{"RESPONSE_HEADERS_NAMES:X-Debug", 3},
+		{"RESPONSE_CONTENT_TYPE", 3},
+		{"RESPONSE_PROTOCOL", 3},
+		{"RESPONSE_BODY", 4},
+		{"RESPONSE_CONTENT_LENGTH", 4},
+	}
+	for _, tc := range allowedResp {
+		r := validRule()
+		r.Phase = 0
+		r.TargetVariables = []string{tc.variable}
+		r.Operator = "contains"
+		r.OperatorValue = "canary"
+		gen, err := ValidateInput(r)
+		if err != nil {
+			t.Errorf("allowed response variable %q rejected: %v", tc.variable, err)
+			continue
+		}
+		if r.Phase != tc.wantPhase {
+			t.Errorf("variable %q inferred phase=%d, want %d", tc.variable, r.Phase, tc.wantPhase)
+		}
+		if !strings.HasPrefix(gen, "SecRule "+tc.variable+" ") {
+			t.Errorf("generated rule for %q unexpected prefix: %s", tc.variable, gen)
+		}
+	}
+
+	// 不支持/未实现/内部变量必须拒绝
+	for _, bad := range []string{"STATUS_LINE", "TX", "TX:0", "ENV", "ENV:PATH", "RULE", "GEO", "RESPONSE_XML", "RESPONSE_ARGS"} {
+		r := validRule()
+		r.Phase = 0
+		r.TargetVariables = []string{bad}
+		if _, err := ValidateInput(r); err == nil {
+			t.Errorf("disallowed variable %q should be rejected", bad)
+		}
+	}
+}
+
+func TestSelectableVariablesValidation(t *testing.T) {
+	// 集合类变量允许 :selector
+	validSelectors := []string{
+		"ARGS:id",
+		"ARGS_GET:page",
+		"ARGS_POST:comment",
+		"ARGS_NAMES:user_id",
+		"REQUEST_HEADERS:User-Agent",
+		"REQUEST_HEADERS_NAMES:X-Custom",
+		"REQUEST_COOKIES:session_id",
+		"RESPONSE_HEADERS:Access-Control-Allow-Origin",
+		"RESPONSE_HEADERS:Set-Cookie",
+		"RESPONSE_HEADERS_NAMES:X-Debug",
+	}
+	for _, v := range validSelectors {
+		r := validRule()
+		r.Phase = 0
+		r.TargetVariables = []string{v}
+		r.Operator = "contains"
+		r.OperatorValue = "test"
+		if _, err := ValidateInput(r); err != nil {
+			t.Errorf("selectable variable %q should pass: %v", v, err)
+		}
+	}
+
+	// 非集合变量带 :selector 必须拒绝（Coraza rule_parser.go 会拒载）
+	nonSelectable := []string{
+		"RESPONSE_BODY:foo",
+		"RESPONSE_STATUS:200",
+		"RESPONSE_CONTENT_TYPE:json",
+		"RESPONSE_CONTENT_LENGTH:100",
+		"RESPONSE_PROTOCOL:1",
+		"REQUEST_URI:path",
+		"REQUEST_BODY:raw",
+		"REQUEST_METHOD:GET",
+		"QUERY_STRING:q",
+		"REMOTE_ADDR:ip",
+		"HTTP_USER_AGENT:ua",
+		"CONTENT_TYPE:ct",
+		"REQUEST_LINE:line",
+	}
+	for _, v := range nonSelectable {
+		r := validRule()
+		r.Phase = 0
+		r.TargetVariables = []string{v}
+		r.Operator = "contains"
+		r.OperatorValue = "test"
+		if _, err := ValidateInput(r); err == nil {
+			t.Errorf("non-selectable variable %q must be rejected", v)
+		}
+	}
+
+	// 非法选择器字符（空白、引号、管道、分号、换行等）必须拒绝
+	maliciousSelectors := []string{
+		"RESPONSE_HEADERS:X-Test;ctl:ruleEngine=Off",
+		"RESPONSE_HEADERS:X-Test|RESPONSE_BODY",
+		"RESPONSE_HEADERS:X-Test Foo",
+		"RESPONSE_HEADERS:X-Test\"quote",
+		"RESPONSE_HEADERS:X-Test\nSecAction",
+		"RESPONSE_HEADERS:",
+	}
+	for _, v := range maliciousSelectors {
+		r := validRule()
+		r.Phase = 0
+		r.TargetVariables = []string{v}
+		r.Operator = "contains"
+		r.OperatorValue = "test"
+		if _, err := ValidateInput(r); err == nil {
+			t.Errorf("malicious selector %q must be rejected", v)
+		}
+	}
+}
+
+func TestRejectMixedRequestAndResponseVariables(t *testing.T) {
+	mixedCases := [][]string{
+		{"REQUEST_URI", "RESPONSE_BODY"},
+		{"ARGS", "RESPONSE_STATUS"},
+		{"REQUEST_HEADERS:Host", "RESPONSE_HEADERS:X-Debug"},
+		{"REQUEST_BODY", "RESPONSE_CONTENT_LENGTH"},
+		{"RESPONSE_HEADERS_NAMES", "REMOTE_ADDR"},
+	}
+	for _, vars := range mixedCases {
+		r := validRule()
+		r.Phase = 0
+		r.TargetVariables = vars
+		r.Operator = "contains"
+		r.OperatorValue = "canary"
+		_, err := ValidateInput(r)
+		if err == nil {
+			t.Errorf("mixed request/response vars %v must be rejected", vars)
+			continue
+		}
+		if !strings.Contains(err.Error(), "混选") {
+			t.Errorf("mixed vars %v error should explain mixed direction, got: %v", vars, err)
+		}
+		if r.Phase != 0 {
+			t.Errorf("phase must not be mutated on mixed vars error, got %d", r.Phase)
+		}
+	}
+}
+
+func TestExplicitPhaseLowerThanRequiredRejected(t *testing.T) {
+	cases := []struct {
+		name  string
+		vars  []string
+		phase int
+		ok    bool
+	}{
+		{"REQUEST_BODY with phase 1 rejected", []string{"REQUEST_BODY"}, 1, false},
+		{"ARGS with phase 1 rejected", []string{"ARGS"}, 1, false},
+		{"REQUEST_BODY with phase 2 allowed", []string{"REQUEST_BODY"}, 2, true},
+		{"RESPONSE_STATUS with phase 1 rejected", []string{"RESPONSE_STATUS"}, 1, false},
+		{"RESPONSE_STATUS with phase 2 rejected", []string{"RESPONSE_STATUS"}, 2, false},
+		{"RESPONSE_STATUS with phase 3 allowed", []string{"RESPONSE_STATUS"}, 3, true},
+		{"RESPONSE_STATUS with phase 4 allowed", []string{"RESPONSE_STATUS"}, 4, true},
+		{"RESPONSE_BODY with phase 1 rejected", []string{"RESPONSE_BODY"}, 1, false},
+		{"RESPONSE_BODY with phase 2 rejected", []string{"RESPONSE_BODY"}, 2, false},
+		{"RESPONSE_BODY with phase 3 rejected", []string{"RESPONSE_BODY"}, 3, false},
+		{"RESPONSE_BODY with phase 4 allowed", []string{"RESPONSE_BODY"}, 4, true},
+		{"RESPONSE_BODY with phase 5 allowed", []string{"RESPONSE_BODY"}, 5, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := validRule()
+			r.Phase = tc.phase
+			r.TargetVariables = tc.vars
+			r.Operator = "contains"
+			r.OperatorValue = "test"
+			_, err := ValidateInput(r)
+			if tc.ok && err != nil {
+				t.Errorf("expected pass, got error: %v", err)
+			}
+			if !tc.ok && err == nil {
+				t.Errorf("expected rejection for vars=%v phase=%d", tc.vars, tc.phase)
+			}
+		})
+	}
+}
+
+func TestLegacyVariableNormalizationInSecLang(t *testing.T) {
+	r1 := validRule()
+	r1.Phase = 0
+	r1.TargetVariables = []string{"HTTP_USER_AGENT"}
+	r1.Operator = "contains"
+	r1.OperatorValue = "sqlmap"
+	gen1, err := ValidateInput(r1)
+	if err != nil {
+		t.Fatalf("HTTP_USER_AGENT should remain accepted for compatibility: %v", err)
+	}
+	if !strings.HasPrefix(gen1, "SecRule REQUEST_HEADERS:User-Agent ") {
+		t.Errorf("HTTP_USER_AGENT must normalize to REQUEST_HEADERS:User-Agent in SecLang, got: %s", gen1)
+	}
+	if strings.Contains(gen1, "HTTP_USER_AGENT") {
+		t.Errorf("generated SecLang must not emit raw HTTP_USER_AGENT: %s", gen1)
+	}
+
+	r2 := validRule()
+	r2.Phase = 0
+	r2.TargetVariables = []string{"CONTENT_TYPE", "REQUEST_URI"}
+	r2.Operator = "contains"
+	r2.OperatorValue = "xml"
+	gen2, err := ValidateInput(r2)
+	if err != nil {
+		t.Fatalf("CONTENT_TYPE should remain accepted for compatibility: %v", err)
+	}
+	if !strings.HasPrefix(gen2, "SecRule REQUEST_HEADERS:Content-Type|REQUEST_URI ") {
+		t.Errorf("CONTENT_TYPE must normalize to REQUEST_HEADERS:Content-Type in SecLang, got: %s", gen2)
+	}
+	if strings.Contains(gen2, "CONTENT_TYPE") {
+		t.Errorf("generated SecLang must not emit raw CONTENT_TYPE: %s", gen2)
+	}
+}
+
+// TestGuideCanonicalTenExamples 回归验证「填写说明」全部 10 个规范案例（5 请求 + 5 响应）：
+// 与 web/src/pages/custom-rules/examples.ts 逐项对齐（含 Description 与 Tags），
+// 必须 100% 通过 ValidateInput、自动推导出预期阶段，并生成单行合法 SecLang。
+func TestGuideCanonicalTenExamples(t *testing.T) {
+	examples := []struct {
+		rule      CustomRule
+		wantPhase int
+		wantRule  string
+	}{
+		// 5 个请求检测案例
+		{
+			rule: CustomRule{
+				RuleID: 7100101, Name: "阻断敏感管理路径探测",
+				Description: "拦截访问 /admin、/actuator、/druid、/swagger-ui 等常见后台或调试路径的请求",
+				AttackType:  "SCANNER_DETECTION", Severity: "WARNING",
+				Operator: "rx", OperatorValue: `(?i)^/(?:admin|actuator|druid|swagger-ui)(?:/|$)`,
+				TargetVariables: []string{"REQUEST_URI"}, Action: "BLOCK",
+				Tags: []string{"admin-probe", "request"},
+			},
+			wantPhase: 1,
+			wantRule:  `SecRule REQUEST_URI "@rx (?i)^/(?:admin|actuator|druid|swagger-ui)(?:/|$)" "id:7100101,phase:1,deny,status:403,log,msg:'阻断敏感管理路径探测',severity:'WARNING',tag:'jiuzhang-custom',tag:'SCANNER_DETECTION',tag:'admin-probe',tag:'request'"`,
+		},
+		{
+			rule: CustomRule{
+				RuleID: 7100102, Name: "拦截安全扫描器 User-Agent",
+				Description: "识别并阻断携带 sqlmap、nikto、nuclei、masscan 等特征的扫描器请求",
+				AttackType:  "SCANNER_DETECTION", Severity: "ERROR",
+				Operator: "rx", OperatorValue: `(?i)(?:sqlmap|nikto|nuclei|masscan|acunetix|dirbuster)`,
+				TargetVariables: []string{"REQUEST_HEADERS:User-Agent"}, Action: "BLOCK",
+				Tags: []string{"scanner-ua", "request"},
+			},
+			wantPhase: 1,
+			wantRule:  `SecRule REQUEST_HEADERS:User-Agent "@rx (?i)(?:sqlmap|nikto|nuclei|masscan|acunetix|dirbuster)" "id:7100102,phase:1,deny,status:403,log,msg:'拦截安全扫描器 User-Agent',severity:'ERROR',tag:'jiuzhang-custom',tag:'SCANNER_DETECTION',tag:'scanner-ua',tag:'request'"`,
+		},
+		{
+			rule: CustomRule{
+				RuleID: 7100103, Name: "拦截 SQL 联合查询注入",
+				Description: "拦截请求参数中包含 UNION SELECT / UNION ALL SELECT 联合查询特征的 SQL 注入尝试",
+				AttackType:  "SQL_INJECTION", Severity: "CRITICAL",
+				Operator: "rx", OperatorValue: `(?i)\bunion\s+(?:all\s+)?select\b`,
+				TargetVariables: []string{"ARGS"}, Action: "BLOCK",
+				Tags: []string{"sqli-union", "request"},
+			},
+			wantPhase: 2,
+			wantRule:  `SecRule ARGS "@rx (?i)\bunion\s+(?:all\s+)?select\b" "id:7100103,phase:2,deny,status:403,log,msg:'拦截 SQL 联合查询注入',severity:'CRITICAL',tag:'jiuzhang-custom',tag:'SQL_INJECTION',tag:'sqli-union',tag:'request'"`,
+		},
+		{
+			rule: CustomRule{
+				RuleID: 7100104, Name: "阻断云元数据 SSRF 探测",
+				Description: "拦截 POST 请求体或表单参数中包含云元数据地址 169.254.169.254 的 SSRF 探测请求",
+				AttackType:  "SSRF", Severity: "CRITICAL",
+				Operator: "contains", OperatorValue: `169.254.169.254`,
+				TargetVariables: []string{"REQUEST_BODY", "ARGS_POST"}, Action: "BLOCK",
+				Tags: []string{"ssrf-metadata", "request"},
+			},
+			wantPhase: 2,
+			wantRule:  `SecRule REQUEST_BODY|ARGS_POST "@contains 169.254.169.254" "id:7100104,phase:2,deny,status:403,log,msg:'阻断云元数据 SSRF 探测',severity:'CRITICAL',tag:'jiuzhang-custom',tag:'SSRF',tag:'ssrf-metadata',tag:'request'"`,
+		},
+		{
+			rule: CustomRule{
+				RuleID: 7100105, Name: "内置引擎检测请求参数 SQL 注入",
+				Description: "使用内置 SQL 注入检测引擎观测全部请求参数中的 SQL 注入载荷（无需填写匹配内容）",
+				AttackType:  "SQL_INJECTION", Severity: "ERROR",
+				Operator: "detectSQLi", OperatorValue: "",
+				TargetVariables: []string{"ARGS"}, Action: "OBSERVE",
+				Tags: []string{"libinjection-sqli", "request"},
+			},
+			wantPhase: 2,
+			wantRule:  `SecRule ARGS "@detectSQLi" "id:7100105,phase:2,pass,log,msg:'内置引擎检测请求参数 SQL 注入',severity:'ERROR',tag:'jiuzhang-custom',tag:'SQL_INJECTION',tag:'libinjection-sqli',tag:'request'"`,
+		},
+		// 5 个响应检测案例
+		{
+			rule: CustomRule{
+				RuleID: 7100201, Name: "监测源站 5xx 异常响应",
+				Description: "记录源站返回 5xx 状态码的响应事件，便于及时发现服务异常或探测引发的内部错误",
+				AttackType:  "INFORMATION_DISCLOSURE", Severity: "WARNING",
+				Operator: "rx", OperatorValue: `^5\d{2}$`,
+				TargetVariables: []string{"RESPONSE_STATUS"}, Action: "OBSERVE",
+				Tags: []string{"resp-5xx", "response"},
+			},
+			wantPhase: 3,
+			wantRule:  `SecRule RESPONSE_STATUS "@rx ^5\d{2}$" "id:7100201,phase:3,pass,log,msg:'监测源站 5xx 异常响应',severity:'WARNING',tag:'jiuzhang-custom',tag:'INFORMATION_DISCLOSURE',tag:'resp-5xx',tag:'response'"`,
+		},
+		{
+			rule: CustomRule{
+				RuleID: 7100202, Name: "拦截内部调试响应头泄露",
+				Description: "拦截响应中包含 X-Debug、X-Stacktrace、X-Internal 前缀调试响应头的返回包",
+				AttackType:  "INFORMATION_DISCLOSURE", Severity: "ERROR",
+				Operator: "rx", OperatorValue: `(?i)^x-(?:debug|stacktrace|internal)`,
+				TargetVariables: []string{"RESPONSE_HEADERS_NAMES"}, Action: "BLOCK",
+				Tags: []string{"resp-debug-header", "response"},
+			},
+			wantPhase: 3,
+			wantRule:  `SecRule RESPONSE_HEADERS_NAMES "@rx (?i)^x-(?:debug|stacktrace|internal)" "id:7100202,phase:3,deny,status:403,log,msg:'拦截内部调试响应头泄露',severity:'ERROR',tag:'jiuzhang-custom',tag:'INFORMATION_DISCLOSURE',tag:'resp-debug-header',tag:'response'"`,
+		},
+		{
+			rule: CustomRule{
+				RuleID: 7100203, Name: "监测宽泛 CORS 响应头",
+				Description: "观测源站返回 Access-Control-Allow-Origin: * 的宽泛跨域响应，辅助排查安全配置风险",
+				AttackType:  "INFORMATION_DISCLOSURE", Severity: "WARNING",
+				Operator: "streq", OperatorValue: `*`,
+				TargetVariables: []string{"RESPONSE_HEADERS:Access-Control-Allow-Origin"}, Action: "OBSERVE",
+				Tags: []string{"resp-cors-wildcard", "response"},
+			},
+			wantPhase: 3,
+			wantRule:  `SecRule RESPONSE_HEADERS:Access-Control-Allow-Origin "@streq *" "id:7100203,phase:3,pass,log,msg:'监测宽泛 CORS 响应头',severity:'WARNING',tag:'jiuzhang-custom',tag:'INFORMATION_DISCLOSURE',tag:'resp-cors-wildcard',tag:'response'"`,
+		},
+		{
+			rule: CustomRule{
+				RuleID: 7100204, Name: "阻断数据库报错与堆栈泄露",
+				Description: "拦截响应体中暴露的 SQLSTATE、MySQL/Oracle/PostgreSQL 报错及 Java 空指针堆栈信息",
+				AttackType:  "INFORMATION_DISCLOSURE", Severity: "CRITICAL",
+				Operator: "rx", OperatorValue: `(?i)(?:SQLSTATE\[[0-9A-Z]+\]|You have an error in your SQL syntax|ORA-\d{5}|pg_query\(\):|NullPointerException\s+at\s+)`,
+				TargetVariables: []string{"RESPONSE_BODY"}, Action: "BLOCK",
+				Tags: []string{"resp-db-leak", "response"},
+			},
+			wantPhase: 4,
+			wantRule:  `SecRule RESPONSE_BODY "@rx (?i)(?:SQLSTATE\[[0-9A-Z]+\]|You have an error in your SQL syntax|ORA-\d{5}|pg_query\(\):|NullPointerException\s+at\s+)" "id:7100204,phase:4,deny,status:403,log,msg:'阻断数据库报错与堆栈泄露',severity:'CRITICAL',tag:'jiuzhang-custom',tag:'INFORMATION_DISCLOSURE',tag:'resp-db-leak',tag:'response'"`,
+		},
+		{
+			rule: CustomRule{
+				RuleID: 7100205, Name: "阻断响应体明文私钥外泄",
+				Description: "阻断响应体中包含明文 PEM 私钥头（RSA/EC/OPENSSH PRIVATE KEY）的敏感内容外泄",
+				AttackType:  "INFORMATION_DISCLOSURE", Severity: "CRITICAL",
+				Operator: "rx", OperatorValue: `-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----`,
+				TargetVariables: []string{"RESPONSE_BODY"}, Action: "BLOCK",
+				Tags: []string{"resp-private-key", "response"},
+			},
+			wantPhase: 4,
+			wantRule:  `SecRule RESPONSE_BODY "@rx -----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----" "id:7100205,phase:4,deny,status:403,log,msg:'阻断响应体明文私钥外泄',severity:'CRITICAL',tag:'jiuzhang-custom',tag:'INFORMATION_DISCLOSURE',tag:'resp-private-key',tag:'response'"`,
+		},
+	}
+
+	for _, tc := range examples {
+		t.Run(tc.rule.Name, func(t *testing.T) {
+			r := tc.rule
+			gen, err := ValidateInput(&r)
+			if err != nil {
+				t.Fatalf("canonical example %d (%s) failed ValidateInput: %v", r.RuleID, r.Name, err)
+			}
+			if r.Phase != tc.wantPhase {
+				t.Errorf("phase = %d, want %d", r.Phase, tc.wantPhase)
+			}
+			if strings.ContainsAny(gen, "\r\n") {
+				t.Errorf("generated rule must be single-line: %q", gen)
+			}
+			if gen != tc.wantRule {
+				t.Errorf("generated rule mismatch:\ngot:  %s\nwant: %s", gen, tc.wantRule)
+			}
+		})
+	}
 }

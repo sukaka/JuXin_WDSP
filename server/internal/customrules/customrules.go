@@ -42,17 +42,38 @@ var allowedOperators = map[string]bool{
 	"detectSQLi": true, "detectXSS": true,
 }
 
-// 允许的检测变量（白名单）
+// 允许的检测变量（白名单：18 个请求变量 + 7 个 Coraza v3.7.0 实测合法响应变量；
+// 不引入 Coraza 未实现的 STATUS_LINE 或内部变量 TX/ENV/RULE）。
 var allowedVariables = map[string]bool{
+	// 请求侧（阶段 1 / 阶段 2）
 	"ARGS": true, "ARGS_GET": true, "ARGS_POST": true, "ARGS_NAMES": true,
 	"QUERY_STRING": true, "REQUEST_URI": true, "REQUEST_METHOD": true,
 	"REQUEST_HEADERS": true, "REQUEST_HEADERS_NAMES": true, "REQUEST_COOKIES": true,
 	"REQUEST_BODY": true, "REQUEST_FILENAME": true, "REQUEST_BASENAME": true,
 	"REMOTE_ADDR": true, "HTTP_USER_AGENT": true, "CONTENT_TYPE": true,
 	"REQUEST_PROTOCOL": true, "REQUEST_LINE": true,
+	// 响应侧（阶段 3 / 阶段 4）
+	"RESPONSE_STATUS": true, "RESPONSE_HEADERS": true, "RESPONSE_HEADERS_NAMES": true,
+	"RESPONSE_CONTENT_TYPE": true, "RESPONSE_PROTOCOL": true,
+	"RESPONSE_BODY": true, "RESPONSE_CONTENT_LENGTH": true,
 }
 
-// 依赖请求体解析后才完整可用的检测变量基名集合。
+// 允许携带 :选择器 的集合类检测变量（与 Coraza v3.7.0 RuleVariable.CanBeSelected() 严格一致）。
+// 非集合变量携带 :selector 会被 Coraza 解析器直接拒载，必须在 ValidateInput 阶段拦截。
+var selectableVariables = map[string]bool{
+	"ARGS":                   true,
+	"ARGS_GET":               true,
+	"ARGS_POST":              true,
+	"ARGS_NAMES":             true,
+	"REQUEST_HEADERS":        true,
+	"REQUEST_HEADERS_NAMES":  true,
+	"REQUEST_COOKIES":        true,
+	"REQUEST_COOKIES_NAMES":  true,
+	"RESPONSE_HEADERS":       true,
+	"RESPONSE_HEADERS_NAMES": true,
+}
+
+// 依赖请求体解析后才完整可用的检测变量基名集合（阶段 2）。
 var bodyDependentVariables = map[string]bool{
 	"REQUEST_BODY": true,
 	"ARGS_POST":    true,
@@ -60,17 +81,66 @@ var bodyDependentVariables = map[string]bool{
 	"ARGS_NAMES":   true,
 }
 
+// 依赖响应头就绪后才可用的检测变量基名集合（阶段 3）。
+var responseHeaderVariables = map[string]bool{
+	"RESPONSE_STATUS":        true,
+	"RESPONSE_HEADERS":       true,
+	"RESPONSE_HEADERS_NAMES": true,
+	"RESPONSE_CONTENT_TYPE":  true,
+	"RESPONSE_PROTOCOL":      true,
+}
+
+// 依赖响应体缓冲完成后才可用的检测变量基名集合（阶段 4）。
+var responseBodyVariables = map[string]bool{
+	"RESPONSE_BODY":           true,
+	"RESPONSE_CONTENT_LENGTH": true,
+}
+
+func isResponseVariableBase(base string) bool {
+	return responseHeaderVariables[base] || responseBodyVariables[base]
+}
+
+func variableMinPhase(v string) int {
+	base, _, _ := strings.Cut(v, ":")
+	switch {
+	case responseBodyVariables[base]:
+		return 4
+	case responseHeaderVariables[base]:
+		return 3
+	case bodyDependentVariables[base]:
+		return 2
+	default:
+		return 1
+	}
+}
+
 // InferPhase 根据 target_variables 自动推导 Coraza 执行阶段：
-// 若任一变量（取 ":" 前的基名）属于请求体相关集合（REQUEST_BODY / ARGS_POST / ARGS / ARGS_NAMES），
-// 返回 2（请求体阶段）；否则返回 1（请求头阶段）。
+// 按全部目标变量所需最小阶段取最大值：
+// 响应体（RESPONSE_BODY / RESPONSE_CONTENT_LENGTH）→ 4；
+// 响应头（RESPONSE_STATUS / RESPONSE_HEADERS / RESPONSE_HEADERS_NAMES / RESPONSE_CONTENT_TYPE / RESPONSE_PROTOCOL）→ 3；
+// 请求体（REQUEST_BODY / ARGS_POST / ARGS / ARGS_NAMES）→ 2；
+// 其余请求头/请求行变量（及空列表）→ 1。
 func InferPhase(targetVariables []string) int {
+	phase := 1
 	for _, v := range targetVariables {
-		base := strings.Split(v, ":")[0]
-		if bodyDependentVariables[base] {
-			return 2
+		if p := variableMinPhase(v); p > phase {
+			phase = p
 		}
 	}
-	return 1
+	return phase
+}
+
+// normalizeSecLangVariable 将历史上白名单保留的非 Coraza 原生别名规范化为 Coraza v3.7.0 合法变量，
+// 保持旧 API/存量数据输入兼容，同时保证生成的 SecRule 100% 可被 Coraza 无错编译。
+func normalizeSecLangVariable(v string) string {
+	switch v {
+	case "HTTP_USER_AGENT":
+		return "REQUEST_HEADERS:User-Agent"
+	case "CONTENT_TYPE":
+		return "REQUEST_HEADERS:Content-Type"
+	default:
+		return v
+	}
 }
 
 // 检测变量形态白名单：变量名[:选择器]，整体限定字符集。
@@ -179,31 +249,48 @@ func ValidateInput(r *CustomRule) (generated string, err error) {
 			return "", fmt.Errorf("%w: 正则表达式语法错误: %v", ErrInvalidRule, err)
 		}
 	}
-	// 检测变量白名单
+	// 检测变量白名单、集合选择器校验与请求/响应方向隔离
 	if len(r.TargetVariables) == 0 {
 		return "", fmt.Errorf("%w: 至少选择一个检测变量", ErrInvalidRule)
 	}
+	hasRequestVar := false
+	hasResponseVar := false
 	for _, v := range r.TargetVariables {
-		// 先校验整体形态（拒绝控制字符/引号/管道符等 SecLang 元字符），再查白名单
+		// 先校验整体形态（拒绝空白/引号/管道符/分号/换行等 SecLang 元字符），再查白名单与选择器合法性
 		if !variablePattern.MatchString(v) {
 			return "", fmt.Errorf("%w: 检测变量格式非法 %q（仅允许 变量名[:选择器]）", ErrInvalidRule, v)
 		}
-		base := strings.Split(v, ":")[0]
-		if !allowedVariables[base] && !allowedVariables[v] {
+		base, _, hasSelector := strings.Cut(v, ":")
+		if !allowedVariables[base] {
 			return "", fmt.Errorf("%w: 不支持的检测变量 %q", ErrInvalidRule, v)
 		}
+		if hasSelector && !selectableVariables[base] {
+			return "", fmt.Errorf("%w: 检测变量 %q 不支持 :选择器 语法（仅集合类变量如 ARGS/REQUEST_HEADERS/RESPONSE_HEADERS 支持）", ErrInvalidRule, v)
+		}
+		if isResponseVariableBase(base) {
+			hasResponseVar = true
+		} else {
+			hasRequestVar = true
+		}
+	}
+	if hasRequestVar && hasResponseVar {
+		return "", fmt.Errorf("%w: 不能在同一条规则中混选请求变量与响应变量（单条规则多变量为「或」逻辑，且请求与响应分属不同处理阶段，请拆分为两条独立规则）", ErrInvalidRule)
 	}
 	// 动作白名单
 	action := strings.ToUpper(strings.TrimSpace(r.Action))
 	if !allowedActions[action] {
 		return "", fmt.Errorf("%w: 不支持的动作 %q（允许 LOG/OBSERVE/BLOCK）", ErrInvalidRule, action)
 	}
-	// 阶段：未指定或为 0 时按已校验的检测变量自动推导；显式提供 1-5 保持向后兼容
+	// 阶段：未指定或为 0 时按已校验的检测变量自动推导；显式提供 1-5 保持向后兼容，
+	// 但不得低于所选变量的最小就绪阶段（避免规则静默永不命中）。
 	if r.Phase < 0 || r.Phase > 5 {
 		return "", fmt.Errorf("%w: 执行阶段必须在1至5之间", ErrInvalidRule)
 	}
+	requiredPhase := InferPhase(r.TargetVariables)
 	if r.Phase == 0 {
-		r.Phase = InferPhase(r.TargetVariables)
+		r.Phase = requiredPhase
+	} else if r.Phase < requiredPhase {
+		return "", fmt.Errorf("%w: 所选检测变量至少需要在阶段 %d 执行，当前阶段 %d 无法获取该变量", ErrInvalidRule, requiredPhase, r.Phase)
 	}
 	// 风险等级
 	sev := strings.ToUpper(strings.TrimSpace(r.Severity))
@@ -230,8 +317,12 @@ func ValidateInput(r *CustomRule) (generated string, err error) {
 
 // GenerateSecLang 生成 SecLang 规则文本（安全转义）。
 func GenerateSecLang(ruleID int, name string, variables []string, operator, operatorValue, action, severity string, phase int, attackType string, tags []string) string {
-	// 变量列表
-	vars := strings.Join(variables, "|")
+	// 变量列表（兼容旧别名 HTTP_USER_AGENT / CONTENT_TYPE 归一为 Coraza v3.7.0 合法变量）
+	normalizedVars := make([]string, len(variables))
+	for i, v := range variables {
+		normalizedVars[i] = normalizeSecLangVariable(v)
+	}
+	vars := strings.Join(normalizedVars, "|")
 	// 操作表达式
 	var opExpr string
 	switch operator {

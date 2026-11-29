@@ -70,6 +70,7 @@ import {
   formatAuditObjectType,
   formatAuthzReasonCode,
   formatAutomationBasis,
+  formatCorazaVariableLabel,
   formatEnvironment,
   formatLearningExcludeReason,
   formatLocation,
@@ -186,11 +187,27 @@ describe('i18nLabels 核心词表完整性', () => {
     expect(formatAutomationBasis('custom_raw_note')).toBe('custom_raw_note')
   })
 
-  it('模型成熟度 18 项、Coraza 18 变量、预检 11 项、监控指标与位置词表完整', () => {
+  it('模型成熟度 18 项、Coraza 25 变量、预检 15 项、监控指标与位置词表完整', () => {
     expect(Object.keys(MODEL_MATURITY_METRIC_LABELS)).toHaveLength(18)
     expect(MODEL_MATURITY_METRIC_LABELS.enforced_formal_constraints).toBe('已下发生效约束')
-    expect(Object.keys(CORAZA_VARIABLE_LABELS)).toHaveLength(18)
+    expect(Object.keys(CORAZA_VARIABLE_LABELS)).toHaveLength(25)
     expect(CORAZA_VARIABLE_LABELS.ARGS_GET).toBe('查询字符串参数')
+    expect(CORAZA_VARIABLE_LABELS.RESPONSE_STATUS).toBe('响应状态码')
+    expect(CORAZA_VARIABLE_LABELS.RESPONSE_HEADERS).toBe('响应头')
+    expect(CORAZA_VARIABLE_LABELS.RESPONSE_HEADERS_NAMES).toBe('响应头名称')
+    expect(CORAZA_VARIABLE_LABELS.RESPONSE_CONTENT_TYPE).toBe('响应内容类型')
+    expect(CORAZA_VARIABLE_LABELS.RESPONSE_PROTOCOL).toBe('响应协议版本')
+    expect(CORAZA_VARIABLE_LABELS.RESPONSE_BODY).toBe('响应体')
+    expect(CORAZA_VARIABLE_LABELS.RESPONSE_CONTENT_LENGTH).toBe('响应体长度')
+    expect(formatCorazaVariableLabel('ARGS')).toBe('全部参数')
+    expect(formatCorazaVariableLabel('RESPONSE_BODY')).toBe('响应体')
+    expect(formatCorazaVariableLabel('REQUEST_HEADERS:User-Agent')).toBe('请求头值:User-Agent')
+    expect(formatCorazaVariableLabel('RESPONSE_HEADERS:Access-Control-Allow-Origin')).toBe(
+      '响应头:Access-Control-Allow-Origin',
+    )
+    expect(formatCorazaVariableLabel('UNKNOWN_VAR')).toBe('UNKNOWN_VAR')
+    expect(formatCorazaVariableLabel('')).toBe('-')
+    expect(formatCorazaVariableLabel(undefined)).toBe('-')
     expect(Object.keys(PRECHECK_NAME_LABELS)).toHaveLength(15)
     expect(PRECHECK_NAME_LABELS.postgres_reachable).toBe('数据库连接检查')
     expect(PRECHECK_NAME_LABELS.executor_capability).toBe('宿主机执行器能力检查')

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Alert,
@@ -17,7 +17,7 @@ import {
   Typography,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { CheckCircleOutlined, PlusOutlined } from '@ant-design/icons'
+import { CheckCircleOutlined, PlusOutlined, QuestionCircleOutlined } from '@ant-design/icons'
 import { ApiError } from '../../api/client'
 import { customRulesApi } from '../../api/customRules'
 import type { CustomRuleBody, UpdateCustomRuleBody } from '../../api/customRules'
@@ -27,7 +27,7 @@ import VulnIdTags from '../../components/VulnIdTags'
 import useBatchDelete from '../../hooks/useBatchDelete'
 import { useAuthStore } from '../../stores/auth'
 import { hasPermission } from '../../utils/permission'
-import { CORAZA_VARIABLE_LABELS } from '../../utils/i18nLabels'
+import { CORAZA_VARIABLE_LABELS, formatCorazaVariableLabel } from '../../utils/i18nLabels'
 import { CNNVD_ID_PATTERN, CVE_ID_PATTERN, findInvalidVulnIds } from '../../utils/vulnIds'
 import {
   ATTACK_TYPE_META,
@@ -38,7 +38,25 @@ import {
   RULE_SEVERITY_META,
 } from '../../utils/stage4'
 import type { CustomRuleItem, CustomRuleValidateResult } from '../../types'
-import { formatCustomRulePhase, getAutoPhaseNotice } from './phase'
+import {
+  NO_VALUE_OPERATORS,
+  OPERATOR_LABEL_MAP,
+  OPERATOR_OPTIONS,
+  RULE_ID_MAX,
+  RULE_ID_MIN,
+} from './constants'
+import CustomRuleGuideDrawer from './CustomRuleGuideDrawer'
+import type { CustomRuleExample } from './examples'
+import {
+  ALLOWED_CUSTOM_RULE_VARIABLES,
+  CUSTOM_RULE_SELECTOR_PATTERN,
+  CUSTOM_RULE_VARIABLE_GROUPS,
+  SELECTABLE_CUSTOM_RULE_VARIABLES,
+  formatCustomRulePhase,
+  getAutoPhaseNotice,
+  getCustomRulePhaseBadge,
+  validateTargetVariables,
+} from './phase'
 
 interface Filters {
   keyword?: string
@@ -46,9 +64,6 @@ interface Filters {
   cnnvd_id?: string
   cve_id?: string
 }
-
-const RULE_ID_MIN = 7100000
-const RULE_ID_MAX = 7199999
 
 /** 编号多值表单校验：非法值标红提示，提交时拦截（录入过程不拦截） */
 const vulnIdsRule = (pattern: RegExp, label: string) => ({
@@ -60,55 +75,27 @@ const vulnIdsRule = (pattern: RegExp, label: string) => ({
   },
 })
 
-/** 后端 customrules.allowedOperators 白名单（pmFromFile 被后端禁用，不下放） */
-const OPERATOR_OPTIONS = [
-  { value: 'rx', label: '正则匹配' },
-  { value: 'pm', label: '多关键词匹配' },
-  { value: 'streq', label: '完全相等' },
-  { value: 'contains', label: '包含' },
-  { value: 'beginsWith', label: '开头匹配' },
-  { value: 'endsWith', label: '结尾匹配' },
-  { value: 'eq', label: '数值相等' },
-  { value: 'ne', label: '数值不等' },
-  { value: 'gt', label: '大于' },
-  { value: 'lt', label: '小于' },
-  { value: 'ge', label: '大于等于' },
-  { value: 'le', label: '小于等于' },
-  { value: 'ipMatch', label: 'IP 匹配' },
-  { value: 'detectSQLi', label: 'SQL 注入检测' },
-  { value: 'detectXSS', label: '跨站脚本检测' },
-  { value: 'validateUrlEncoding', label: 'URL 编码校验' },
-  { value: 'validateUtf8Encoding', label: 'UTF-8 编码校验' },
-]
+/** 4 阶段分组选项（展示中文名，提交值为 Coraza 变量名） */
+const BASE_VARIABLE_GROUPS = CUSTOM_RULE_VARIABLE_GROUPS.map((group) => ({
+  label: group.label,
+  options: group.variables.map((v) => ({
+    value: v,
+    label: CORAZA_VARIABLE_LABELS[v] ?? v,
+  })),
+}))
 
-const OPERATOR_LABEL_MAP: Record<string, string> = Object.fromEntries(
-  OPERATOR_OPTIONS.map((o) => [o.value, o.label]),
+/** 全部 25 个预置变量平铺列表（用于搜索是否命中预置项） */
+const ALL_PRESET_VARIABLE_OPTIONS = BASE_VARIABLE_GROUPS.flatMap((g) => g.options)
+
+/** 支持 :子字段 的集合变量选项（用于快捷子字段添加器） */
+const SELECTABLE_VARIABLE_OPTIONS = CUSTOM_RULE_VARIABLE_GROUPS.flatMap((group) =>
+  group.variables
+    .filter((v) => SELECTABLE_CUSTOM_RULE_VARIABLES.has(v))
+    .map((v) => ({
+      value: v,
+      label: `${CORAZA_VARIABLE_LABELS[v] ?? v} (${v})`,
+    })),
 )
-
-/** 无需匹配内容的操作符 */
-const NO_VALUE_OPERATORS = ['detectSQLi', 'detectXSS', 'validateUrlEncoding', 'validateUtf8Encoding']
-
-/** 后端 customrules.allowedVariables 白名单（展示中文名，提交值为 Coraza 变量名） */
-const VARIABLE_OPTIONS = [
-  'ARGS',
-  'ARGS_GET',
-  'ARGS_POST',
-  'ARGS_NAMES',
-  'QUERY_STRING',
-  'REQUEST_URI',
-  'REQUEST_METHOD',
-  'REQUEST_HEADERS',
-  'REQUEST_HEADERS_NAMES',
-  'REQUEST_COOKIES',
-  'REQUEST_BODY',
-  'REQUEST_FILENAME',
-  'REQUEST_BASENAME',
-  'REMOTE_ADDR',
-  'HTTP_USER_AGENT',
-  'CONTENT_TYPE',
-  'REQUEST_PROTOCOL',
-  'REQUEST_LINE',
-].map((v) => ({ value: v, label: CORAZA_VARIABLE_LABELS[v] ?? v }))
 
 const SEVERITY_OPTIONS = ['CRITICAL', 'ERROR', 'WARNING', 'NOTICE'].map((v) => ({
   value: v,
@@ -121,6 +108,17 @@ const ACTION_OPTIONS = Object.entries(CUSTOM_RULE_ACTION_META).map(([value, meta
 }))
 
 type RuleFormValues = Omit<CustomRuleBody, 'phase'>
+
+const DEFAULT_CREATE_VALUES: Partial<RuleFormValues> = {
+  attack_type: 'OTHER',
+  severity: 'WARNING',
+  operator: 'rx',
+  action: 'LOG',
+  target_variables: ['ARGS'],
+  tags: [],
+  cnnvd_ids: [],
+  cve_ids: [],
+}
 
 /** 构造提交到后端的请求体：显式省略 phase，由后端按 target_variables 自动推导执行阶段 */
 function buildRulePayload(values: RuleFormValues): CustomRuleBody {
@@ -140,6 +138,164 @@ function buildRulePayload(values: RuleFormValues): CustomRuleBody {
   }
 }
 
+/** 根据当前列表推荐下一个未占用的自定义规则 ID（避免套用案例时撞 ID） */
+function suggestNextRuleId(items?: CustomRuleItem[]): number {
+  const used = new Set<number>()
+  for (const item of items ?? []) {
+    if (item.rule_id >= RULE_ID_MIN && item.rule_id <= RULE_ID_MAX) {
+      used.add(item.rule_id)
+    }
+  }
+  if (used.size === 0) return RULE_ID_MIN + 1
+  const maxUsed = Math.max(...used)
+  if (maxUsed < RULE_ID_MAX) return maxUsed + 1
+  for (let id = RULE_ID_MIN; id <= RULE_ID_MAX; id += 1) {
+    if (!used.has(id)) return id
+  }
+  return RULE_ID_MIN
+}
+
+/**
+ * 检测变量选择器：
+ * - 主下拉为 4 组分组选项（请求头/请求体/响应头/响应体），按中文标签或英文变量名均可搜索；
+ * - 搜索词未命中预置变量时，动态展示自定义输入项（如 REQUEST_HEADERS:User-Agent），支持直接选中或回车录入；
+ * - 附带单行「添加子字段」快捷入口，无需记忆英文变量名即可添加精确头/参数选择器。
+ */
+function TargetVariablesSelect({
+  id,
+  value = [],
+  onChange,
+  onClearValidate,
+}: {
+  id?: string
+  value?: string[]
+  onChange?: (next: string[]) => void
+  onClearValidate: () => void
+}) {
+  const [searchValue, setSearchValue] = useState('')
+  const [selectorBase, setSelectorBase] = useState<string>('REQUEST_HEADERS')
+  const [selectorName, setSelectorName] = useState('')
+  const [selectorHint, setSelectorHint] = useState<string | null>(null)
+
+  const mergedOptions = useMemo(() => {
+    const customValues = new Set<string>()
+    for (const v of value) {
+      if (!ALLOWED_CUSTOM_RULE_VARIABLES.has(v)) {
+        customValues.add(v)
+      }
+    }
+    const trimmed = searchValue.trim()
+    if (trimmed) {
+      const lower = trimmed.toLowerCase()
+      const matchesPreset = ALL_PRESET_VARIABLE_OPTIONS.some(
+        (opt) =>
+          opt.label.toLowerCase().includes(lower) || opt.value.toLowerCase().includes(lower),
+      )
+      if (!matchesPreset) {
+        customValues.add(trimmed)
+      }
+    }
+    if (customValues.size === 0) {
+      return BASE_VARIABLE_GROUPS
+    }
+    return [
+      ...BASE_VARIABLE_GROUPS,
+      {
+        label: '自定义变量（变量名:子字段）',
+        options: Array.from(customValues).map((v) => ({
+          value: v,
+          label: v,
+        })),
+      },
+    ]
+  }, [value, searchValue])
+
+  const handleSelectChange = (next: string[]) => {
+    setSearchValue('')
+    onChange?.(next)
+    onClearValidate()
+  }
+
+  const handleAddSelector = () => {
+    const cleanName = selectorName.trim()
+    if (!selectorBase || !cleanName) return
+    if (!CUSTOM_RULE_SELECTOR_PATTERN.test(cleanName)) {
+      setSelectorHint('子字段仅允许字母、数字及 _ . -')
+      return
+    }
+    const combined = `${selectorBase}:${cleanName}`
+    setSelectorHint(null)
+    setSelectorName('')
+    if (!value.includes(combined)) {
+      onChange?.([...value, combined])
+      onClearValidate()
+    }
+  }
+
+  return (
+    <Space orientation="vertical" size={8} style={{ width: '100%' }}>
+      <Select
+        id={id}
+        mode="multiple"
+        value={value}
+        searchValue={searchValue}
+        onSearch={setSearchValue}
+        onChange={handleSelectChange}
+        options={mergedOptions}
+        filterOption={(input, option) => {
+          const kw = input.trim().toLowerCase()
+          if (!kw) return true
+          const optVal =
+            option && 'value' in option ? String(option.value ?? '').toLowerCase() : ''
+          const optLbl = String(option?.label ?? '').toLowerCase()
+          return optLbl.includes(kw) || optVal.includes(kw)
+        }}
+        labelRender={({ value: rawVal }) => formatCorazaVariableLabel(String(rawVal ?? ''))}
+        placeholder="选择请求或响应变量，或直接输入如 REQUEST_HEADERS:User-Agent"
+      />
+      <Space.Compact style={{ width: '100%' }}>
+        <Select
+          size="small"
+          style={{ width: 220 }}
+          aria-label="选择集合变量"
+          value={selectorBase}
+          options={SELECTABLE_VARIABLE_OPTIONS}
+          onChange={(v) => {
+            setSelectorBase(v)
+            setSelectorHint(null)
+          }}
+        />
+        <Input
+          size="small"
+          aria-label="子字段名称"
+          value={selectorName}
+          placeholder="精确子字段，如 User-Agent、Access-Control-Allow-Origin"
+          onChange={(e) => {
+            setSelectorName(e.target.value)
+            if (selectorHint) setSelectorHint(null)
+          }}
+          onPressEnter={(e) => {
+            e.preventDefault()
+            handleAddSelector()
+          }}
+        />
+        <Button
+          size="small"
+          onClick={handleAddSelector}
+          disabled={!selectorBase || !selectorName.trim()}
+        >
+          添加子字段
+        </Button>
+      </Space.Compact>
+      {selectorHint && (
+        <Typography.Text type="danger" style={{ fontSize: 12 }}>
+          {selectorHint}
+        </Typography.Text>
+      )}
+    </Space>
+  )
+}
+
 export default function CustomRulesPage() {
   const { message, modal } = AntdApp.useApp()
   const queryClient = useQueryClient()
@@ -150,6 +306,9 @@ export default function CustomRulesPage() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [createOpen, setCreateOpen] = useState(false)
+  const [createInitialValues, setCreateInitialValues] =
+    useState<Partial<RuleFormValues>>(DEFAULT_CREATE_VALUES)
+  const [guideOpen, setGuideOpen] = useState(false)
   const [editing, setEditing] = useState<CustomRuleItem | null>(null)
   const [detailId, setDetailId] = useState<string | null>(null)
   const [validateResult, setValidateResult] = useState<CustomRuleValidateResult | null>(null)
@@ -190,7 +349,7 @@ export default function CustomRulesPage() {
     onSuccess: (data) => {
       setCreateOpen(false)
       setValidateResult(null)
-      createForm.resetFields()
+      setCreateInitialValues(DEFAULT_CREATE_VALUES)
       message.success(`规则「${data.name}」创建成功`)
       void invalidate()
     },
@@ -261,23 +420,63 @@ export default function CustomRulesPage() {
     })
   }
 
+  // 弹窗开启且 Form 挂载后再同步表单值，避免 destroyOnHidden 关闭态调用 useForm 实例触发未连接告警
+  useEffect(() => {
+    if (!createOpen) return
+    createForm.resetFields()
+    createForm.setFieldsValue(createInitialValues)
+  }, [createOpen, createInitialValues, createForm])
+
+  useEffect(() => {
+    if (!editing) return
+    editForm.resetFields()
+    editForm.setFieldsValue({
+      rule_id: editing.rule_id,
+      name: editing.name,
+      description: editing.description,
+      attack_type: editing.attack_type,
+      severity: editing.severity,
+      operator: editing.operator,
+      operator_value: editing.operator_value,
+      target_variables: editing.target_variables ?? [],
+      action: editing.action,
+      tags: editing.tags ?? [],
+      cnnvd_ids: editing.cnnvd_ids ?? [],
+      cve_ids: editing.cve_ids ?? [],
+    })
+  }, [editing, editForm])
+
+  const openCreate = () => {
+    setValidateResult(null)
+    setCreateInitialValues(DEFAULT_CREATE_VALUES)
+    setCreateOpen(true)
+  }
+
+  const handleApplyExample = (example: CustomRuleExample) => {
+    const preset: Partial<RuleFormValues> = {
+      rule_id: suggestNextRuleId(listQuery.data?.items),
+      name: example.name,
+      description: example.description,
+      attack_type: example.attack_type,
+      severity: example.severity,
+      operator: example.operator,
+      operator_value: example.operator_value,
+      target_variables: [...example.target_variables],
+      action: example.action,
+      tags: [...example.tags],
+      cnnvd_ids: [],
+      cve_ids: [],
+    }
+    setGuideOpen(false)
+    setValidateResult(null)
+    setCreateInitialValues(preset)
+    setCreateOpen(true)
+    message.info(`已套用案例「${example.title}」，确认规则 ID 后即可校验或保存`)
+  }
+
   const openEdit = (record: CustomRuleItem) => {
     setValidateResult(null)
     setEditing(record)
-    editForm.setFieldsValue({
-      rule_id: record.rule_id,
-      name: record.name,
-      description: record.description,
-      attack_type: record.attack_type,
-      severity: record.severity,
-      operator: record.operator,
-      operator_value: record.operator_value,
-      target_variables: record.target_variables ?? [],
-      action: record.action,
-      tags: record.tags ?? [],
-      cnnvd_ids: record.cnnvd_ids ?? [],
-      cve_ids: record.cve_ids ?? [],
-    })
   }
 
   const columns: ColumnsType<CustomRuleItem> = [
@@ -308,6 +507,15 @@ export default function CustomRulesPage() {
       dataIndex: 'attack_type',
       width: 150,
       render: (v: string) => <StatusTag value={v} map={ATTACK_TYPE_META} />,
+    },
+    {
+      title: '检测阶段',
+      dataIndex: 'phase',
+      width: 130,
+      render: (v: number) => {
+        const badge = getCustomRulePhaseBadge(v)
+        return <Tag color={badge.color}>{badge.label}</Tag>
+      },
     },
     {
       title: '漏洞编号',
@@ -391,7 +599,9 @@ export default function CustomRulesPage() {
             validator: (_, v: number) => {
               if (v === undefined || v === null) return Promise.resolve()
               if (v < RULE_ID_MIN || v > RULE_ID_MAX) {
-                return Promise.reject(new Error(`自定义规则ID必须在 ${RULE_ID_MIN}-${RULE_ID_MAX} 之间`))
+                return Promise.reject(
+                  new Error(`自定义规则ID必须在 ${RULE_ID_MIN}-${RULE_ID_MAX} 之间`),
+                )
               }
               return Promise.resolve()
             },
@@ -399,7 +609,12 @@ export default function CustomRulesPage() {
         ]}
         extra={isCreate ? `${RULE_ID_MIN}-${RULE_ID_MAX}，创建后不可修改` : '创建后不可修改'}
       >
-        <InputNumber min={RULE_ID_MIN} max={RULE_ID_MAX} style={{ width: '100%' }} disabled={!isCreate} />
+        <InputNumber
+          min={RULE_ID_MIN}
+          max={RULE_ID_MAX}
+          style={{ width: '100%' }}
+          disabled={!isCreate}
+        />
       </Form.Item>
       <Form.Item
         name="name"
@@ -414,17 +629,25 @@ export default function CustomRulesPage() {
       <Form.Item name="description" label="描述">
         <Input.TextArea rows={2} placeholder="规则用途说明（可选）" />
       </Form.Item>
-      <Form.Item name="attack_type" label="攻击类型" rules={[{ required: true, message: '请选择攻击类型' }]}>
+      <Form.Item
+        name="attack_type"
+        label="攻击类型"
+        rules={[{ required: true, message: '请选择攻击类型' }]}
+      >
         <Select showSearch options={ATTACK_TYPE_OPTIONS} placeholder="选择攻击类型" />
       </Form.Item>
       <Form.Item name="severity" label="风险等级" rules={[{ required: true }]}>
         <Select options={SEVERITY_OPTIONS} />
       </Form.Item>
-      <Form.Item name="operator" label="操作符" rules={[{ required: true, message: '请选择操作符' }]}>
+      <Form.Item
+        name="operator"
+        label="操作符"
+        rules={[{ required: true, message: '请选择操作符' }]}
+      >
         <Select
           showSearch
           optionFilterProp="label"
-          options={OPERATOR_OPTIONS}
+          options={[...OPERATOR_OPTIONS]}
           placeholder="选择匹配操作符"
           onChange={() => setValidateResult(null)}
         />
@@ -446,15 +669,18 @@ export default function CustomRulesPage() {
       <Form.Item
         name="target_variables"
         label="检测变量"
-        rules={[{ required: true, message: '至少选择一个检测变量' }]}
+        required
+        rules={[
+          {
+            validator: (_: unknown, value?: string[]) => {
+              const err = validateTargetVariables(value)
+              return err ? Promise.reject(new Error(err)) : Promise.resolve()
+            },
+          },
+        ]}
+        extra="支持按请求/响应四阶段分组多选（请求与响应变量不可混选）；集合变量可按 变量名:子字段 精确指定，如 REQUEST_HEADERS:User-Agent、RESPONSE_HEADERS:Access-Control-Allow-Origin"
       >
-        <Select
-          mode="multiple"
-          optionFilterProp="label"
-          options={VARIABLE_OPTIONS}
-          placeholder="选择要检测的请求变量"
-          onChange={() => setValidateResult(null)}
-        />
+        <TargetVariablesSelect onClearValidate={() => setValidateResult(null)} />
       </Form.Item>
       <Form.Item
         noStyle
@@ -466,7 +692,7 @@ export default function CustomRulesPage() {
           const notice = getAutoPhaseNotice(targetVars)
           return (
             <Alert
-              type="info"
+              type={hasVars ? notice.type : 'info'}
               showIcon
               style={{ marginBottom: 24 }}
               title={
@@ -474,6 +700,7 @@ export default function CustomRulesPage() {
                   ? notice.text
                   : '请选择检测变量，系统将根据检测变量自动确定生效时机（优先于内置防护规则生效）'
               }
+              description={hasVars ? notice.description : undefined}
             />
           )
         }}
@@ -501,7 +728,7 @@ export default function CustomRulesPage() {
         <Select mode="tags" open={false} placeholder="输入 CVE 编号后回车（可选）" />
       </Form.Item>
       <Form.Item label=" " colon={false}>
-        <Space direction="vertical" style={{ width: '100%' }}>
+        <Space orientation="vertical" style={{ width: '100%' }}>
           <Button
             icon={<CheckCircleOutlined />}
             loading={validateMutation.isPending}
@@ -514,7 +741,7 @@ export default function CustomRulesPage() {
               <Alert
                 type="success"
                 showIcon
-                message="校验通过"
+                title="校验通过"
                 description={
                   <pre
                     style={{
@@ -530,7 +757,7 @@ export default function CustomRulesPage() {
                 }
               />
             ) : (
-              <Alert type="error" showIcon message="校验未通过" description={validateResult.error} />
+              <Alert type="error" showIcon title="校验未通过" description={validateResult.error} />
             ))}
         </Space>
       </Form.Item>
@@ -543,18 +770,16 @@ export default function CustomRulesPage() {
     <Card
       title="自定义规则"
       extra={
-        canManage && (
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => {
-              setValidateResult(null)
-              setCreateOpen(true)
-            }}
-          >
-            新建规则
+        <Space>
+          <Button icon={<QuestionCircleOutlined />} onClick={() => setGuideOpen(true)}>
+            填写说明
           </Button>
-        )
+          {canManage && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              新建规则
+            </Button>
+          )}
+        </Space>
       }
     >
       <Space style={{ marginBottom: 16 }} wrap>
@@ -596,7 +821,7 @@ export default function CustomRulesPage() {
         <Alert
           type="error"
           showIcon
-          message="加载自定义规则失败"
+          title="加载自定义规则失败"
           description={listQuery.error instanceof ApiError ? listQuery.error.message : undefined}
         />
       ) : (
@@ -611,7 +836,7 @@ export default function CustomRulesPage() {
             onDoubleClick: () => setDetailId(record.id),
             style: { cursor: 'pointer' },
           })}
-          scroll={{ x: 1100 }}
+          scroll={{ x: 1410 }}
           pagination={{
             current: page,
             pageSize,
@@ -632,6 +857,7 @@ export default function CustomRulesPage() {
         onCancel={() => {
           setCreateOpen(false)
           setValidateResult(null)
+          setCreateInitialValues(DEFAULT_CREATE_VALUES)
         }}
         onOk={() => createForm.submit()}
         confirmLoading={createMutation.isPending}
@@ -641,16 +867,7 @@ export default function CustomRulesPage() {
         <Form
           form={createForm}
           layout="vertical"
-          initialValues={{
-            attack_type: 'OTHER',
-            severity: 'WARNING',
-            operator: 'rx',
-            action: 'LOG',
-            target_variables: ['ARGS'],
-            tags: [],
-            cnnvd_ids: [],
-            cve_ids: [],
-          }}
+          initialValues={createInitialValues}
           onFinish={(values) => {
             createMutation.mutate(buildRulePayload(values))
           }}
@@ -693,7 +910,7 @@ export default function CustomRulesPage() {
         title="规则详情"
         open={detailId !== null}
         onClose={() => setDetailId(null)}
-        width={640}
+        size={640}
       >
         {detailQuery.isLoading ? (
           <Typography.Text type="secondary">加载中...</Typography.Text>
@@ -701,8 +918,10 @@ export default function CustomRulesPage() {
           <Alert
             type="error"
             showIcon
-            message="加载规则详情失败"
-            description={detailQuery.error instanceof ApiError ? detailQuery.error.message : undefined}
+            title="加载规则详情失败"
+            description={
+              detailQuery.error instanceof ApiError ? detailQuery.error.message : undefined
+            }
           />
         ) : detail ? (
           <>
@@ -718,7 +937,9 @@ export default function CustomRulesPage() {
               <Descriptions.Item label="风险等级">
                 <StatusTag value={detail.severity} map={RULE_SEVERITY_META} />
               </Descriptions.Item>
-              <Descriptions.Item label="执行阶段">{formatCustomRulePhase(detail.phase)}</Descriptions.Item>
+              <Descriptions.Item label="执行阶段">
+                {formatCustomRulePhase(detail.phase)}
+              </Descriptions.Item>
               <Descriptions.Item label="动作">
                 <StatusTag value={detail.action} map={CUSTOM_RULE_ACTION_META} />
               </Descriptions.Item>
@@ -739,7 +960,7 @@ export default function CustomRulesPage() {
               <Descriptions.Item label="检测变量" span={2}>
                 <Space wrap>
                   {(detail.target_variables ?? []).map((v) => (
-                    <Tag key={v}>{CORAZA_VARIABLE_LABELS[v] ?? v}</Tag>
+                    <Tag key={v}>{formatCorazaVariableLabel(v)}</Tag>
                   ))}
                 </Space>
               </Descriptions.Item>
@@ -779,6 +1000,13 @@ export default function CustomRulesPage() {
           </>
         ) : null}
       </Drawer>
+
+      <CustomRuleGuideDrawer
+        open={guideOpen}
+        canManage={canManage}
+        onClose={() => setGuideOpen(false)}
+        onApplyExample={handleApplyExample}
+      />
     </Card>
   )
 }

@@ -18,7 +18,7 @@ export interface CustomRuleBody {
   description: string
   attack_type: string
   severity: string
-  /** 可选执行阶段；省略或 0 时由后端按 target_variables 自动推导（1=请求头，2=请求体） */
+  /** 可选执行阶段；省略或 0 时由后端按 target_variables 自动推导（1=请求头，2=请求体，3=响应头，4=响应体） */
   phase?: number
   operator: string
   operator_value: string

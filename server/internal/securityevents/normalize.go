@@ -229,9 +229,12 @@ type MatchInfo struct {
 }
 
 var (
-	kvPattern          = regexp.MustCompile(`\[([a-zA-Z_]+) "((?:[^"\\]|\\.)*)"\]`)
-	scorePattern       = regexp.MustCompile(`(?:Total Score:\s*|总分[：:]\s*)(\d+)`)
-	matchedDataPattern = regexp.MustCompile(`^Matched Data: (.*?) found within ([A-Z_]+(?::[^\s:]+)?): (.*)$`)
+	kvPattern                 = regexp.MustCompile(`\[([a-zA-Z_]+) "((?:[^"\\]|\\.)*)"\]`)
+	scorePattern              = regexp.MustCompile(`(?:Total Score:\s*|总分[：:]\s*)(\d+)`)
+	matchedDataPattern        = regexp.MustCompile(`^Matched Data: (.*?) found within ([A-Z_]+(?::[^\s:]+)?): (.*)$`)
+	matchedDataShortPattern   = regexp.MustCompile(`^Matched Data: (.*?) found within ([A-Z_]+(?::[^\s:]+)?)$`)
+	pemPrivateKeyBeginPattern = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)
+	pemPrivateKeyEndPattern   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)
 )
 
 // 敏感参数名（URI 查询串脱敏）
@@ -324,11 +327,11 @@ func ParseAuditLine(line []byte, gatewayNode string) (*NormalizedEvent, error) {
 	evt.ContentType = firstHeader(tx.Request.Headers, "content-type")
 	evt.Host = firstHeader(tx.Request.Headers, "host")
 
-	// 请求/响应头体留痕（敏感头掩码 + 64KB 截断），用于溯源取证
+	// 请求/响应头体留痕（敏感头与敏感键值掩码 + 64KB 截断），用于溯源取证
 	evt.RequestHeaders = maskHeaders(tx.Request.Headers)
 	evt.RequestBody, evt.RequestBodyTruncated = truncateBody(maskBody(tx.Request.Body))
 	evt.ResponseHeaders = maskHeaders(tx.Response.Headers)
-	evt.ResponseBody, evt.ResponseBodyTruncated = truncateBody(tx.Response.Body)
+	evt.ResponseBody, evt.ResponseBodyTruncated = truncateBody(maskBody(tx.Response.Body))
 
 	// 动作与状态
 	evt.Action = "OBSERVE"
@@ -537,11 +540,36 @@ func parseMessage(em string) MatchInfo {
 	}
 	if md := matchedDataPattern.FindStringSubmatch(kv["data"]); len(md) == 4 {
 		mi.MatchedVariable = md[2]
-		mi.MatchedData = maskMatchedData(md[3])
+		mi.MatchedData = maskMatchedValue(md[2], md[3])
+	} else if mdShort := matchedDataShortPattern.FindStringSubmatch(kv["data"]); len(mdShort) == 3 {
+		mi.MatchedVariable = mdShort[2]
+		mi.MatchedData = maskMatchedValue(mdShort[2], mdShort[1])
 	} else if kv["data"] != "" {
 		mi.MatchedData = maskMatchedData(kv["data"])
 	}
 	return mi
+}
+
+// maskMatchedValue 按命中变量脱敏匹配数据：命中敏感请求/响应头
+// （REQUEST_HEADERS:Authorization / Cookie / RESPONSE_HEADERS:Set-Cookie 等）时整段遮蔽——
+// 键值模式遮蔽无法覆盖 "Bearer xxx" 或自定义 Cookie 名等无标准敏感键结构的头值。
+func maskMatchedValue(variable, value string) string {
+	if isSensitiveHeaderVariable(variable) {
+		return "masked"
+	}
+	return maskMatchedData(value)
+}
+
+// isSensitiveHeaderVariable 判断命中变量是否指向敏感请求/响应头（如 REQUEST_HEADERS:Authorization、RESPONSE_HEADERS:Set-Cookie）。
+func isSensitiveHeaderVariable(variable string) bool {
+	parts := strings.SplitN(variable, ":", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	if parts[0] != "REQUEST_HEADERS" && parts[0] != "RESPONSE_HEADERS" {
+		return false
+	}
+	return sensitiveHeaders[strings.ToLower(strings.TrimSpace(parts[1]))]
 }
 
 func mapSeverity(s string) string {
@@ -635,20 +663,33 @@ func maskQuery(query string) string {
 	return strings.Join(parts, "&")
 }
 
-// maskMatchedData 脱敏匹配数据。
+// maskMatchedData 脱敏匹配数据：循环遮蔽所有敏感键值出现位置（兼容冒号后空白如 "token: xxx" 与空值保护）并限制长度。
 func maskMatchedData(data string) string {
 	data = strings.TrimSpace(data)
 	for name := range sensitiveParams {
 		for _, sep := range []string{"=", ":"} {
 			needle := name + sep
-			idx := strings.Index(strings.ToLower(data), needle)
-			if idx >= 0 {
-				start := idx + len(needle)
+			from := 0
+			for from < len(data) {
+				idx := indexASCIIFold(data[from:], needle)
+				if idx < 0 {
+					break
+				}
+				start := from + idx + len(needle)
+				// 跳过分隔符后空白（如 "token: eyJsecret123"）
+				for start < len(data) && (data[start] == ' ' || data[start] == '\t') {
+					start++
+				}
 				end := start
-				for end < len(data) && data[end] != ' ' && data[end] != '&' && data[end] != ';' {
+				for end < len(data) && data[end] != ' ' && data[end] != '\t' && data[end] != '&' && data[end] != ';' {
 					end++
 				}
+				if end == start {
+					from = start
+					continue
+				}
 				data = data[:start] + "masked" + data[end:]
+				from = start + len("masked")
 			}
 		}
 	}
@@ -734,7 +775,8 @@ func maskBodyJSON(body string) (string, bool) {
 	return string(out), true
 }
 
-// maskJSONValue 递归掩码对象中敏感键的值（就地修改；sensitiveParams 为小写键词表）。
+// maskJSONValue 递归掩码对象中敏感键的值，并对任意字符串字段内的 PEM 私钥块主体脱敏
+// （就地修改；sensitiveParams 为小写键词表）。
 func maskJSONValue(v any) {
 	switch t := v.(type) {
 	case map[string]any:
@@ -743,24 +785,150 @@ func maskJSONValue(v any) {
 				t[k] = "masked"
 				continue
 			}
+			if s, ok := val.(string); ok {
+				t[k] = maskPEMPrivateKeys(s)
+				continue
+			}
 			maskJSONValue(val)
 		}
 	case []any:
-		for _, item := range t {
+		for i, item := range t {
+			if s, ok := item.(string); ok {
+				t[i] = maskPEMPrivateKeys(s)
+				continue
+			}
 			maskJSONValue(item)
 		}
 	}
 }
 
-// maskBodyHeuristic 表单与非 JSON 文本的启发式脱敏：表单键经 URL 解码比对
-// （pass%77ord= 编码键可命中）；JSON 残片形态容忍冒号两侧任意空白、值扫描感知
-// 反斜杠转义（值内 \" 不再截断泄漏）。
+// maskBodyHeuristic 表单与非 JSON 文本的启发式脱敏：先遮蔽 PEM 私钥块主体，
+// 再对表单键经 URL 解码比对（pass%77ord= 编码键可命中）；纯文本/HTML/报错堆栈中的
+// 空白或分隔符界定键值（含单/双引号包裹值如 password='xxx'、token="xxx"）同样掩码；
+// JSON 残片形态容忍冒号两侧任意空白、值扫描感知反斜杠转义（值内 \" 不再截断泄漏）。
 func maskBodyHeuristic(body string) string {
+	body = maskPEMPrivateKeys(body)
 	for name := range sensitiveParams {
 		body = maskFormValue(body, name)
+		body = maskTextKV(body, name)
 		body = maskJSONFragment(body, name)
 	}
 	return body
+}
+
+// maskPEMPrivateKeys 脱敏 PEM 私钥块主体：保留 BEGIN/END 边界行便于安全取证，
+// 将中间私钥体替换为 [masked]；响应被截断缺少 END 行时掩码至末尾（或下一个 BEGIN 边界前）。
+func maskPEMPrivateKeys(s string) string {
+	if !strings.Contains(s, "PRIVATE KEY") {
+		return s
+	}
+	var out strings.Builder
+	pos := 0
+	for pos < len(s) {
+		loc := pemPrivateKeyBeginPattern.FindStringIndex(s[pos:])
+		if loc == nil {
+			out.WriteString(s[pos:])
+			break
+		}
+		bEnd := pos + loc[1]
+		out.WriteString(s[pos:bEnd])
+
+		rest := s[bEnd:]
+		endLoc := pemPrivateKeyEndPattern.FindStringIndex(rest)
+		nextBeginLoc := pemPrivateKeyBeginPattern.FindStringIndex(rest)
+
+		// 若在 END 之前出现下一个 BEGIN（上一块被截断），仅掩码到下一个 BEGIN 前
+		if nextBeginLoc != nil && (endLoc == nil || nextBeginLoc[0] < endLoc[0]) {
+			out.WriteString("\n[masked]\n")
+			pos = bEnd + nextBeginLoc[0]
+			continue
+		}
+		if endLoc == nil {
+			// 被截断无 END 行：掩码至末尾，杜绝私钥体残留
+			out.WriteString("\n[masked]")
+			return out.String()
+		}
+		out.WriteString("\n[masked]\n")
+		out.WriteString(rest[endLoc[0]:endLoc[1]])
+		pos = bEnd + endLoc[1]
+	}
+	return out.String()
+}
+
+// maskTextKV 掩码纯文本/堆栈中以非标识符字符界定的 name=value 形态（含裸值与单/双引号包裹值，
+// 如 "trace: token=xxx"、"password='dbPass!123'"、"token=\"eyJsecret123\""），
+// 避免仅按 &/; 切分时漏掉带前缀文本的响应体凭据。
+func maskTextKV(body, name string) string {
+	needle := name + "="
+	from := 0
+	for from < len(body) {
+		idx := indexASCIIFold(body[from:], needle)
+		if idx < 0 {
+			break
+		}
+		abs := from + idx
+		if abs > 0 && isKVIdentByte(body[abs-1]) {
+			from = abs + len(needle)
+			continue
+		}
+		valStart := abs + len(needle)
+		if valStart >= len(body) {
+			break
+		}
+		// 单/双引号包裹值：保留外层引号，掩码内部值（感知反斜杠转义，未闭合时掩码至行尾/末尾）。
+		if quote := body[valStart]; quote == '"' || quote == '\'' {
+			innerStart := valStart + 1
+			j := innerStart
+			for j < len(body) {
+				if body[j] == '\\' && j+1 < len(body) {
+					j += 2
+					continue
+				}
+				if body[j] == quote || body[j] == '\n' || body[j] == '\r' {
+					break
+				}
+				j++
+			}
+			if j == innerStart {
+				if j < len(body) && body[j] == quote {
+					from = j + 1
+				} else {
+					from = j
+				}
+				continue
+			}
+			body = body[:innerStart] + "masked" + body[j:]
+			from = innerStart + len("masked")
+			if from < len(body) && body[from] == quote {
+				from++
+			}
+			continue
+		}
+		end := valStart
+		for end < len(body) && !isKVValueStopByte(body[end]) {
+			end++
+		}
+		if end == valStart {
+			from = valStart
+			continue
+		}
+		body = body[:valStart] + "masked" + body[end:]
+		from = valStart + len("masked")
+	}
+	return body
+}
+
+func isKVIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+func isKVValueStopByte(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r', '&', ';', ',', ')', ']', '<', '>', '"', '\'':
+		return true
+	default:
+		return false
+	}
 }
 
 // maskFormValue 按 & / ; 分段扫描表单键值，键 URL 解码后命中敏感词表则掩码其值。

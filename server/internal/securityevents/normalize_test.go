@@ -359,3 +359,226 @@ func TestParseAuditLineCRS4TagsAndChineseTotalScore(t *testing.T) {
 		t.Errorf("xmlrpc attack_type/severity = %q/%q, want INFORMATION_DISCLOSURE/LOW", evtXML.AttackType, evtXML.Severity)
 	}
 }
+
+// TestParseAuditLineResponseBodyMasking 回归：响应体入库必须经 maskBody 脱敏，
+// 防止响应检测规则命中时把 JSON/表单响应体中的密码、Token、API Key 明文落入安全事件表。
+func TestParseAuditLineResponseBodyMasking(t *testing.T) {
+	jsonRespAudit := `{"transaction":{"timestamp":"2026/11/29 10:00:00","id":"tx-resp-json","client_ip":"192.0.2.20","client_port":52000,` +
+		`"request":{"method":"GET","protocol":"HTTP/1.1","uri":"/api/debug","headers":{"host":["waf.test"],"x-request-id":["req-resp-1"]}},` +
+		`"response":{"status":200,"headers":{"content-type":["application/json"],"set-cookie":["SID=cookie-secret-999; HttpOnly"],"x-debug-token":["dbg-ok"]},"body":"{\"user\":\"alice\",\"password\":\"dbPass!123\",\"api_key\":\"sk-live-secret\",\"error\":\"SQLSTATE[42000]\"}"},` +
+		`"producer":{"rule_engine":"On"},"is_interrupted":true},"messages":[` +
+		`{"error_message":"[client \"192.0.2.20\"] Coraza: Access denied (phase 4). [id \"7100204\"] [msg \"阻断数据库报错与堆栈泄露\"] [severity \"critical\"] [tag \"jiuzhang-custom\"] [tag \"INFORMATION_DISCLOSURE\"]"}` +
+		`]}`
+	evt, err := ParseAuditLine([]byte(jsonRespAudit), "node-01")
+	if err != nil {
+		t.Fatalf("ParseAuditLine: %v", err)
+	}
+	if strings.Contains(evt.ResponseBody, "dbPass!123") || strings.Contains(evt.ResponseBody, "sk-live-secret") {
+		t.Errorf("response_body leaks sensitive json fields: %s", evt.ResponseBody)
+	}
+	if !strings.Contains(evt.ResponseBody, `"masked"`) {
+		t.Errorf("response_body expected masked placeholder, got: %s", evt.ResponseBody)
+	}
+	if !strings.Contains(evt.ResponseBody, "SQLSTATE[42000]") {
+		t.Errorf("response_body should preserve non-sensitive forensic message: %s", evt.ResponseBody)
+	}
+	if evt.ResponseHeaders["set-cookie"][0] != "masked" {
+		t.Errorf("response set-cookie header not masked: %v", evt.ResponseHeaders)
+	}
+
+	// 文本/表单形式响应体同样脱敏
+	textRespAudit := `{"transaction":{"timestamp":"2026/11/29 10:00:00","id":"tx-resp-text","client_ip":"192.0.2.21","client_port":52001,` +
+		`"request":{"method":"GET","protocol":"HTTP/1.1","uri":"/debug","headers":{"host":["waf.test"]}},` +
+		`"response":{"status":500,"headers":{"content-type":["text/plain"]},"body":"trace: token=eyJsecret123&secret=topsecret999; ORA-00933"},` +
+		`"producer":{"rule_engine":"DetectionOnly"},"is_interrupted":false},"messages":[` +
+		`{"error_message":"[client \"192.0.2.21\"] Coraza: Warning. [id \"7100204\"] [msg \"阻断数据库报错与堆栈泄露\"] [severity \"critical\"] [tag \"jiuzhang-custom\"] [tag \"INFORMATION_DISCLOSURE\"]"}` +
+		`]}`
+	evtText, err := ParseAuditLine([]byte(textRespAudit), "node-01")
+	if err != nil {
+		t.Fatalf("ParseAuditLine(text): %v", err)
+	}
+	if strings.Contains(evtText.ResponseBody, "eyJsecret123") || strings.Contains(evtText.ResponseBody, "topsecret999") {
+		t.Errorf("text response_body leaks sensitive kv: %s", evtText.ResponseBody)
+	}
+	if !strings.Contains(evtText.ResponseBody, "ORA-00933") {
+		t.Errorf("text response_body should preserve non-sensitive error code: %s", evtText.ResponseBody)
+	}
+}
+
+// TestParseAuditLineSensitiveHeaderMatchedDataMasking 回归：
+// 命中敏感请求/响应头（RESPONSE_HEADERS:Set-Cookie、REQUEST_HEADERS:Authorization/Cookie/X-Api-Key 等）时，
+// MatchInfo.MatchedData 必须整段掩码，避免无标准敏感键结构的凭据原文入库。
+func TestParseAuditLineSensitiveHeaderMatchedDataMasking(t *testing.T) {
+	cases := []struct {
+		name     string
+		data     string
+		wantVar  string
+		wantData string
+		noLeak   string
+	}{
+		{
+			name:     "RESPONSE_HEADERS:Set-Cookie 标准格式整段掩码",
+			data:     `Matched Data: JSESSIONID=ABC999 found within RESPONSE_HEADERS:Set-Cookie: JSESSIONID=ABC999; Path=/; HttpOnly`,
+			wantVar:  "RESPONSE_HEADERS:Set-Cookie",
+			wantData: "masked",
+			noLeak:   "ABC999",
+		},
+		{
+			name:     "RESPONSE_HEADERS:set-cookie CRS 短格式整段掩码",
+			data:     `Matched Data: SID=RAW_COOKIE_VAL found within RESPONSE_HEADERS:set-cookie`,
+			wantVar:  "RESPONSE_HEADERS:set-cookie",
+			wantData: "masked",
+			noLeak:   "RAW_COOKIE_VAL",
+		},
+		{
+			name:     "REQUEST_HEADERS:Authorization Bearer 整段掩码",
+			data:     `Matched Data: Bearer eyJsecret found within REQUEST_HEADERS:Authorization: Bearer eyJsecret.payload.sig`,
+			wantVar:  "REQUEST_HEADERS:Authorization",
+			wantData: "masked",
+			noLeak:   "eyJsecret",
+		},
+		{
+			name:     "REQUEST_HEADERS:Cookie 整段掩码",
+			data:     `Matched Data: sid=xyz found within REQUEST_HEADERS:Cookie: sid=xyz123; theme=dark`,
+			wantVar:  "REQUEST_HEADERS:Cookie",
+			wantData: "masked",
+			noLeak:   "xyz123",
+		},
+		{
+			name:     "REQUEST_HEADERS:X-Api-Key 整段掩码",
+			data:     `Matched Data: ak_live_987 found within REQUEST_HEADERS:X-Api-Key: ak_live_987654`,
+			wantVar:  "REQUEST_HEADERS:X-Api-Key",
+			wantData: "masked",
+			noLeak:   "ak_live_987",
+		},
+		{
+			name:     "非敏感响应头保留匹配值并仍脱敏敏感键值",
+			data:     `Matched Data: * found within RESPONSE_HEADERS:Access-Control-Allow-Origin: *`,
+			wantVar:  "RESPONSE_HEADERS:Access-Control-Allow-Origin",
+			wantData: "*",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := `[client \"192.0.2.1\"] Coraza: Warning. [id \"7100203\"] [msg \"响应头检测\"] [data \"` + tc.data + `\"] [severity \"warning\"] [tag \"jiuzhang-custom\"] [tag \"INFORMATION_DISCLOSURE\"]`
+			evt, err := ParseAuditLine([]byte(buildAuditLine(msg)), "node-01")
+			if err != nil {
+				t.Fatalf("ParseAuditLine: %v", err)
+			}
+			if len(evt.Matches) != 1 {
+				t.Fatalf("matches = %d, want 1", len(evt.Matches))
+			}
+			m := evt.Matches[0]
+			if m.MatchedVariable != tc.wantVar {
+				t.Errorf("matched_variable = %q, want %q", m.MatchedVariable, tc.wantVar)
+			}
+			if m.MatchedData != tc.wantData {
+				t.Errorf("matched_data = %q, want %q", m.MatchedData, tc.wantData)
+			}
+			if tc.noLeak != "" && strings.Contains(toJSON(evt), tc.noLeak) {
+				t.Errorf("event leaked sensitive value %q: %s", tc.noLeak, toJSON(evt))
+			}
+		})
+	}
+}
+
+// TestMaskTextKVQuotedValues 回归：SQL 报错/纯文本/HTML 响应体中带单/双引号包裹的敏感值
+// （如 password='dbPass!123'、token="eyJsecret123"）必须保留引号并脱敏内部值，空引号值不强插 masked。
+func TestMaskTextKVQuotedValues(t *testing.T) {
+	in := `SQL error near password='dbPass!123' AND token="eyJsecret123" AND secret='a\'secret' AND pwd='' AND api_key="unclosedSecret`
+	got := maskBody(in)
+	for _, secret := range []string{"dbPass!123", "eyJsecret123", "a\\'secret", "unclosedSecret"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("maskBody leaked quoted secret %q: %s", secret, got)
+		}
+	}
+	for _, want := range []string{`password='masked'`, `token="masked"`, `secret='masked'`, `pwd=''`, `api_key="masked`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("maskBody missing expected fragment %q: %s", want, got)
+		}
+	}
+}
+
+// TestMaskMatchedDataColonSpaceAndEmpty 回归：maskMatchedData 必须跳过冒号后空格
+// （"token: eyJsecret123" -> "token: masked"），且空值不误插 masked。
+func TestMaskMatchedDataColonSpaceAndEmpty(t *testing.T) {
+	got := maskMatchedData("token: eyJsecret123; password:   topSecret1; secret: ")
+	if strings.Contains(got, "eyJsecret123") || strings.Contains(got, "topSecret1") {
+		t.Errorf("maskMatchedData leaked value after colon+space: %q", got)
+	}
+	if !strings.Contains(got, "token: masked") {
+		t.Errorf("expected 'token: masked', got %q", got)
+	}
+	if !strings.Contains(got, "password:   masked") {
+		t.Errorf("expected 'password:   masked', got %q", got)
+	}
+	if strings.Contains(got, "secret:masked") || strings.Contains(got, "secret: masked") {
+		t.Errorf("empty value should not be replaced with masked: %q", got)
+	}
+}
+
+// TestMaskBodyPEMPrivateKey 回归：规范案例 10（阻断响应体明文私钥外泄）触发后，
+// Coraza 审计日志 Part E 携带的 PEM 私钥块主体必须脱敏（保留 BEGIN/END 边界，截断无 END 掩码至末尾），
+// 同时覆盖纯文本响应体与 JSON 字符串字段内嵌 PEM 场景。
+func TestMaskBodyPEMPrivateKey(t *testing.T) {
+	// 1. 完整 PEM 私钥块（纯文本响应体 + ParseAuditLine 端到端）
+	pemResp := "leak:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA7SecretBodyLine1\nSecretBodyLine2==\n-----END RSA PRIVATE KEY-----\nfooter"
+	auditJSON, err := json.Marshal(map[string]any{
+		"transaction": map[string]any{
+			"timestamp": "2026/11/29 10:00:00",
+			"id":        "tx-resp-pem",
+			"client_ip": "192.0.2.30",
+			"request": map[string]any{
+				"method":   "GET",
+				"protocol": "HTTP/1.1",
+				"uri":      "/api/export-key",
+				"headers":  map[string][]string{"host": {"waf.test"}},
+			},
+			"response": map[string]any{
+				"status":  403,
+				"headers": map[string][]string{"content-type": {"text/plain"}},
+				"body":    pemResp,
+			},
+			"producer":       map[string]any{"rule_engine": "On"},
+			"is_interrupted": true,
+		},
+		"messages": []map[string]string{
+			{"error_message": `[client "192.0.2.30"] Coraza: Access denied (phase 4). [id "7100205"] [msg "阻断响应体明文私钥外泄"] [severity "critical"] [tag "jiuzhang-custom"] [tag "INFORMATION_DISCLOSURE"]`},
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal pem audit: %v", err)
+	}
+	evt, err := ParseAuditLine(auditJSON, "node-01")
+	if err != nil {
+		t.Fatalf("ParseAuditLine(pem): %v", err)
+	}
+	if strings.Contains(evt.ResponseBody, "MIIEowIBAAKCAQEA7SecretBodyLine1") || strings.Contains(evt.ResponseBody, "SecretBodyLine2") {
+		t.Errorf("response_body leaked PEM private key body: %s", evt.ResponseBody)
+	}
+	wantFull := "leak:\n-----BEGIN RSA PRIVATE KEY-----\n[masked]\n-----END RSA PRIVATE KEY-----\nfooter"
+	if evt.ResponseBody != wantFull {
+		t.Errorf("response_body = %q, want %q", evt.ResponseBody, wantFull)
+	}
+
+	// 2. 截断无 END 行：掩码至末尾
+	truncatedPEM := "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAtruncatedSecret"
+	gotTrunc := maskBody(truncatedPEM)
+	if strings.Contains(gotTrunc, "b3BlbnNzaC1rZXktdjE") || strings.Contains(gotTrunc, "truncatedSecret") {
+		t.Errorf("truncated PEM leaked key material: %q", gotTrunc)
+	}
+	if gotTrunc != "-----BEGIN OPENSSH PRIVATE KEY-----\n[masked]" {
+		t.Errorf("truncated PEM = %q, want header + [masked]", gotTrunc)
+	}
+
+	// 3. JSON 非敏感键内嵌 PEM 私钥字符串
+	jsonPEM := `{"bundle":"-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEISecretECKeyMaterial\n-----END EC PRIVATE KEY-----","ok":true}`
+	gotJSON := maskBody(jsonPEM)
+	if strings.Contains(gotJSON, "MHcCAQEEISecretECKeyMaterial") {
+		t.Errorf("JSON embedded PEM leaked key material: %s", gotJSON)
+	}
+	if !strings.Contains(gotJSON, "-----BEGIN EC PRIVATE KEY-----") || !strings.Contains(gotJSON, "[masked]") || !strings.Contains(gotJSON, "-----END EC PRIVATE KEY-----") {
+		t.Errorf("JSON embedded PEM did not preserve PEM boundaries with [masked]: %s", gotJSON)
+	}
+}

@@ -960,7 +960,7 @@ export const MODEL_MATURITY_METRIC_LABELS: Record<string, string> = {
   resource_signal_events_24h: '近 24 小时对象信号事件',
 }
 
-/** Coraza/CRS 规则匹配变量（全量 18 项） */
+/** Coraza/CRS 规则匹配变量（全量 25 项：18 项请求变量 + 7 项响应变量） */
 export const CORAZA_VARIABLE_LABELS: Record<string, string> = {
   ARGS: '全部参数',
   ARGS_GET: '查询字符串参数',
@@ -980,6 +980,39 @@ export const CORAZA_VARIABLE_LABELS: Record<string, string> = {
   CONTENT_TYPE: '内容类型',
   REQUEST_PROTOCOL: '请求协议版本',
   REQUEST_LINE: '请求行',
+  RESPONSE_STATUS: '响应状态码',
+  RESPONSE_HEADERS: '响应头',
+  RESPONSE_HEADERS_NAMES: '响应头名称',
+  RESPONSE_CONTENT_TYPE: '响应内容类型',
+  RESPONSE_PROTOCOL: '响应协议版本',
+  RESPONSE_BODY: '响应体',
+  RESPONSE_CONTENT_LENGTH: '响应体长度',
+}
+
+/**
+ * 格式化 Coraza 检测变量中文标签（兼容 BASE:selector 形态）：
+ * - ARGS → 全部参数
+ * - RESPONSE_BODY → 响应体
+ * - REQUEST_HEADERS:User-Agent → 请求头值:User-Agent
+ * - RESPONSE_HEADERS:Access-Control-Allow-Origin → 响应头:Access-Control-Allow-Origin
+ */
+export function formatCorazaVariableLabel(variable?: string): string {
+  if (!variable) return '-'
+  const trimmed = variable.trim()
+  if (!trimmed) return '-'
+  if (CORAZA_VARIABLE_LABELS[trimmed]) {
+    return CORAZA_VARIABLE_LABELS[trimmed]
+  }
+  const colonIdx = trimmed.indexOf(':')
+  if (colonIdx > 0) {
+    const base = trimmed.slice(0, colonIdx)
+    const selector = trimmed.slice(colonIdx + 1)
+    const baseLabel = CORAZA_VARIABLE_LABELS[base]
+    if (baseLabel && selector) {
+      return `${baseLabel}:${selector}`
+    }
+  }
+  return trimmed
 }
 
 /** 参数/敏感字段位置（兼容大小写） */
