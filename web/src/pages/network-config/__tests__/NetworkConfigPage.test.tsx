@@ -712,4 +712,110 @@ describe('NetworkConfigPage', () => {
       'node-2',
     )
   })
+
+  it('底部变更操作条：实时汇总差异芯片，并支持「放弃本次修改」一键还原草稿', async () => {
+    renderPage()
+    // 等待节点清单与 node-1 接口加载完毕
+    await screen.findByRole('button', { name: '选择网口-eth1' })
+
+    // 未修改时不渲染底部变更条
+    expect(screen.queryByRole('region', { name: '未保存变更操作条' })).not.toBeInTheDocument()
+
+    // 触发两项修改：开启三层转发 + 新增一条 IPv4 静态路由
+    const ipFwdSwitch = screen.getByRole('switch', { name: '内核三层转发' })
+    fireEvent.click(ipFwdSwitch)
+    fireEvent.change(screen.getByLabelText('目的网段'), { target: { value: '10.99.0.0/16' } })
+    fireEvent.change(screen.getByLabelText('下一跳'), { target: { value: '172.30.10.9' } })
+    fireEvent.click(screen.getByRole('button', { name: /添加路由/ }))
+
+    // 底部变更条出现，包含唯一「有未保存的修改」与准确差异摘要芯片
+    expect(screen.getByRole('region', { name: '未保存变更操作条' })).toBeInTheDocument()
+    expect(screen.getByText('有未保存的修改')).toBeInTheDocument()
+    expect(screen.getByText('三层转发 开启')).toBeInTheDocument()
+    expect(screen.getByText('新增路由 +1')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /下发变更/ })).toBeEnabled()
+
+    // 点击「放弃本次修改」后草稿全部还原，不触发保存接口
+    fireEvent.click(screen.getByRole('button', { name: /放弃本次修改/ }))
+    expect(screen.queryByRole('region', { name: '未保存变更操作条' })).not.toBeInTheDocument()
+    expect(screen.queryByText('有未保存的修改')).not.toBeInTheDocument()
+    expect(screen.queryByText('10.99.0.0/16')).not.toBeInTheDocument()
+    expect(ipFwdSwitch).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('button', { name: /保存配置/ })).toBeDisabled()
+    expect(networkConfigApi.save).not.toHaveBeenCalled()
+  })
+
+  it('物理网口面板：支持点击可用端口快速勾选/取消，并直接联动新建网桥', async () => {
+    renderPage()
+    const eth1Btn = await screen.findByRole('button', { name: '选择网口-eth1' })
+    const eth2Btn = screen.getByRole('button', { name: '选择网口-eth2' })
+
+    // 管理口 eth0 与离线口 eth3 不可作为可点击端口按钮
+    expect(screen.queryByRole('button', { name: '选择网口-eth0' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '选择网口-eth3' })).not.toBeInTheDocument()
+
+    expect(eth1Btn).toHaveAttribute('aria-pressed', 'false')
+    expect(eth2Btn).toHaveAttribute('aria-pressed', 'false')
+
+    // 勾选 eth1 -> 取消勾选 -> 重新勾选 eth1 与 eth2
+    fireEvent.click(eth1Btn)
+    expect(eth1Btn).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(eth1Btn)
+    expect(eth1Btn).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(eth1Btn)
+    fireEvent.click(eth2Btn)
+    expect(eth1Btn).toHaveAttribute('aria-pressed', 'true')
+    expect(eth2Btn).toHaveAttribute('aria-pressed', 'true')
+
+    // 不展开下拉框，直接点击「新建网桥」即可创建 br0
+    fireEvent.click(screen.getByRole('button', { name: /新建网桥/ }))
+    expect(await screen.findByText('br0')).toBeInTheDocument()
+    expect(screen.getByText('新增网桥 +1')).toBeInTheDocument()
+    // 面板更新为已入桥状态，且不再作为可选按钮
+    expect(screen.getAllByText('已入 br0')).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: '选择网口-eth1' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '选择网口-eth2' })).not.toBeInTheDocument()
+  })
+
+  it('行详情查看按钮与中文字段标签：点击查看图标打开详情抽屉并展示中文字段名', async () => {
+    configs['node-1'] = {
+      default_node: 'node-1',
+      desired: {
+        bridges: [
+          {
+            name: 'br0',
+            ports: ['eth1', 'eth2'],
+            link_pair: { enabled: true, hold_down_ms: 1000, hold_up_ms: 5000, max_flaps_per_hour: 20 },
+          },
+        ],
+        ip_forward: true,
+        routes: [{ dst: '10.10.0.0/16', via: '172.30.10.2' }],
+      },
+      status: {
+        applied_at: '2026-11-29T09:42:18Z',
+        ok: true,
+        bridges: [{ name: 'br0', state: 'ok' }],
+        ip_forward: 'ok',
+        routes: [{ dst: '10.10.0.0/16', via: '172.30.10.2', state: 'ok' }],
+        link_pairs: [
+          {
+            bridge: 'br0',
+            state: 'PROPAGATED_DOWN',
+            down_port: 'eth1',
+            propagated_port: 'eth2',
+            flap_count_hour: 1,
+            message: '联动已触发',
+          },
+        ],
+      },
+    }
+    renderPage()
+    expect(await screen.findByText('联动异常 1')).toBeInTheDocument()
+
+    // 点击网桥行显式详情查看按钮
+    fireEvent.click(screen.getByRole('button', { name: '查看网桥详情-br0' }))
+    expect(await screen.findByText('网桥配置详情')).toBeInTheDocument()
+    expect(screen.getByText('端口联动配置')).toBeInTheDocument()
+    expect(screen.queryByText('link_pair')).not.toBeInTheDocument()
+  })
 })

@@ -1,0 +1,1342 @@
+/* ==========================================================================
+ * 系统运维 → 网络配置（Precision Network Appliance Control Plane）
+ * 作用域严格限定在 .nc-page 及本页专属浮层类 .nc-popover-*
+ * ========================================================================== */
+
+.nc-page {
+  --nc-surface: #ffffff;
+  --nc-surface-subtle: #f7f9fc;
+  --nc-surface-inset: #f4f7fb;
+  --nc-surface-hover: #f0f4ff;
+  --nc-border: #dfe6f1;
+  --nc-border-subtle: #ebf0f7;
+  --nc-border-interactive: #a8bff6;
+  --nc-ink-primary: #152033;
+  --nc-ink-secondary: #475569;
+  --nc-ink-muted: #64748b;
+  --nc-accent: #2f54eb;
+  --nc-accent-soft: #eef2ff;
+  --nc-accent-border: #c7d6fe;
+
+  --nc-ok-ink: #0f7b4c;
+  --nc-ok-bg: #ecfdf3;
+  --nc-ok-border: #a6f4c5;
+  --nc-warn-ink: #b54708;
+  --nc-warn-bg: #fffaeb;
+  --nc-warn-border: #fedf89;
+  --nc-err-ink: #b42318;
+  --nc-err-bg: #fef3f2;
+  --nc-err-border: #fecdca;
+  --nc-info-ink: #1d4ed8;
+  --nc-info-bg: #eff4ff;
+  --nc-info-border: #c7d7fe;
+
+  --nc-tp-ink: #0e7490;
+  --nc-tp-bg: #ecfeff;
+  --nc-tp-border: #a5f3fc;
+  --nc-fibre-ink: #6d28d9;
+  --nc-fibre-bg: #f5f3ff;
+  --nc-fibre-border: #ddd6fe;
+
+  --nc-mono: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --nc-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  max-width: 1680px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--nc-ink-primary);
+}
+
+/* ==========================================================================
+ * Tier 1: Unified Control Plane Header + Telemetry Rail
+ * ========================================================================== */
+
+.nc-header-shell {
+  background: var(--nc-surface);
+  border: 1px solid var(--nc-border);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.nc-command-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+}
+
+.nc-command-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.nc-page-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: var(--nc-ink-primary);
+}
+
+.nc-safety-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--nc-warn-border);
+  background: var(--nc-warn-bg);
+  color: var(--nc-warn-ink);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--nc-ease-out),
+    border-color 150ms var(--nc-ease-out);
+}
+
+.nc-safety-pill:hover,
+.nc-safety-pill:focus-visible {
+  background: #fef0c7;
+  border-color: #f59e0b;
+  outline: none;
+}
+
+.nc-command-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nc-node-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nc-node-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--nc-ink-secondary);
+  white-space: nowrap;
+}
+
+.nc-node-select {
+  min-width: 176px;
+}
+
+.nc-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.nc-mode-pill--local {
+  background: var(--nc-surface-inset);
+  color: var(--nc-ink-secondary);
+  border: 1px solid var(--nc-border);
+}
+
+.nc-mode-pill--remote {
+  background: var(--nc-info-bg);
+  color: var(--nc-info-ink);
+  border: 1px solid var(--nc-info-border);
+}
+
+.nc-mode-pill--readonly {
+  background: var(--nc-warn-bg);
+  color: var(--nc-warn-ink);
+  border: 1px solid var(--nc-warn-border);
+}
+
+.nc-vdivider {
+  width: 1px;
+  height: 20px;
+  background: var(--nc-border);
+  flex-shrink: 0;
+}
+
+.nc-context-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nc-context-banners .ant-alert {
+  border-radius: 8px;
+}
+
+/* Telemetry Rail (5-segment hairline horizontal strip) */
+.nc-telemetry-rail {
+  display: grid;
+  grid-template-columns: minmax(226px, 1.65fr) minmax(146px, 1.05fr) minmax(112px, 0.82fr) minmax(112px, 0.82fr) minmax(138px, 1fr);
+  border-top: 1px solid var(--nc-border-subtle);
+  background: linear-gradient(180deg, #fafbfe 0%, #f6f8fc 100%);
+  border-radius: 0 0 10px 10px;
+}
+
+.nc-telemetry-seg {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 9px 16px;
+  min-width: 0;
+  position: relative;
+}
+
+.nc-telemetry-seg + .nc-telemetry-seg {
+  border-left: 1px solid var(--nc-border-subtle);
+}
+
+.nc-telemetry-label {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--nc-ink-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.nc-telemetry-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 22px;
+}
+
+.nc-telemetry-value {
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--nc-ink-primary);
+}
+
+.nc-telemetry-unit {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nc-ink-muted);
+  margin-left: -4px;
+}
+
+.nc-telemetry-sub {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--nc-ink-muted);
+  font-family: var(--nc-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nc-telemetry-badge-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nc-telemetry-badge-row .ant-badge-status-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--nc-ink-primary);
+}
+
+.nc-telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.nc-telemetry-pill--warn {
+  background: var(--nc-warn-bg);
+  color: var(--nc-warn-ink);
+  border-color: var(--nc-warn-border);
+}
+
+.nc-telemetry-pill--err {
+  background: var(--nc-err-bg);
+  color: var(--nc-err-ink);
+  border-color: var(--nc-err-border);
+}
+
+.nc-telemetry-pill--ok {
+  background: var(--nc-ok-bg);
+  color: var(--nc-ok-ink);
+  border-color: var(--nc-ok-border);
+}
+
+.nc-telemetry-pill--neutral {
+  background: var(--nc-surface);
+  color: var(--nc-ink-secondary);
+  border-color: var(--nc-border);
+}
+
+.nc-jump-pill {
+  cursor: pointer;
+  transition:
+    transform 150ms var(--nc-ease-out),
+    box-shadow 150ms var(--nc-ease-out);
+}
+
+.nc-jump-pill:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(180, 35, 24, 0.14);
+}
+
+.nc-state-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.nc-state-dot--ok {
+  background: #12b76a;
+  box-shadow: 0 0 0 2px rgba(18, 183, 106, 0.18);
+}
+
+.nc-state-dot--warn {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
+}
+
+.nc-state-dot--err {
+  background: #f04438;
+  box-shadow: 0 0 0 2px rgba(240, 68, 56, 0.2);
+}
+
+.nc-state-dot--muted {
+  background: #94a3b8;
+}
+
+.nc-state-dot--accent {
+  background: var(--nc-accent);
+  box-shadow: 0 0 0 2px rgba(47, 84, 235, 0.16);
+}
+
+/* ==========================================================================
+ * Tier 2A: Physical Port Allocation Faceplate (Hardware Switch Chassis)
+ * ========================================================================== */
+
+.nc-faceplate {
+  background: linear-gradient(180deg, #fafcfe 0%, #ffffff 100%);
+  border: 1px solid var(--nc-border);
+  border-radius: 10px;
+  padding: 10px 14px 12px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.nc-faceplate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.nc-faceplate-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nc-kicker {
+  font-size: 10.5px;
+  line-height: 14px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--nc-ink-muted);
+}
+
+.nc-faceplate-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--nc-ink-primary);
+}
+
+.nc-faceplate-ratio {
+  font-size: 11.5px;
+  font-family: var(--nc-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--nc-ink-secondary);
+  background: var(--nc-surface-inset);
+  border: 1px solid var(--nc-border-subtle);
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.nc-faceplate-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--nc-ink-muted);
+}
+
+.nc-faceplate-hint {
+  color: var(--nc-accent);
+  font-weight: 500;
+}
+
+.nc-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.nc-port-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 7px;
+}
+
+.nc-port-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--nc-border);
+  background: var(--nc-surface);
+  text-align: left;
+  font-family: inherit;
+  min-width: 0;
+  transition:
+    border-color 150ms var(--nc-ease-out),
+    background-color 150ms var(--nc-ease-out),
+    box-shadow 150ms var(--nc-ease-out),
+    transform 150ms var(--nc-ease-out);
+}
+
+.nc-port-tile--interactive {
+  cursor: pointer;
+}
+
+.nc-port-tile--interactive:hover {
+  border-color: var(--nc-border-interactive);
+  background: var(--nc-surface-hover);
+  transform: translateY(-1px);
+  box-shadow: 0 3px 10px -2px rgba(47, 84, 235, 0.12);
+}
+
+.nc-port-tile--interactive:focus-visible {
+  outline: 2px solid var(--nc-accent);
+  outline-offset: 1px;
+}
+
+.nc-port-tile--selected {
+  border-color: var(--nc-accent);
+  background: var(--nc-accent-soft);
+  box-shadow: 0 0 0 2px rgba(47, 84, 235, 0.16);
+}
+
+.nc-port-tile--assigned {
+  background: #f8faff;
+  border-color: #d6e0f7;
+}
+
+.nc-port-tile--fault {
+  background: #fff8f6;
+  border-color: var(--nc-err-border);
+}
+
+.nc-port-tile--locked {
+  background: var(--nc-surface-subtle);
+  border-color: var(--nc-border-subtle);
+}
+
+.nc-port-tile--offline {
+  background: #f8fafc;
+  border-color: #e6ebf2;
+  border-style: dashed;
+  opacity: 0.72;
+}
+
+.nc-port-tile-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nc-port-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nc-port-name {
+  font-family: var(--nc-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nc-ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nc-port-tile-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nc-port-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nc-port-badge--bridge {
+  background: var(--nc-accent-soft);
+  color: var(--nc-accent);
+  border: 1px solid var(--nc-accent-border);
+  font-family: var(--nc-mono);
+  font-weight: 600;
+}
+
+.nc-port-badge--selected {
+  background: var(--nc-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.nc-port-badge--available {
+  background: var(--nc-ok-bg);
+  color: var(--nc-ok-ink);
+  border: 1px solid var(--nc-ok-border);
+}
+
+.nc-port-badge--locked {
+  background: #edf1f7;
+  color: var(--nc-ink-secondary);
+}
+
+.nc-port-badge--offline {
+  background: #f1f5f9;
+  color: var(--nc-ink-muted);
+}
+
+.nc-port-badge--fault {
+  background: var(--nc-err-bg);
+  color: var(--nc-err-ink);
+  border: 1px solid var(--nc-err-border);
+}
+
+.nc-port-media-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--nc-ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-port-media-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.nc-port-media-dot--tp {
+  background: var(--nc-tp-ink);
+}
+
+.nc-port-media-dot--fibre {
+  background: var(--nc-fibre-ink);
+}
+
+.nc-port-media-dot--unknown {
+  background: var(--nc-ink-muted);
+}
+
+/* ==========================================================================
+ * Tier 2B & 3: Structured Panels (Bridges, Routes, Execution Status)
+ * ========================================================================== */
+
+.nc-panel {
+  background: var(--nc-surface);
+  border: 1px solid var(--nc-border);
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  overflow: visible;
+}
+
+.nc-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+  background: linear-gradient(180deg, #fafbfe 0%, #ffffff 100%);
+  border-radius: 10px 10px 0 0;
+}
+
+.nc-panel-head-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.nc-panel-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nc-panel-title {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 20px;
+  font-weight: 650;
+  color: var(--nc-ink-primary);
+}
+
+.nc-panel-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--nc-surface-inset);
+  border: 1px solid var(--nc-border);
+  font-family: var(--nc-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nc-ink-secondary);
+}
+
+.nc-panel-caption {
+  font-size: 12px;
+  color: var(--nc-ink-muted);
+}
+
+.nc-panel-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nc-help-trigger {
+  font-size: 12px;
+  color: var(--nc-ink-secondary);
+}
+
+/* Kernel L3 Forward Feature Pill in Routes Header */
+.nc-forward-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--nc-border);
+  background: var(--nc-surface-subtle);
+  transition:
+    background-color 160ms var(--nc-ease-out),
+    border-color 160ms var(--nc-ease-out);
+}
+
+.nc-forward-pill--on {
+  background: var(--nc-ok-bg);
+  border-color: var(--nc-ok-border);
+}
+
+.nc-forward-pill-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--nc-ink-primary);
+  white-space: nowrap;
+}
+
+/* Panel Table Normalization */
+.nc-panel-table .ant-table-wrapper .ant-table {
+  border-radius: 0;
+}
+
+.nc-panel-table .ant-table-thead > tr > th {
+  background: #f9fafd;
+  color: var(--nc-ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--nc-border-subtle);
+}
+
+.nc-panel-table .ant-table-tbody > tr > td {
+  padding: 8px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: middle;
+}
+
+.nc-panel-table .ant-table-tbody > tr:last-child > td {
+  border-bottom: none;
+}
+
+.nc-panel-table .ant-table-tbody > tr:hover > td {
+  background: #f7faff;
+}
+
+.nc-panel-table .ant-table-placeholder > td {
+  padding: 16px 14px;
+  color: var(--nc-ink-muted);
+  font-size: 12.5px;
+}
+
+/* Technical Identifiers & Port Chips */
+.nc-mono {
+  font-family: var(--nc-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.nc-bridge-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nc-bridge-name {
+  font-family: var(--nc-mono);
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--nc-ink-primary);
+  background: var(--nc-surface-inset);
+  border: 1px solid var(--nc-border);
+  padding: 1px 8px;
+  border-radius: 5px;
+}
+
+.nc-port-flow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nc-port-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--nc-border);
+  background: var(--nc-surface);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.nc-port-chip--tp {
+  border-color: #d1eef4;
+  background: #f7fdfe;
+}
+
+.nc-port-chip--fibre {
+  border-color: #e5dcfe;
+  background: #faf8ff;
+}
+
+.nc-port-chip-name {
+  font-family: var(--nc-mono);
+  font-weight: 600;
+  color: var(--nc-ink-primary);
+}
+
+.nc-port-chip-meta {
+  font-size: 10.5px;
+  color: var(--nc-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.nc-pair-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--nc-accent-soft);
+  color: var(--nc-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.nc-linkpair-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nc-linkpair-param-btn.ant-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 5px;
+  background: var(--nc-accent-soft);
+  border: 1px solid var(--nc-accent-border);
+  color: var(--nc-accent);
+  font-family: var(--nc-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.nc-linkpair-param-btn.ant-btn:hover {
+  background: #e0e7ff;
+  border-color: var(--nc-accent);
+  color: #1d39c4;
+}
+
+.nc-route-code {
+  display: inline-block;
+  font-family: var(--nc-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--nc-ink-primary);
+  background: var(--nc-surface-inset);
+  border: 1px solid var(--nc-border-subtle);
+  padding: 1px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+.nc-route-via-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nc-route-arrow {
+  color: var(--nc-ink-muted);
+  font-size: 12px;
+  user-select: none;
+}
+
+.nc-sync-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--nc-ink-secondary);
+  white-space: nowrap;
+}
+
+.nc-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+/* Integrated Inline Composer Footer */
+.nc-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 16px 12px;
+  background: var(--nc-surface-subtle);
+  border-top: 1px dashed var(--nc-border);
+  border-radius: 0 0 10px 10px;
+}
+
+.nc-composer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-composer-field--grow {
+  flex: 1 1 320px;
+  min-width: 280px;
+}
+
+.nc-composer-label {
+  font-size: 11px;
+  line-height: 14px;
+  font-weight: 600;
+  color: var(--nc-ink-muted);
+}
+
+.nc-mono-input {
+  font-family: var(--nc-mono);
+}
+
+.nc-composer-btn {
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+ * Tier 3: Flattened Runtime Execution Status Panel (No Nested Cards)
+ * ========================================================================== */
+
+.nc-status-body {
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.nc-status-forward-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--nc-ink-secondary);
+}
+
+.nc-status-forward-meta .ant-tag {
+  margin-inline-end: 0;
+}
+
+/* Inset Transparent Redirect Band (NOT a Card) */
+.nc-inset-band {
+  background: var(--nc-surface-subtle);
+  border: 1px solid var(--nc-border);
+  border-radius: 8px;
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nc-inset-band--degraded {
+  background: #fff9f8;
+  border-color: var(--nc-err-border);
+}
+
+.nc-inset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.nc-inset-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nc-inset-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--nc-ink-primary);
+}
+
+.nc-inset-updated {
+  font-family: var(--nc-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--nc-ink-muted);
+}
+
+.nc-inset-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--nc-ink-secondary);
+}
+
+.nc-inset-probes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nc-inset-probes .ant-tag {
+  margin-inline-end: 0;
+}
+
+/* Container-Query Responsive 2-Column Bridge & Route Receipts */
+.nc-receipts-container {
+  container-name: nc-status;
+  container-type: inline-size;
+}
+
+.nc-receipts-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+}
+
+@container nc-status (min-width: 960px) {
+  .nc-receipts-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.18fr);
+    gap: 16px;
+    align-items: start;
+  }
+}
+
+.nc-subband {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nc-subband--divided {
+  padding-top: 14px;
+  border-top: 1px solid var(--nc-border-subtle);
+}
+
+.nc-subband-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nc-subband-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--nc-ink-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nc-subband-table {
+  border: 1px solid var(--nc-border-subtle);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+.nc-subband-table .ant-table {
+  min-width: 430px;
+}
+
+.nc-subband-table .ant-table-thead > tr > th {
+  background: #f8fafd;
+  color: var(--nc-ink-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 10px;
+}
+
+.nc-subband-table .ant-table-tbody > tr > td {
+  padding: 7px 10px;
+  font-size: 12.5px;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Compact Error Alert inside Table Cells */
+.nc-table-error-alert.ant-alert {
+  padding: 5px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.nc-table-error-alert.ant-alert .ant-alert-section,
+.nc-table-error-alert.ant-alert .ant-alert-title {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.nc-table-error-alert.ant-alert .ant-alert-icon {
+  font-size: 13px;
+  margin-inline-end: 6px;
+}
+
+.nc-compact-alert.ant-alert {
+  padding: 7px 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+
+/* ==========================================================================
+ * Tier 4: Bottom-Sticky Unsaved Changes Dock
+ * ========================================================================== */
+
+@keyframes nc-dock-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.nc-unsaved-dock {
+  position: sticky;
+  bottom: 16px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--nc-warn-border);
+  box-shadow:
+    0 10px 28px -6px rgba(15, 23, 42, 0.14),
+    0 2px 6px rgba(15, 23, 42, 0.06);
+  animation: nc-dock-enter 220ms var(--nc-ease-out) both;
+}
+
+.nc-unsaved-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.nc-unsaved-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--nc-warn-ink);
+  white-space: nowrap;
+}
+
+.nc-diff-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nc-diff-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nc-diff-chip--add {
+  background: var(--nc-ok-bg);
+  color: var(--nc-ok-ink);
+  border: 1px solid var(--nc-ok-border);
+}
+
+.nc-diff-chip--remove {
+  background: var(--nc-err-bg);
+  color: var(--nc-err-ink);
+  border: 1px solid var(--nc-err-border);
+}
+
+.nc-diff-chip--modify {
+  background: var(--nc-info-bg);
+  color: var(--nc-info-ink);
+  border: 1px solid var(--nc-info-border);
+}
+
+.nc-unsaved-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+ * Popover Content Styles (Portal-rendered)
+ * ========================================================================== */
+
+.nc-popover-grid {
+  width: 286px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nc-popover-row {
+  display: grid;
+  grid-template-columns: 1fr 116px;
+  align-items: center;
+  gap: 10px;
+}
+
+.nc-popover-field-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nc-popover-field-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #152033;
+}
+
+.nc-popover-field-hint {
+  font-size: 11px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.nc-popover-rules {
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #334155;
+}
+
+.nc-popover-rules ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* ==========================================================================
+ * Responsive Breakpoints & Reduced Motion
+ * ========================================================================== */
+
+@media (max-width: 1320px) {
+  .nc-telemetry-seg {
+    padding: 9px 12px;
+  }
+}
+
+@media (max-width: 1120px) {
+  .nc-port-grid {
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  }
+
+  .nc-telemetry-rail {
+    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  }
+
+  .nc-telemetry-seg + .nc-telemetry-seg {
+    border-left: none;
+  }
+
+  .nc-telemetry-seg {
+    border-bottom: 1px solid var(--nc-border-subtle);
+  }
+}
+
+@media (max-width: 768px) {
+  .nc-command-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .nc-command-right {
+    justify-content: flex-start;
+  }
+
+  .nc-vdivider {
+    display: none;
+  }
+
+  .nc-composer-field--grow {
+    min-width: 100%;
+  }
+
+  .nc-unsaved-dock {
+    bottom: 8px;
+    padding: 10px 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nc-unsaved-dock {
+    animation: none;
+  }
+
+  .nc-port-tile,
+  .nc-jump-pill,
+  .nc-safety-pill,
+  .nc-forward-pill {
+    transition: none;
+  }
+}
