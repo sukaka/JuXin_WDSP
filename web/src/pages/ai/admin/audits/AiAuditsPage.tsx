@@ -24,7 +24,7 @@ import QueryErrorAlert from '../../../../components/QueryErrorAlert'
 import StatusTag from '../../../../components/StatusTag'
 import { useAuthStore } from '../../../../stores/auth'
 import { AI_AGENT_NAMES, AI_TASK_TYPE_META } from '../../../../utils/ai'
-import { AI_AUDIT_ACTION_LABELS } from '../../../../utils/i18nLabels'
+import { AI_AUDIT_ACTION_LABELS, AI_TOOL_SOURCE_LABELS } from '../../../../utils/i18nLabels'
 import { hasPermission } from '../../../../utils/permission'
 
 const AI_CONFIRM_RESULT_LABELS: Record<string, string> = {
@@ -121,7 +121,12 @@ export default function AiAuditsPage() {
       width: 150,
       render: (v: string) => (v ? AI_AGENT_NAMES[v] ?? v : '-'),
     },
-    { title: '工具', dataIndex: 'tool_code', width: 130, render: (v: string) => v || '-' },
+    {
+      title: '工具',
+      dataIndex: 'tool_code',
+      width: 130,
+      render: (v: string) => (v ? AI_TOOL_SOURCE_LABELS[v] ?? v : '-'),
+    },
     {
       title: '令牌用量',
       key: 'tokens',
@@ -250,7 +255,9 @@ export default function AiAuditsPage() {
               <Descriptions.Item label="智能体">
                 {selected.agent_code ? AI_AGENT_NAMES[selected.agent_code] ?? selected.agent_code : '-'}
               </Descriptions.Item>
-              <Descriptions.Item label="工具">{selected.tool_code || '-'}</Descriptions.Item>
+              <Descriptions.Item label="工具">
+                {selected.tool_code ? AI_TOOL_SOURCE_LABELS[selected.tool_code] ?? selected.tool_code : '-'}
+              </Descriptions.Item>
               <Descriptions.Item label="模型">{selected.model_code || '-'}</Descriptions.Item>
               <Descriptions.Item label="提示词版本">
                 {selected.prompt_version || '-'}

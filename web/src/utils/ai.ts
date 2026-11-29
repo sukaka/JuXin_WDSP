@@ -117,6 +117,54 @@ export const AI_AGENT_NAMES: Record<string, string> = {
   api_security: 'API 安全分析智能体',
 }
 
+/** 内置质量评估集编码 → 中文展示名（兼作历史运行记录与旧种子名称兜底） */
+export const AI_EVAL_SET_NAMES: Record<string, string> = {
+  eval_api_security_analysis: 'API 安全分析集',
+  eval_attack_chain: '攻击链集',
+  eval_attack_profile: '攻击画像集',
+  eval_event_analysis: '单事件分析集',
+  eval_false_positive: '误报分析集',
+  eval_insufficient_data: '数据不足集',
+  eval_policy_advice: '策略建议集',
+  eval_privilege_denial: '权限越权集',
+  eval_prompt_injection: '提示词注入防护集',
+  eval_report_summary: '报告总结集',
+  eval_root_cause: '根因分析集',
+  eval_rule_explain: '规则解释集',
+  eval_what_if: '策略变更模拟集',
+}
+
+/** 000143 历史英文种子名 → 统一中文化展示（兼容尚未执行 000259 迁移的存量环境） */
+const LEGACY_EVAL_SET_NAMES: Record<string, string> = {
+  'Prompt Injection防护集': '提示词注入防护集',
+  'What-If模拟集': '策略变更模拟集',
+}
+
+/** 将评估集编码/原始名称规范为中文展示名 */
+export function formatEvalSetName(code?: string | null, rawName?: string | null): string {
+  const trimmedName = rawName?.trim()
+  if (trimmedName) {
+    return LEGACY_EVAL_SET_NAMES[trimmedName] ?? trimmedName
+  }
+  const trimmedCode = code?.trim()
+  if (trimmedCode) {
+    return AI_EVAL_SET_NAMES[trimmedCode] ?? trimmedCode
+  }
+  return '-'
+}
+
+/** 将回归失败摘要中的历史内部 eval_* 编码与旧英文名替换为中文评估集名称 */
+export function formatRegressionFailureSummary(summary?: string | null): string {
+  if (!summary) return ''
+  let out = summary.replace(/\beval_[a-z0-9_]+\b/g, (code) => AI_EVAL_SET_NAMES[code] ?? code)
+  for (const [legacy, localized] of Object.entries(LEGACY_EVAL_SET_NAMES)) {
+    if (out.includes(legacy)) {
+      out = out.split(legacy).join(localized)
+    }
+  }
+  return out
+}
+
 export const AI_NOISE_SOURCE_META: Record<string, { color: string; label: string }> = {
   WAF: { color: 'blue', label: 'WAF 事件' },
   API: { color: 'purple', label: 'API 事件' },

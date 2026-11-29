@@ -27,10 +27,15 @@ import AnalyzeResultView from '../../../components/ai/AnalyzeResultView'
 import QueryErrorAlert from '../../../components/QueryErrorAlert'
 import StatusTag from '../../../components/StatusTag'
 import { useAuthStore } from '../../../stores/auth'
-import { formatDateTime, formatJson } from '../../../utils/format'
+import { formatDateTime } from '../../../utils/format'
 import { hasAnyPermission, hasPermission } from '../../../utils/permission'
 import { AI_DRAFT_ACTIONABLE_STATUSES, AI_DRAFT_STATUS_META, AI_DRAFT_TARGET_ROUTES, AI_DRAFT_TYPE_META, AI_RISK_META } from '../../../utils/ai'
-import { AI_DRAFT_TARGET_TYPE_LABELS } from '../../../utils/i18nLabels'
+import {
+  AI_DRAFT_TARGET_TYPE_LABELS,
+  AI_TOOL_SOURCE_LABELS,
+  COMMON_DETAIL_FIELD_LABELS,
+  COMMON_DETAIL_VALUE_LABELS,
+} from '../../../utils/i18nLabels'
 import {
   WHAT_IF_PARANOIA_LEVEL_OPTIONS,
   WHAT_IF_SCENARIO_OPTIONS,
@@ -58,6 +63,115 @@ async function fetchAllWhatIfExceptions() {
     if (next.items.length === 0) break
   }
   return { ...first, items }
+}
+
+function safeParseJsonString(value: unknown): unknown {
+  let cur = value
+  for (let i = 0; i < 2; i += 1) {
+    if (typeof cur !== 'string') break
+    const trimmed = cur.trim()
+    const isObjectOrArray = trimmed.startsWith('{') || trimmed.startsWith('[')
+    const isQuoted = trimmed.startsWith('"')
+    if (!isObjectOrArray && !isQuoted) break
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (isQuoted) {
+        if (typeof parsed !== 'string') break
+        const innerTrimmed = parsed.trim()
+        if (
+          !innerTrimmed.startsWith('{') &&
+          !innerTrimmed.startsWith('[') &&
+          !innerTrimmed.startsWith('"')
+        ) {
+          break
+        }
+      }
+      cur = parsed
+    } catch {
+      break
+    }
+  }
+  return cur
+}
+
+function formatEvidenceValue(key: string, rawValue: unknown): string {
+  const value = safeParseJsonString(rawValue)
+  if (value === null || value === undefined || value === '') return '-'
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '-'
+    return value.map((item) => formatEvidenceValue(key, item)).join('、')
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+    if (entries.length === 0) return '-'
+    return entries
+      .map(([k, v]) => `${COMMON_DETAIL_FIELD_LABELS[k] ?? k}：${formatEvidenceValue(k, v)}`)
+      .join('；')
+  }
+  const text = String(value)
+  if (key === 'source' && AI_TOOL_SOURCE_LABELS[text]) {
+    return AI_TOOL_SOURCE_LABELS[text]
+  }
+  return COMMON_DETAIL_VALUE_LABELS[key]?.[text] ?? AI_TOOL_SOURCE_LABELS[text] ?? text
+}
+
+function renderEvidenceReferences(rawRefs: unknown) {
+  const refs = safeParseJsonString(rawRefs)
+  if (refs === null || refs === undefined || refs === '') {
+    return <Typography.Text type="secondary">暂无证据引用</Typography.Text>
+  }
+  if (Array.isArray(refs)) {
+    if (refs.length === 0) {
+      return <Typography.Text type="secondary">暂无证据引用</Typography.Text>
+    }
+    return (
+      <Space direction="vertical" size={8} style={{ display: 'flex' }}>
+        {refs.map((rawItem, idx) => {
+          const item = safeParseJsonString(rawItem)
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const entries = Object.entries(item as Record<string, unknown>)
+            return (
+              <Card key={idx} size="small" title={`证据 #${idx + 1}`}>
+                {entries.length === 0 ? (
+                  <Typography.Text type="secondary">-</Typography.Text>
+                ) : (
+                  <Descriptions column={1} size="small">
+                    {entries.map(([k, v]) => (
+                      <Descriptions.Item key={k} label={COMMON_DETAIL_FIELD_LABELS[k] ?? k}>
+                        {formatEvidenceValue(k, v)}
+                      </Descriptions.Item>
+                    ))}
+                  </Descriptions>
+                )}
+              </Card>
+            )
+          }
+          return (
+            <Card key={idx} size="small">
+              <Typography.Text>{formatEvidenceValue('source', item)}</Typography.Text>
+            </Card>
+          )
+        })}
+      </Space>
+    )
+  }
+  if (typeof refs === 'object') {
+    const entries = Object.entries(refs as Record<string, unknown>)
+    if (entries.length === 0) {
+      return <Typography.Text type="secondary">暂无证据引用</Typography.Text>
+    }
+    return (
+      <Descriptions column={1} bordered size="small">
+        {entries.map(([k, v]) => (
+          <Descriptions.Item key={k} label={COMMON_DETAIL_FIELD_LABELS[k] ?? k}>
+            {formatEvidenceValue(k, v)}
+          </Descriptions.Item>
+        ))}
+      </Descriptions>
+    )
+  }
+  return <Typography.Text>{formatEvidenceValue('source', refs)}</Typography.Text>
 }
 
 /** AI 草稿查看权限点（任一即可） */
@@ -601,18 +715,7 @@ export default function PolicyRecommendationPage() {
               {draft.summary || '-'}
             </Typography.Paragraph>
             <Typography.Title level={5}>证据引用</Typography.Title>
-            <pre
-              style={{
-                background: '#f5f5f5',
-                padding: 12,
-                borderRadius: 6,
-                maxHeight: 320,
-                overflow: 'auto',
-                fontSize: 12,
-              }}
-            >
-              {formatJson(draft.evidence_references)}
-            </pre>
+            {renderEvidenceReferences(draft.evidence_references)}
           </>
         ) : null}
       </Drawer>

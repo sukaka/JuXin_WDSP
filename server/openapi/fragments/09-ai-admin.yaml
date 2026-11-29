@@ -2351,6 +2351,7 @@ components:
       required: [code, threshold, score, passed, total, passed_count, case_errors]
       properties:
         code: { type: string, description: 评估集编码（如 eval_prompt_injection） }
+        name: { type: string, description: 评估集名称（中文展示名） }
         threshold: { type: number, description: 通过阈值（百分制；安全类 100，一般 80） }
         score: { type: number, description: 本次得分（百分制，两位小数） }
         passed: { type: boolean, description: 该集是否达标（得分达阈值且无用例执行失败） }

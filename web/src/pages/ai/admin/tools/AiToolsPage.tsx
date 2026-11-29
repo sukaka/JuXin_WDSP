@@ -104,7 +104,7 @@ export default function AiToolsPage() {
       ellipsis: true,
       render: (v: string) => v || '-',
     },
-    { title: '超时(s)', dataIndex: 'timeout_seconds', width: 90 },
+    { title: '超时（秒）', dataIndex: 'timeout_seconds', width: 100 },
     { title: '最大返回数', dataIndex: 'max_results', width: 110 },
     {
       title: '状态',

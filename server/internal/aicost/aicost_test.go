@@ -112,3 +112,15 @@ func TestCheckHighCostQuotaNilDBFailsClosed(t *testing.T) {
 		t.Errorf("err = %v, 存储不可用不应误报为配额超限（避免前端误导为 429）", err)
 	}
 }
+
+// TestRecordUsageNilDBFailsClosed 用量存储未装配时返回明确错误而非 panic。
+func TestRecordUsageNilDBFailsClosed(t *testing.T) {
+	var nilRec *Recorder
+	if err := nilRec.RecordUsage(context.Background(), uuid.New(), nil, nil, nil, 10, 20, 0, 0.1); err == nil {
+		t.Fatal("nil Recorder.RecordUsage 应返回错误")
+	}
+	r := NewRecorder(nil, DefaultQuotas())
+	if err := r.RecordUsage(context.Background(), uuid.New(), nil, nil, nil, 10, 20, 0, 0.1); err == nil {
+		t.Fatal("db 为 nil 时 RecordUsage 应返回错误")
+	}
+}

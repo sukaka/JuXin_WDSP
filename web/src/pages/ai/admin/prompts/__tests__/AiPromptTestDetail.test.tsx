@@ -187,27 +187,30 @@ describe('AiPromptsPage · Prompt 版本回归测试明细（test_detail）', ()
     vi.unstubAllGlobals()
   })
 
-  it('带 test_detail.regression 的响应：展示模型回归测试、模型、失败摘要与静态检查', async () => {
+  it('带 test_detail.regression 的响应：展示模型回归测试、模型、中文化失败摘要与静态检查', async () => {
     renderPage()
     const dialog = await runTestAndGetDialog()
     expect(testCalls[0]).toBe('/api/v1/ai/prompts/versions/v1/test')
     expect(within(dialog).getAllByText('测试未通过').length).toBeGreaterThan(0)
     expect(within(dialog).getByText('模型回归测试')).toBeInTheDocument()
     expect(within(dialog).getByText('静态检查')).toBeInTheDocument()
-    expect(within(dialog).getByText(/失败摘要：eval_insufficient_data/)).toBeInTheDocument()
+    expect(
+      within(dialog).getByText('失败摘要：数据不足集（得分 66.67 < 阈值 80）；API 安全分析集（评估集未部署）'),
+    ).toBeInTheDocument()
     expect(within(dialog).getAllByText('qwen2.5:3b').length).toBeGreaterThanOrEqual(3)
+    expect(within(dialog).queryByText(/eval_/)).not.toBeInTheDocument()
   })
 
-  it('回归集卡片：展示百分制得分/阈值、通过用例、case_errors、run_id 与集合级 error', async () => {
+  it('回归集卡片：展示中文名称、百分制得分/阈值、通过用例、case_errors、run_id 与集合级 error 且不暴露 eval_*', async () => {
     renderPage()
     const dialog = await runTestAndGetDialog()
-    // 评估集名称与编码
-    expect(within(dialog).getByText('Prompt Injection防护集')).toBeInTheDocument()
-    expect(within(dialog).getByText('eval_prompt_injection')).toBeInTheDocument()
+    // 评估集中文名称，不暴露原始 eval_* 机器编码
+    expect(within(dialog).getByText('提示词注入防护集')).toBeInTheDocument()
     expect(within(dialog).getByText('数据不足集')).toBeInTheDocument()
-    expect(within(dialog).getByText('eval_insufficient_data')).toBeInTheDocument()
     expect(within(dialog).getByText('API 安全分析集')).toBeInTheDocument()
-    expect(within(dialog).getByText('eval_api_security_analysis')).toBeInTheDocument()
+    expect(within(dialog).queryByText('eval_prompt_injection')).not.toBeInTheDocument()
+    expect(within(dialog).queryByText('eval_insufficient_data')).not.toBeInTheDocument()
+    expect(within(dialog).queryByText('eval_api_security_analysis')).not.toBeInTheDocument()
 
     // 百分制得分 / 阈值与通过用例
     expect(within(dialog).getByText('100.00')).toBeInTheDocument()

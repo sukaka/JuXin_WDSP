@@ -124,10 +124,14 @@ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
 	if err != nil {
 		return uuid.Nil, err
 	}
-	// 更新会话 token 计数
+	// 更新会话 token 计数（未调用模型/降级/无 usage 时按消息内容估算上下文占用，保证 MaybeCompress 正常工作）
+	ctxTok := inTok + outTok
+	if ctxTok <= 0 {
+		ctxTok = EstimateTokens(content)
+	}
 	if _, err := s.db.Exec(ctx, `
 UPDATE ai_sessions SET updated_at=now(), context_token_count = context_token_count + $2 WHERE id=$1`,
-		sessionID, inTok+outTok); err != nil {
+		sessionID, ctxTok); err != nil {
 		return uuid.Nil, err
 	}
 	return id, nil

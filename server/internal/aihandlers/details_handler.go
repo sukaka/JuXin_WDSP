@@ -119,10 +119,10 @@ func (d *Deps) EvalRunGet(w http.ResponseWriter, r *http.Request) {
 	}
 	var run evalRunDTO
 	err = d.DB.QueryRow(r.Context(), `
-SELECT r.id, r.evaluation_set_id, s.code, r.status, r.score, r.details, r.started_at, r.finished_at
+SELECT r.id, r.evaluation_set_id, s.code, s.name, r.status, r.score, r.details, r.started_at, r.finished_at
 FROM ai_evaluation_runs r JOIN ai_evaluation_sets s ON s.id = r.evaluation_set_id
 WHERE r.id=$1`, id).
-		Scan(&run.ID, &run.EvaluationSetID, &run.SetCode, &run.Status,
+		Scan(&run.ID, &run.EvaluationSetID, &run.SetCode, &run.SetName, &run.Status,
 			&run.Score, &run.Details, &run.StartedAt, &run.FinishedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

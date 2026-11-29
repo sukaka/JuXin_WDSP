@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -336,6 +338,126 @@ func ResolveRunTimeRange(in RunInput, effectiveMessage string, now time.Time) Qu
 	return ParseQueryTimeRange(effectiveMessage, now)
 }
 
+// LLMCallUsage 单次实际成功的 LLM 调用真实用量记录。
+type LLMCallUsage struct {
+	ModelID      uuid.UUID
+	ModelCode    string
+	InputTokens  int
+	OutputTokens int
+	Cost         float64
+}
+
+type llmUsageTracker struct {
+	mu    sync.Mutex
+	calls []LLMCallUsage
+}
+
+func (t *llmUsageTracker) record(res *aimodel.ChatResult) {
+	if t == nil || res == nil {
+		return
+	}
+	inTok := res.InputTokens
+	if inTok < 0 {
+		inTok = 0
+	}
+	outTok := res.OutputTokens
+	if outTok < 0 {
+		outTok = 0
+	}
+	cost := res.Cost
+	if cost < 0 {
+		cost = 0
+	}
+	t.mu.Lock()
+	t.calls = append(t.calls, LLMCallUsage{
+		ModelID:      res.ModelID,
+		ModelCode:    strings.TrimSpace(res.ModelCode),
+		InputTokens:  inTok,
+		OutputTokens: outTok,
+		Cost:         cost,
+	})
+	t.mu.Unlock()
+}
+
+type llmUsageSummary struct {
+	calls         []LLMCallUsage
+	modelCalls    int
+	inputTokens   int
+	outputTokens  int
+	estimatedCost float64
+	modelID       *uuid.UUID
+	modelCode     string
+}
+
+func (t *llmUsageTracker) summary() llmUsageSummary {
+	if t == nil {
+		return llmUsageSummary{}
+	}
+	t.mu.Lock()
+	calls := append([]LLMCallUsage(nil), t.calls...)
+	t.mu.Unlock()
+
+	var out llmUsageSummary
+	out.calls = calls
+	out.modelCalls = len(calls)
+	codes := make([]string, 0, len(calls))
+	for _, c := range calls {
+		out.inputTokens += c.InputTokens
+		out.outputTokens += c.OutputTokens
+		out.estimatedCost += c.Cost
+		if c.ModelID != uuid.Nil {
+			id := c.ModelID
+			out.modelID = &id
+		}
+		if c.ModelCode != "" {
+			codes = append(codes, c.ModelCode)
+		}
+	}
+	out.modelCode = joinUniqueModelCodes(codes, 100)
+	return out
+}
+
+func joinUniqueModelCodes(codes []string, maxLen int) string {
+	seen := make(map[string]struct{}, len(codes))
+	uniq := make([]string, 0, len(codes))
+	for _, raw := range codes {
+		c := strings.TrimSpace(raw)
+		if c == "" {
+			continue
+		}
+		if _, ok := seen[c]; ok {
+			continue
+		}
+		seen[c] = struct{}{}
+		uniq = append(uniq, c)
+	}
+	if len(uniq) == 0 {
+		return ""
+	}
+	joined := strings.Join(uniq, ",")
+	return truncateMaxUTF8(joined, maxLen)
+}
+
+func truncateMaxUTF8(s string, maxLimit int) string {
+	if maxLimit <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= maxLimit && utf8.RuneCountInString(s) <= maxLimit {
+		return s
+	}
+	var b strings.Builder
+	runes := 0
+	for _, r := range s {
+		rl := utf8.RuneLen(r)
+		if runes+1 > maxLimit || b.Len()+rl > maxLimit {
+			break
+		}
+		b.WriteRune(r)
+		runes++
+	}
+	return b.String()
+}
+
 // RunResult 编排结果。
 type RunResult struct {
 	TaskID       uuid.UUID
@@ -348,6 +470,14 @@ type RunResult struct {
 	FinishReason string
 	// AutoContinues 本轮 finish_reason=length 触发的自动续写次数（0 表示未续写）
 	AutoContinues int
+	// LLMCalls 本轮实际成功的 LLM 调用明细（skipLLMCompose 或全部降级时为空）。
+	LLMCalls      []LLMCallUsage
+	ModelCalls    int
+	InputTokens   int
+	OutputTokens  int
+	EstimatedCost float64
+	ModelID       *uuid.UUID
+	ModelCode     string
 }
 
 // Run 执行一轮对话（含流式步骤）。
@@ -414,6 +544,10 @@ func (o *Orchestrator) Run(ctx context.Context, in RunInput, onStep StepFunc) (*
 	var factsPayload []interface{}
 	// 单任务 Tool 调用计数器（TaskID 口径：同次编排全部 Agent 共享，CallTool 内强制上限）
 	toolCalls := new(int64)
+	tracker := &llmUsageTracker{}
+	llmComposeForRun := func(cctx context.Context, system, user string) (string, error) {
+		return o.llmComposeWithTracker(cctx, system, user, tracker)
+	}
 	// 问候/能力介绍：不调度 Agent，直接输出确定性引导（秒回，不走规则库/统计/LLM）
 	skipLLMCompose := false
 	if len(plan.Agents) == 0 {
@@ -450,13 +584,13 @@ func (o *Orchestrator) Run(ctx context.Context, in RunInput, onStep StepFunc) (*
 		input := &AnalyzeInput{
 			Principal: principal, TaskID: taskID, SessionID: in.SessionID,
 			TaskType: plan.TaskType, Message: effectiveMessage,
-			TimeRange:     timeRange,
-			EventIDs:      eventIDs, RuleIDs: ruleIDs, IPs: ips,
+			TimeRange: timeRange,
+			EventIDs:  eventIDs, RuleIDs: ruleIDs, IPs: ips,
 			URI:           in.URI,
 			ApplicationID: in.ApplicationID,
 			// 每 Agent 派生 ToolContext：落定 TaskID 与 agentCode（白名单校验），共享任务计数器
 			ToolCtx: o.toolCtx.forAgent(taskID, code, toolCalls), Evidence: evidence,
-			LLMCompose: o.llmCompose,
+			LLMCompose: llmComposeForRun,
 		}
 		res, err := a.Analyze(ctx, input)
 		if err != nil {
@@ -505,7 +639,7 @@ func (o *Orchestrator) Run(ctx context.Context, in RunInput, onStep StepFunc) (*
 		// 可选 LLM 润色：推送 composing 步骤，避免前端在 Agent 完成后长时间静默像卡死
 		_ = o.emit(onStep, Step{Kind: "composing", Text: "正在生成回答"})
 		var composeErr error
-		answer, finishReason, autoContinues, composeErr = o.composeAnswer(ctx, plan, in.Message, factText, recent, sess.ContextSummary, o.loadMemories(ctx, in.UserID), in.UserID, firstRoleCode(in.RoleCodes), in.PromptOverrides)
+		answer, finishReason, autoContinues, composeErr = o.composeAnswerWithTracker(ctx, plan, in.Message, factText, recent, sess.ContextSummary, o.loadMemories(ctx, in.UserID), in.UserID, firstRoleCode(in.RoleCodes), in.PromptOverrides, tracker)
 		if composeErr != nil {
 			taskStatus = "PARTIAL_SUCCESS"
 			taskFailMsg = "模型总结不可用，已返回确定性事实"
@@ -539,9 +673,13 @@ func (o *Orchestrator) Run(ctx context.Context, in RunInput, onStep StepFunc) (*
 		}
 	}
 
+	usage := tracker.summary()
 	return &RunResult{
 		TaskID: taskID, Answer: answer, Evidence: evidence.Items(), Plan: plan,
 		InvalidCites: invalid, FinishReason: finishReason, AutoContinues: autoContinues,
+		LLMCalls: usage.calls, ModelCalls: usage.modelCalls,
+		InputTokens: usage.inputTokens, OutputTokens: usage.outputTokens,
+		EstimatedCost: usage.estimatedCost, ModelID: usage.modelID, ModelCode: usage.modelCode,
 	}, nil
 }
 
@@ -567,6 +705,10 @@ func (o *Orchestrator) checkHighCostTaskQuota(ctx context.Context, userID uuid.U
 // llmCompose LLM 摘要（严格证据约束；失败回退模板）。
 // 使用独立短超时，避免本地慢模型拖满编排总时限导致前端长时间「正在分析」。
 func (o *Orchestrator) llmCompose(ctx context.Context, system, user string) (string, error) {
+	return o.llmComposeWithTracker(ctx, system, user, nil)
+}
+
+func (o *Orchestrator) llmComposeWithTracker(ctx context.Context, system, user string, tracker *llmUsageTracker) (string, error) {
 	res, err := o.llmChat(ctx, []aimodel.ChatMessage{
 		{Role: "system", Content: system},
 		{Role: "user", Content: user},
@@ -574,6 +716,7 @@ func (o *Orchestrator) llmCompose(ctx context.Context, system, user string) (str
 	if err != nil {
 		return "", err
 	}
+	tracker.record(res)
 	return strings.TrimSpace(res.Content), nil
 }
 
@@ -632,6 +775,10 @@ func (o *Orchestrator) checkContinueQuota(ctx context.Context, userID uuid.UUID,
 // 每次续写前受会话配额（ContinueQuotaChecker）与编排总时限约束；达上限仍截断时保留 length，
 // 由前端「继续输出」按钮走手动 continue 端点接管。
 func (o *Orchestrator) composeAnswer(ctx context.Context, plan Plan, question, factText string, recent []Message, summary string, memories []string, userID uuid.UUID, roleCode string, promptOverrides map[string]string) (string, string, int, error) {
+	return o.composeAnswerWithTracker(ctx, plan, question, factText, recent, summary, memories, userID, roleCode, promptOverrides, nil)
+}
+
+func (o *Orchestrator) composeAnswerWithTracker(ctx context.Context, plan Plan, question, factText string, recent []Message, summary string, memories []string, userID uuid.UUID, roleCode string, promptOverrides map[string]string, tracker *llmUsageTracker) (string, string, int, error) {
 	// 事实优先：回答主体为确定性事实（含引用），LLM 只在其前加一段引导性总结（失败则省略）。
 	if len(factText) == 0 {
 		return factText, "stop", 0, nil
@@ -656,6 +803,7 @@ func (o *Orchestrator) composeAnswer(ctx context.Context, plan Plan, question, f
 	if err != nil {
 		return factText, "stop", 0, err
 	}
+	tracker.record(res)
 	llmSummary := strings.TrimSpace(res.Content)
 	finish := res.FinishReason
 	if llmSummary == "" {
@@ -685,6 +833,7 @@ func (o *Orchestrator) composeAnswer(ctx context.Context, plan Plan, question, f
 			slog.Warn("ai answer auto-continue failed", "continues", continues, "error", err)
 			break
 		}
+		tracker.record(res)
 		continues++
 		llmSummary += strings.TrimSpace(res.Content)
 		finish = res.FinishReason

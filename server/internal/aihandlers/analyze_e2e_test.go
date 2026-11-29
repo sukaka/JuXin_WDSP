@@ -50,7 +50,7 @@ func (m *memSessionStore) List(_ context.Context, _ uuid.UUID, _ bool, _, _ int)
 	return nil, 0, nil
 }
 func (m *memSessionStore) Rename(_ context.Context, _ uuid.UUID, _ string) error { return nil }
-func (m *memSessionStore) Archive(_ context.Context, _ uuid.UUID) error        { return nil }
+func (m *memSessionStore) Archive(_ context.Context, _ uuid.UUID) error          { return nil }
 
 func (m *memSessionStore) Delete(_ context.Context, id uuid.UUID) error {
 	m.mu.Lock()
@@ -85,24 +85,62 @@ func (m *memSessionStore) count() int {
 	return len(m.sessions)
 }
 
+type recordedUsage struct {
+	userID    uuid.UUID
+	sessionID *uuid.UUID
+	taskID    *uuid.UUID
+	modelID   *uuid.UUID
+	inTok     int
+	outTok    int
+	toolCalls int
+	cost      float64
+}
+
 type stubCostService struct {
+	mu         sync.Mutex
 	usageCalls int
+	usages     []recordedUsage
+	checkErr   error
+	checkCalls int
+	lastEst    int
 }
 
-func (s *stubCostService) RecordUsage(_ context.Context, _ uuid.UUID, _, _ *uuid.UUID, _ *uuid.UUID, _, _, _ int, _ float64) error {
+func (s *stubCostService) RecordUsage(_ context.Context, userID uuid.UUID, sessionID, taskID *uuid.UUID, modelID *uuid.UUID, inTok, outTok, toolCalls int, cost float64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.usageCalls++
+	s.usages = append(s.usages, recordedUsage{
+		userID:    userID,
+		sessionID: sessionID,
+		taskID:    taskID,
+		modelID:   modelID,
+		inTok:     inTok,
+		outTok:    outTok,
+		toolCalls: toolCalls,
+		cost:      cost,
+	})
 	return nil
 }
 
-func (s *stubCostService) CheckQuota(_ context.Context, _ uuid.UUID, _ string, _ int) error {
-	return nil
+func (s *stubCostService) CheckQuota(_ context.Context, _ uuid.UUID, _ string, est int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checkCalls++
+	s.lastEst = est
+	return s.checkErr
 }
 func (s *stubCostService) Overview(_ context.Context) (*aicost.Usage, error) {
 	return &aicost.Usage{}, nil
 }
-func (s *stubCostService) ByUser(_ context.Context) ([]map[string]interface{}, error)  { return nil, nil }
-func (s *stubCostService) ByAgent(_ context.Context) ([]map[string]interface{}, error) { return nil, nil }
-func (s *stubCostService) ByTask(_ context.Context) ([]map[string]interface{}, error)  { return nil, nil }
+func (s *stubCostService) ByUser(_ context.Context) ([]map[string]interface{}, error) {
+	return nil, nil
+}
+func (s *stubCostService) ByAgent(_ context.Context) ([]map[string]interface{}, error) {
+	return nil, nil
+}
+func (s *stubCostService) ByTask(_ context.Context) ([]map[string]interface{}, error) {
+	return nil, nil
+}
 
 type recordedAgentCall struct {
 	agentCode string
@@ -321,7 +359,7 @@ func TestAnalyzeHTTPToAgentE2ENoHijack(t *testing.T) {
 	if got := memSess.count(); got != 0 {
 		t.Fatalf("ephemeral sessions leaked: count=%d, want 0", got)
 	}
-	if costSvc.usageCalls != len(cases) {
-		t.Fatalf("usageCalls=%d, want %d", costSvc.usageCalls, len(cases))
+	if costSvc.usageCalls != 0 || len(costSvc.usages) != 0 {
+		t.Fatalf("unconfigured gateway must record 0 usages, got usageCalls=%d len=%d", costSvc.usageCalls, len(costSvc.usages))
 	}
 }

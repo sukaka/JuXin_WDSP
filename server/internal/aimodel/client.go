@@ -86,12 +86,33 @@ type ChatResult struct {
 	FinishReason string // stop / length / error
 	InputTokens  int
 	OutputTokens int
+	ModelID      uuid.UUID
 	ModelCode    string
+	Cost         float64
 }
 
-// Usage 成本计算。
+// UsageCost 成本计算。
 func (r *ChatResult) UsageCost(m *Model) float64 {
-	return float64(r.InputTokens)/1000*m.CostInputUnit + float64(r.OutputTokens)/1000*m.CostOutputUnit
+	if r == nil || m == nil {
+		return 0
+	}
+	inTok := r.InputTokens
+	if inTok < 0 {
+		inTok = 0
+	}
+	outTok := r.OutputTokens
+	if outTok < 0 {
+		outTok = 0
+	}
+	inUnit := m.CostInputUnit
+	if inUnit < 0 {
+		inUnit = 0
+	}
+	outUnit := m.CostOutputUnit
+	if outUnit < 0 {
+		outUnit = 0
+	}
+	return float64(inTok)/1000*inUnit + float64(outTok)/1000*outUnit
 }
 
 // StreamCallback 流式输出回调。
@@ -196,11 +217,19 @@ func (c *OpenAIClient) ChatProvider(ctx context.Context, p *Provider, apiKey, mo
 	if len(out.Choices) == 0 {
 		return nil, fmt.Errorf("%w: empty choices", ErrModelDown)
 	}
+	inTok := out.Usage.PromptTokens
+	if inTok < 0 {
+		inTok = 0
+	}
+	outTok := out.Usage.CompletionTokens
+	if outTok < 0 {
+		outTok = 0
+	}
 	return &ChatResult{
 		Content:      out.Choices[0].Message.Content,
 		FinishReason: normalizeFinish(out.Choices[0].FinishReason),
-		InputTokens:  out.Usage.PromptTokens,
-		OutputTokens: out.Usage.CompletionTokens,
+		InputTokens:  inTok,
+		OutputTokens: outTok,
 		ModelCode:    modelCode,
 	}, nil
 }
@@ -399,7 +428,8 @@ func (c *OpenAIClient) prepareProviderRequest(ctx context.Context, p *Provider, 
 	if err := ValidateProviderEndpoint(ctx, p); err != nil {
 		return nil, nil, err
 	}
-	if err := validatePersistedOrigin(p); err != nil {
+	prov := *p
+	if err := validatePersistedOrigin(&prov); err != nil {
 		return nil, nil, err
 	}
 	policy, err := providerPolicy(p)

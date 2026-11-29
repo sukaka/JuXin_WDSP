@@ -23891,14 +23891,13 @@ components:
     AiEvalSetCreateRequest:
       type: object
       required:
-      - code
       - name
       - cases
       properties:
         code:
           type: string
           maxLength: 50
-          description: 评估集编码（必填，唯一，≤50 字符）
+          description: 评估集编码（选填，留空时服务端自动生成；唯一，≤50 字符）
         name:
           type: string
           maxLength: 100
@@ -23928,6 +23927,9 @@ components:
         set_code:
           type: string
           description: 评估集编码
+        set_name:
+          type: string
+          description: 评估集名称
         status:
           type: string
           description: 运行状态（如 SUCCESS）
@@ -25176,6 +25178,9 @@ components:
         code:
           type: string
           description: 评估集编码（如 eval_prompt_injection）
+        name:
+          type: string
+          description: 评估集名称（中文展示名）
         threshold:
           type: number
           description: 通过阈值（百分制；安全类 100，一般 80）

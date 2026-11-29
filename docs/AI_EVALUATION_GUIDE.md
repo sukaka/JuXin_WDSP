@@ -16,7 +16,7 @@
 2. **走真实链路**：评估用例通过 `aiorchestrator.Orchestrator.Run` 完整执行（意图分类 → 计划 → Agent/Tool → 生成回答），并携带当前用户真实权限（`RoleCodes` / `Permissions`），不是绕过编排器的裸模型调用；
 3. **不污染业务数据**：评估使用一次性会话（标题为 `[评估运行] {评估集编码}`），运行结束后立即删除，不出现在用户会话列表中；
 4. **资源有界**：单次运行整体超时 10 分钟、用例上限 20 条（超出截断）、逐条串行执行，防止评估长时间占用模型与连接资源；
-5. **全程可审计**：创建评估集与执行评估均写 AI 审计（`ai_audit_records` 表），评估 Token 用量聚合写入 `ai_usage_records`。
+5. **全程可审计**：创建评估集与执行评估均写 AI 审计（`ai_audit_records` 表）；仅在实际成功调用大模型时，按每次真实返回的 Token、命中模型 ID 与成本写入 `ai_usage_records`（未调用或降级时不写入）。
 
 ## 2. 评估集结构
 
@@ -78,8 +78,8 @@
    │
    ├─ score = 通过数 × 100 / 执行条数（截断保留两位小数）
    ├─ 落库 ai_evaluation_runs（status=SUCCESS，含 details JSON）
-   ├─ RecordUsage：聚合全运行 input/output Token 写 ai_usage_records
-   ├─ 写 AI 审计（action=evaluation_run，含 score 与通过数摘要）
+   ├─ RecordUsage：仅当 outcome.LLMCalls 非空时，按每次实际成功的 LLM 调用逐条写入 ai_usage_records（未调用或全降级时写 0 条）
+   ├─ 写 AI 审计（action=evaluation_run，含实际 model_code、input/output_tokens、estimated_cost 与得分摘要）
    └─ 响应 {run: {id, evaluation_set_id, status, score, total, passed, truncated}}
 ```
 
@@ -206,7 +206,7 @@ score = 通过条数 × 100 / 实际执行条数     （截断保留两位小数
 1. **补充接口集成测试**：在 `server/tests/` 增加 `TestStage7*` 用例，覆盖创建评估集（含 409 编码冲突、400 参数校验）、执行运行、运行记录分页与权限拒绝（无 `ai.evaluations.run` 返回 403），由既有 `make stage7-test-api` 自动纳入；
 2. **回归脚本**：CI 中以持有 `ai.evaluations.run` 权限的账号调用 `POST /api/v1/ai/evaluations/run` 跑固定回归集，对 `score` 设阈值（如 ≥80）作为发布参考；注意运行是同步长请求，HTTP 客户端超时需 ≥15 分钟；
 3. **模型前置条件**：真实运行依赖本地模型后端就绪（Ollama，MIT 许可证；默认模型 `qwen2.5:3b`，Qwen2.5 为 Apache-2.0 许可证，经 `make stage7-model-pull` 拉取），CI 环境需先起模型服务，否则全部用例以「执行失败」计 0 分；
-4. **成本控制**：回归集保持小规模（建议 ≤10 条），避免每条 CI 跑满 10 分钟；Token 用量已落 `ai_usage_records`，可结合用量接口观察成本趋势；
+4. **成本控制**：回归集保持小规模（建议 ≤10 条），避免每条 CI 跑满 10 分钟；真实调用的模型用量与成本按实际成功调用逐条写入 `ai_usage_records`，可结合用量接口观察趋势；
 5. 任务书自动化命令清单中的 `make ai-evaluation` 目标当前 Makefile 尚未提供，上述脚本落地后可考虑封装为该目标。
 
 ## 9. 局限性

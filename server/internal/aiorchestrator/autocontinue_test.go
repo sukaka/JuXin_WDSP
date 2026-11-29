@@ -264,3 +264,90 @@ func TestComposeAnswerAutoContinueModelError(t *testing.T) {
 		t.Errorf("answer = %q, want %q", answer, want)
 	}
 }
+
+// TestRunAutoContinueTracksActualCalls 验证 Orchestrator.Run 自动续写：
+// 成功续写累计每次真实调用，配额拦截或模型出错时不计入未成功的续写呼叫。
+func TestRunAutoContinueTracksActualCalls(t *testing.T) {
+	t.Run("initial + 2 auto-continues records 3 calls", func(t *testing.T) {
+		var hits int32
+		var bodies [][]aimodel.ChatMessage
+		gw := continueTestGateway(t, []struct{ content, finish string }{
+			resp("第一段", "length"),
+			resp("第二段", "length"),
+			resp("第三段", "stop"),
+		}, &hits, &bodies)
+		o := New(nil, gw, nil, nil, nil, nil, TaskLimits{MaxAgents: 4, MaxDuration: time.Minute})
+		o.RegisterAgent(&recordingTestAgent{code: "security_event"})
+
+		res, err := o.Run(context.Background(), RunInput{
+			SessionID: uuid.New(), UserID: uuid.New(), Message: "分析安全事件", TaskType: TaskEventAnalysis,
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+		if res.AutoContinues != 2 || res.ModelCalls != 3 || len(res.LLMCalls) != 3 {
+			t.Fatalf("AutoContinues=%d ModelCalls=%d len(LLMCalls)=%d, want 2/3/3", res.AutoContinues, res.ModelCalls, len(res.LLMCalls))
+		}
+		if res.InputTokens != 3 || res.OutputTokens != 3 {
+			t.Fatalf("tokens = (%d, %d), want (3, 3)", res.InputTokens, res.OutputTokens)
+		}
+	})
+
+	t.Run("continuation error records only initial successful call", func(t *testing.T) {
+		var hits int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := atomic.AddInt32(&hits, 1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"前半"},"finish_reason":"length"}],"usage":{"prompt_tokens":12,"completion_tokens":8}}`)
+				return
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		t.Cleanup(srv.Close)
+
+		gw := aimodel.NewGateway(nil)
+		m := &aimodel.Model{ID: uuid.New(), Code: "test-model", TimeoutSeconds: 5, Status: "ACTIVE"}
+		p := &aimodel.Provider{ID: uuid.New(), Name: "test", Type: aimodel.ProviderOpenAICompatible, BaseURL: srv.URL, AllowedTargets: []string{"127.0.0.1/32"}}
+		gw.SetRoutes(map[aimodel.TaskComplexity][]struct {
+			Model    *aimodel.Model
+			Provider *aimodel.Provider
+		}{
+			aimodel.ComplexityStandard: {{Model: m, Provider: p}},
+		})
+		o := New(nil, gw, nil, nil, nil, nil, TaskLimits{MaxAgents: 4, MaxDuration: time.Minute})
+		o.RegisterAgent(&recordingTestAgent{code: "security_event"})
+
+		res, err := o.Run(context.Background(), RunInput{
+			SessionID: uuid.New(), UserID: uuid.New(), Message: "分析安全事件", TaskType: TaskEventAnalysis,
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+		if res.AutoContinues != 0 || res.ModelCalls != 1 || len(res.LLMCalls) != 1 {
+			t.Fatalf("AutoContinues=%d ModelCalls=%d len(LLMCalls)=%d, want 0/1/1", res.AutoContinues, res.ModelCalls, len(res.LLMCalls))
+		}
+		if res.InputTokens != 12 || res.OutputTokens != 8 {
+			t.Fatalf("tokens = (%d, %d), want (12, 8)", res.InputTokens, res.OutputTokens)
+		}
+	})
+
+	t.Run("quota blocks continuation after initial call", func(t *testing.T) {
+		var hits int32
+		var bodies [][]aimodel.ChatMessage
+		gw := continueTestGateway(t, []struct{ content, finish string }{resp("片段", "length")}, &hits, &bodies)
+		cost := &fakeContinueCost{checkErr: errors.New("ai quota exceeded")}
+		o := New(nil, gw, nil, nil, nil, cost, TaskLimits{MaxAgents: 4, MaxDuration: time.Minute})
+		o.RegisterAgent(&recordingTestAgent{code: "security_event"})
+
+		res, err := o.Run(context.Background(), RunInput{
+			SessionID: uuid.New(), UserID: uuid.New(), Message: "分析安全事件", TaskType: TaskEventAnalysis,
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run() error = %v", err)
+		}
+		if cost.checkCalls != 1 || res.AutoContinues != 0 || res.ModelCalls != 1 {
+			t.Fatalf("checkCalls=%d AutoContinues=%d ModelCalls=%d, want 1/0/1", cost.checkCalls, res.AutoContinues, res.ModelCalls)
+		}
+	})
+}

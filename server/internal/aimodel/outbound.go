@@ -222,6 +222,9 @@ func mustURLHost(raw string) string {
 }
 
 func validatePersistedOrigin(p *Provider) error {
+	if p == nil {
+		return fmt.Errorf("%w: provider is nil", ErrInvalidProviderEndpoint)
+	}
 	origin, err := CanonicalOrigin(p.BaseURL)
 	if err != nil {
 		return err
@@ -229,7 +232,9 @@ func validatePersistedOrigin(p *Provider) error {
 	if p.CanonicalOrigin != "" && p.CanonicalOrigin != origin {
 		return fmt.Errorf("%w: provider origin changed; re-enter API key", ErrInvalidProviderEndpoint)
 	}
-	p.CanonicalOrigin = origin
+	if p.CanonicalOrigin != origin {
+		p.CanonicalOrigin = origin
+	}
 	return nil
 }
 

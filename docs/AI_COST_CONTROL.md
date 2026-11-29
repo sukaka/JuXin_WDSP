@@ -21,16 +21,18 @@
 用户请求（对话/分析）
    │
    ├─ 认证 + 权限点校验（如 ai.chat.use）
-   ├─ Token 估算：est = EstimateTokens(content) + 512
+   ├─ 事前配额估算：est = EstimateTokens(content) + 512
    ├─ aicost.CheckQuota ── 超限 ──→ 429 RATE_LIMITED（不落用量）
    │        │ 通过
-   ├─ 编排器执行（aiorchestrator.Run）
-   ├─ aicost.RecordUsage → INSERT ai_usage_records（独立短超时 ctx）
-   └─ 写 AI 审计（aiaudit，含 input/output tokens）
+   ├─ 编排器执行（aiorchestrator.Run，收集实际成功的 LLM 调用明细 RunResult.LLMCalls）
+   ├─ 若 len(LLMCalls) > 0：逐次调用 aicost.RecordUsage → INSERT ai_usage_records
+   │  （问候 skipLLMCompose=true 或模型未配置/不可达降级时 0 次调用，不写入）
+   └─ 写 AI 审计（aiaudit，含实际 model_code / input_tokens / output_tokens / estimated_cost，未调用时记 0）
 
 统计侧：
 ai_usage_records ─┬─ Recorder.Overview → GET /api/v1/ai/usage/overview
-                  └─ Recorder.ByUser   → GET /api/v1/ai/usage/by-user
+                  ├─ Recorder.ByUser   → GET /api/v1/ai/usage/by-user
+                  └─ Recorder.ByTask   → GET /api/v1/ai/usage/by-task（按 DISTINCT task_id 统计任务数）
 ```
 
 ## 3. 配额模型
@@ -74,50 +76,59 @@ ai_usage_records ─┬─ Recorder.Overview → GET /api/v1/ai/usage/overview
 
 评估运行（`POST /api/v1/ai/evaluations/run`）当前**不做**事前配额检查，仅在结束后归集用量（见 §8）。
 
-### 3.4 已声明未强制的配额维度（现状说明）
+### 3.4 其余配额维度与执行限制说明
 
-`Quotas` 中 `MaxToolCalls` / `ConcurrentTasks` / `HighCostTaskDaily` 三个字段已声明并赋默认值，但 `CheckQuota` 当前不引用它们，代码中亦无其他检查点。编排层的 `aiorchestrator.TaskLimits`（`DefaultLimits()`：MaxAgents 4、MaxToolCalls 20、MaxDuration 120s、MaxInputTokens 12000、MaxOutputTokens 4096）当前实际生效的只有 `MaxDuration`（任务整体超时）与 `MaxAgents`（单任务 Agent 数上限），其余为保留字段。本文档按实现现状记录，后续版本补强时以代码为准更新。
+- **并发任务（`ConcurrentTasks = 10`）**：`CheckQuota` 统计近 30 分钟窗口内 `ai_tasks.status = 'RUNNING'` 数量，超限返回 `ErrQuotaExceeded`（429）；
+- **高成本任务日配额（`HighCostTaskDaily = 20`、`HighCostTaskTokens = 20000`、`HighCostTaskTypes`）**：编排器 `Orchestrator.Run` 在意图分类后调用 `CheckHighCostQuota`，基于 `ai_audit_records` 中 `action IN ('chat','analyze')` 统计当日命中 `task_type = ANY($3)` 或 `(input_tokens + output_tokens) >= $4` 的记录数。即使降级对话将模型 Token 记为 0，审计记录仍保留 `TaskType`，确保高成本任务类型日配额不被绕过；
+- **编排单次执行限制（`aiorchestrator.TaskLimits`）**：`DefaultLimits()` 为 `MaxAgents=4`、`MaxToolCalls=20`、`MaxDuration=120s`、`MaxInputTokens=12000`、`MaxOutputTokens=4096`、`MaxAutoContinues=2`；`llmChat` 在每次呼叫模型前按 `EstimateTokens` 强制校检 `MaxInputTokens`（超限返回 `ErrLLMInputLimitExceeded` 并降级为确定性事实），自动续写每次调用前通过 `checkContinueQuota` 校验 `CheckQuota`。
 
 ## 4. 用量记录（ai_usage_records）
 
 ### 4.1 表结构
 
-`ai_usage_records`（迁移 000013），每次 AI 调用一行：
+`ai_usage_records`（迁移 000013），**每次实际成功的大模型调用一行**（跳过 LLM 或模型调用失败/降级时不插入）：
 
 | 列 | 类型 | 说明 |
 |----|------|------|
 | `id` | UUID PK | 默认 `gen_random_uuid()` |
 | `user_id` | UUID NOT NULL | 发起用户 |
 | `session_id` | UUID NULL | 关联会话（对话/一次性分析/评估会话） |
-| `task_id` | UUID NULL | 关联编排任务（评估运行为 NULL） |
-| `model_id` | UUID NULL | 模型（当前各记录点均传 NULL） |
-| `input_tokens` | INTEGER | 输入 Token（估算值） |
-| `output_tokens` | INTEGER | 输出 Token（估算值） |
-| `tool_calls` | INTEGER | Tool 调用数（当前各记录点均传 0，见 §4.2） |
-| `estimated_cost` | NUMERIC(12,8) | 估算成本（本地模型记 0） |
+| `task_id` | UUID NULL | 关联编排任务（对应 `RunResult.TaskID`） |
+| `model_id` | UUID NULL | 实际命中的模型 ID（来自 `aimodel.Gateway.chatWith` 回填的 `ChatResult.ModelID`） |
+| `input_tokens` | INTEGER | 模型响应真实返回的 `usage.prompt_tokens`（缺失或为 0 时记 0，不回退估算；负值钳位为 0） |
+| `output_tokens` | INTEGER | 模型响应真实返回的 `usage.completion_tokens`（缺失或为 0 时记 0，不回退估算；负值钳位为 0） |
+| `tool_calls` | INTEGER | Tool 调用数（当前用量记账点传 0，Tool 明细见 `ai_tool_calls`） |
+| `estimated_cost` | NUMERIC(12,8) | 按命中模型单价计算的成本（`ChatResult.UsageCost(model)`；本地模型单价为 0 时记 0） |
 | `created_at` | TIMESTAMPTZ | 默认 `now()` |
 
 索引：`idx_ai_usage_user_time (user_id, created_at DESC)`（按用户日统计）、`idx_ai_usage_time (created_at DESC)`（全量日统计）。
 
 ### 4.2 记录点与记录内容
 
-`Recorder.RecordUsage(ctx, userID, sessionID, taskID, modelID, inTok, outTok, toolCalls, cost)` 实现 `aiorchestrator.CostRecorder` 接口，当前有三个调用点，均在主流程结束后以**独立短超时 context** 落库（客户端断连不丢记录）：
+`Recorder.RecordUsage(ctx, userID, sessionID, taskID, modelID, inTok, outTok, toolCalls, cost)` 实现 `aiorchestrator.CostRecorder` 接口，仅在 `RunResult.LLMCalls`（或评估 `outcome.LLMCalls`）非空时逐次调用落库（独立短超时 context，客户端断连不丢记录）：
 
-| 记录点 | 文件 | task_id | tool_calls / cost |
-|--------|------|---------|-------------------|
-| 流式对话完成 | `chat_handler.go runStream` | `result.TaskID` | 0 / 0 |
-| 一次性分析完成 | `analyze_handler.go runAnalyze` | `result.TaskID` | 0 / 0 |
-| 评估运行完成 | `evaluations_handler.go EvalRun` | NULL | 0 / 0 |
+| 记录点 | 文件 | 写入条件与粒度 |
+|--------|------|----------------|
+| 流式对话完成 | `chat_handler.go runStream` | 遍历 `result.LLMCalls`，每次实际成功调用记 1 行（含初始总结、自动续写及 Agent 内 `LLMCompose`）；`skipLLMCompose=true` 或全降级时不调用 |
+| 一次性分析完成 | `analyze_handler.go runAnalyze` | 同上，遍历 `result.LLMCalls` 逐次记账；未命中模型或降级时不调用 |
+| 评估运行完成 | `evaluation_runner.go executeEvalSet` | 遍历各成功用例收集的 `outcome.LLMCalls` 逐次记账；全部未调用或降级时不调用 |
 
-设计决策：默认部署为本地零成本模型，记录时 `estimated_cost` 直接记 0（代码注释"本地模型单价为 0，成本记 0；Token 为估算值"）；`model_id`、`tool_calls` 列已在表结构与接口签名中预留，按用户/日期的配额与统计链路不依赖这两列即可运转。
+设计决策：
+- `ai_usage_records` 既服务于成本/调用次数统计（`Overview`/`ByUser` 以 `count(*)` 统计实际大模型调用次数），也服务于日配额累计；因此不向 `ai_usage_records` 写入无真实模型调用的估算 Token；
+- 当上游大模型实际返回成功响应（`err == nil`）但省略或返回全 0 `usage` 时，仍记录 1 行（`model_id` 记命中模型、`input_tokens=0`、`output_tokens=0`、`estimated_cost=0`），确保调用次数准确而 Token 不被估算污染。
 
-### 4.3 Token 估算
+### 4.3 `EstimateTokens` 的适用边界
 
-`aiorchestrator.EstimateTokens(s)` 为粗估算：逐 rune 扫描，CJK 字符（`r > 0x2E7F`）按 2/3 Token 计、其余按 1/4 计，结果 +1。采用估算而非真实 tokenizer 的理由：本地模型无统一 tokenizer 依赖、估算口径在配额检查与用量记录两侧一致、偏差对日配额量级（20 万）不敏感。
+`aiorchestrator.EstimateTokens(s)` 为确定性粗估算（CJK 字符 `×2/3 + 其他×1/4 + 1`），**仅用于**：
+1. 请求入场与续写前的配额防御闸门（`CheckQuota`、`checkContinueQuota`、`checkHighCostTaskQuota`）；
+2. 调用模型前的输入上下文超限防护（`MaxInputTokens`）；
+3. 当消息未产生模型 Token（`inTok + outTok <= 0`）时，作为 `ai_sessions.context_token_count` 的上下文窗口预算回退，以保证长会话自动压缩（`MaybeCompress`）持续有效。
+
+`EstimateTokens` **不再用于** `ai_usage_records`、`ai_messages.input_tokens/output_tokens` 或 `ai_audit_records.input_tokens/output_tokens` 的记账字段。
 
 ### 4.4 记录失败策略
 
-`RecordUsage` 失败仅 `slog.Error`（"record ai usage failed"），不向用户报错、不回滚已生成内容——用量丢失可事后从 AI 审计的 Token 字段旁证，而阻断对话会损害主流程可用性。该取舍符合"不静默吞错"底线：错误全部进入服务端日志。
+`RecordUsage` 对 `r == nil || r.db == nil` 返回明确错误（fail-closed）；调用方在落库失败时记 `slog.Error`（"record ai usage failed"），不向用户报错、不回滚已生成内容——符合"不静默吞错"底线。历史已存在的 `ai_usage_records` 记录不做回溯删改。
 
 ## 5. 成本计价与模型单价配置
 
@@ -156,14 +167,15 @@ cost = input_tokens / 1000 × cost_input_unit + output_tokens / 1000 × cost_out
 
 ## 6. 用量统计接口
 
-两个只读接口（`usage_handler.go`），权限点均为 `ai.usage.read`（种子授予安全管理员、系统管理员、审计管理员三个角色）：
+只读接口（`usage_handler.go`），权限点均为 `ai.usage.read`：
 
 | 接口 | 内容 | 响应 |
 |------|------|------|
-| `GET /api/v1/ai/usage/overview` | 今日总览：输入/输出 Token、模型调用次数（用量行数）、Tool 调用次数、成本合计（UTC 当日） | `{"usage": {today_input_tokens, today_output_tokens, today_model_calls, today_tool_calls, today_cost}}` |
-| `GET /api/v1/ai/usage/by-user` | 按用户统计近 7 天：输入/输出 Token、调用次数、成本，按成本降序取前 20 | `{"items": [{username, input_tokens, output_tokens, model_calls, cost}]}` |
+| `GET /api/v1/ai/usage/overview` | 今日总览：实际调用的输入/输出 Token、实际大模型调用次数（`ai_usage_records` 行数）、Tool 调用次数、成本合计（UTC 当日） | `{"usage": {today_input_tokens, today_output_tokens, today_model_calls, today_tool_calls, today_cost}}` |
+| `GET /api/v1/ai/usage/by-user` | 按用户统计近 7 天：实际输入/输出 Token、实际大模型调用次数、成本，按成本降序取前 20 | `{"items": [{username, input_tokens, output_tokens, model_calls, cost}]}` |
+| `GET /api/v1/ai/usage/by-task` | 按任务类型统计近 7 天：任务数（`count(DISTINCT t.id)`）、关联输入/输出 Token、成本 | `{"items": [{task_type, tasks, input_tokens, output_tokens, cost}]}` |
 
-前端经 `web/src/api/ai.ts` 的 `overview()` / `byUser()` 消费这两个接口。所有聚合在 SQL 侧完成（`SUM`/`COUNT` + `COALESCE`），空结果返回 0 而非 NULL。
+前端经 `web/src/api/ai.ts` 的 `overview()` / `byUser()` 消费这些接口。所有聚合在 SQL 侧完成（`SUM`/`COUNT` + `COALESCE`），空结果返回 0 而非 NULL。
 
 ## 7. 超限行为（429）
 
@@ -178,14 +190,14 @@ cost = input_tokens / 1000 × cost_input_unit + output_tokens / 1000 × cost_out
 
 ## 8. 评估运行的用量归集
 
-评估运行（`POST /api/v1/ai/evaluations/run`，权限 `ai.evaluations.run`）串行执行评估集全部用例，用量**聚合后一次性归集**：
+评估运行（`POST /api/v1/ai/evaluations/run` 与 Prompt 回归共用 `executeEvalSet`）串行执行评估集全部用例，按实际成功的大模型调用记账：
 
 1. 创建标题为 `[评估运行] {评估集编码}` 的一次性会话（用完即删，不污染会话列表）；
-2. 逐用例累加 `inTok += EstimateTokens(question)`、`outTok += EstimateTokens(answer)`；
-3. 运行结束调用一次 `RecordUsage(userID, sessionID=评估会话, taskID=nil, modelID=nil, inTok, outTok, 0, 0)`——整个评估运行计为一条用量记录；
-4. 同时写 AI 审计（`action=evaluation_run`，含累计 Token 与得分摘要）。
+2. 逐用例执行 `Orch.Run`，仅从成功返回且实际调用了模型的 `result.LLMCalls` 中累加真实 `InTokens`、`OutTokens`、`EstimatedCost`、`ModelCode`，并将每次实际调用（含所属 `TaskID`、`ModelID`、`InputTokens`、`OutputTokens`、`Cost`）收集到 `outcome.LLMCalls`；
+3. 运行结束遍历 `outcome.LLMCalls`，对每次实际成功的大模型调用调用 `RecordUsage(userID, sessionID=评估会话, taskID, modelID, inTok, outTok, 0, cost)`；若全部用例均跳过模型或降级失败（`len(outcome.LLMCalls) == 0`），不写入 `ai_usage_records`；
+4. `EvalRun` 写 AI 审计（`action=evaluation_run`，含 `model_code`、真实累计 `input_tokens`/`output_tokens`、`estimated_cost` 与得分摘要）。
 
-因此评估用量计入发起用户的当日配额统计（§3.2 的用户/角色日额度按 `ai_usage_records` 汇总，评估记录同样在列），但评估运行本身当前不做事前 `CheckQuota` 拦截（见 §3.4 现状说明）。
+因此评估用量仅在真实调用大模型时计入发起用户的当日配额与成本统计。评估运行入口本身不设事前 `CheckQuota` 拦截，但单条用例编排仍受 `checkHighCostTaskQuota` 与 `checkContinueQuota` 约束。
 
 ## 9. 防绕过与安全要求
 

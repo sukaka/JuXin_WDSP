@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jiuzhang-waf/server/internal/aiaudit"
@@ -69,6 +70,40 @@ SELECT id, code, name, description, cases, created_at FROM ai_evaluation_sets OR
 	response.JSON(w, r, http.StatusOK, map[string]interface{}{"items": out})
 }
 
+// resolveEvalSetCreateCode 规范化评估集编码：留空时自动生成唯一内部编码，非空则校验长度上限。
+func resolveEvalSetCreateCode(raw string) (string, bool) {
+	code := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(code) > 50 {
+		return "", false
+	}
+	if code == "" {
+		return "eval_custom_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16], true
+	}
+	return code, true
+}
+
+// validateEvalSetCreate 校验评估集创建参数（按 UTF-8 字符数而非字节数校验上限）。
+func validateEvalSetCreate(codeRaw, nameRaw string, cases []evalCase) (code, name, errMsg string) {
+	var codeOK bool
+	code, codeOK = resolveEvalSetCreateCode(codeRaw)
+	if !codeOK {
+		return "", "", "评估集编码不超过 50 字符"
+	}
+	name = strings.TrimSpace(nameRaw)
+	if name == "" || utf8.RuneCountInString(name) > 100 {
+		return "", "", "评估集名称必填且不超过 100 字符"
+	}
+	if len(cases) == 0 || len(cases) > 50 {
+		return "", "", "测试用例数量须为 1-50"
+	}
+	for _, c := range cases {
+		if strings.TrimSpace(c.Question) == "" || utf8.RuneCountInString(c.Question) > 1000 {
+			return "", "", "用例问题必填且不超过 1000 字符"
+		}
+	}
+	return code, name, ""
+}
+
 // EvalSetCreate 创建评估集。
 func (d *Deps) EvalSetCreate(w http.ResponseWriter, r *http.Request) {
 	p := authz.PrincipalFrom(r.Context())
@@ -82,26 +117,13 @@ func (d *Deps) EvalSetCreate(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "请求格式错误")
 		return
 	}
-	req.Code = strings.TrimSpace(req.Code)
-	req.Name = strings.TrimSpace(req.Name)
-	if req.Code == "" || len(req.Code) > 50 {
-		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "评估集编码必填且不超过 50 字符")
+	code, name, errMsg := validateEvalSetCreate(req.Code, req.Name, req.Cases)
+	if errMsg != "" {
+		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, errMsg)
 		return
 	}
-	if req.Name == "" || len(req.Name) > 100 {
-		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "评估集名称必填且不超过 100 字符")
-		return
-	}
-	if len(req.Cases) == 0 || len(req.Cases) > 50 {
-		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "测试用例数量须为 1-50")
-		return
-	}
-	for _, c := range req.Cases {
-		if strings.TrimSpace(c.Question) == "" || len(c.Question) > 1000 {
-			response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument, "用例问题必填且不超过 1000 字符")
-			return
-		}
-	}
+	req.Code = code
+	req.Name = name
 	casesJSON, _ := json.Marshal(req.Cases)
 	tag, err := d.DB.Exec(r.Context(), `
 INSERT INTO ai_evaluation_sets (code, name, description, cases) VALUES ($1,$2,$3,$4)
@@ -126,6 +148,7 @@ type evalRunDTO struct {
 	ID              uuid.UUID       `json:"id"`
 	EvaluationSetID uuid.UUID       `json:"evaluation_set_id"`
 	SetCode         string          `json:"set_code"`
+	SetName         string          `json:"set_name"`
 	Status          string          `json:"status"`
 	Score           *float64        `json:"score"`
 	Details         json.RawMessage `json:"details"`
@@ -146,7 +169,7 @@ func (d *Deps) EvalRunList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := d.DB.Query(r.Context(), `
-SELECT r.id, r.evaluation_set_id, s.code, r.status, r.score, r.details, r.started_at, r.finished_at
+SELECT r.id, r.evaluation_set_id, s.code, s.name, r.status, r.score, r.details, r.started_at, r.finished_at
 FROM ai_evaluation_runs r JOIN ai_evaluation_sets s ON s.id = r.evaluation_set_id
 ORDER BY r.started_at DESC LIMIT $1 OFFSET $2`, pageSize, (page-1)*pageSize)
 	if err != nil {
@@ -157,7 +180,7 @@ ORDER BY r.started_at DESC LIMIT $1 OFFSET $2`, pageSize, (page-1)*pageSize)
 	out := make([]evalRunDTO, 0, pageSize)
 	for rows.Next() {
 		var run evalRunDTO
-		if err := rows.Scan(&run.ID, &run.EvaluationSetID, &run.SetCode, &run.Status,
+		if err := rows.Scan(&run.ID, &run.EvaluationSetID, &run.SetCode, &run.SetName, &run.Status,
 			&run.Score, &run.Details, &run.StartedAt, &run.FinishedAt); err != nil {
 			response.InternalError(w, r, err)
 			return
@@ -206,9 +229,11 @@ func (d *Deps) EvalRun(w http.ResponseWriter, r *http.Request) {
 	}
 	d.recordAIAudit(p, aiaudit.Record{
 		SessionID: &outcome.SessionID, Action: "evaluation_run",
+		ModelCode:      outcome.ModelCode,
 		RequestSummary: "运行评估集 " + outcome.SetCode,
 		ResultSummary:  fmt.Sprintf("score=%.2f passed=%d/%d", outcome.Score, outcome.Passed, outcome.Total),
 		InputTokens:    outcome.InTokens, OutputTokens: outcome.OutTokens,
+		EstimatedCost: outcome.EstimatedCost,
 	})
 	response.JSON(w, r, http.StatusOK, map[string]interface{}{
 		"run": map[string]interface{}{

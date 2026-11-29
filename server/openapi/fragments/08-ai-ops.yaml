@@ -1838,9 +1838,9 @@ components:
           items: { $ref: '#/components/schemas/AiEvalSet' }
     AiEvalSetCreateRequest:
       type: object
-      required: [code, name, cases]
+      required: [name, cases]
       properties:
-        code: { type: string, maxLength: 50, description: 评估集编码（必填，唯一，≤50 字符） }
+        code: { type: string, maxLength: 50, description: 评估集编码（选填，留空时服务端自动生成；唯一，≤50 字符） }
         name: { type: string, maxLength: 100, description: 评估集名称（必填，≤100 字符） }
         description: { type: string, description: 描述（服务端截断至 500 字符） }
         cases:
@@ -1856,6 +1856,7 @@ components:
         id: { type: string, format: uuid, description: 运行 ID }
         evaluation_set_id: { type: string, format: uuid, description: 评估集 ID }
         set_code: { type: string, description: 评估集编码 }
+        set_name: { type: string, description: 评估集名称 }
         status: { type: string, description: 运行状态（如 SUCCESS） }
         score: { type: number, nullable: true, description: 得分（0-100，保留两位小数） }
         details:

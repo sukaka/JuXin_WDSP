@@ -648,16 +648,24 @@ func (d *Deps) runAnalyze(w http.ResponseWriter, r *http.Request, label string, 
 		response.Error(w, r, http.StatusInternalServerError, response.CodeInternalError, "分析执行失败，请稍后重试")
 		return
 	}
-	outTok := aiorchestrator.EstimateTokens(result.Answer)
 	pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer pcancel()
-	if uErr := d.Cost.RecordUsage(pctx, p.UserID, &sess.ID, &result.TaskID, nil, est, outTok, 0, 0); uErr != nil {
-		slog.Error("record ai usage failed", "error", uErr)
+	for _, call := range result.LLMCalls {
+		var modelID *uuid.UUID
+		if call.ModelID != uuid.Nil {
+			id := call.ModelID
+			modelID = &id
+		}
+		if uErr := d.Cost.RecordUsage(pctx, p.UserID, &sess.ID, &result.TaskID, modelID, call.InputTokens, call.OutputTokens, 0, call.Cost); uErr != nil {
+			slog.Error("record ai usage failed", "error", uErr)
+		}
 	}
 	d.recordAIAudit(p, aiaudit.Record{
 		SessionID: &sess.ID, TaskID: &result.TaskID, Action: "analyze",
-		TaskType: string(result.Plan.TaskType), InputTokens: est, OutputTokens: outTok,
-		DurationMs: durMs, RequestSummary: trunc(message, 400), ResultSummary: trunc(result.Answer, 800),
+		TaskType: string(result.Plan.TaskType), ModelCode: result.ModelCode,
+		InputTokens: result.InputTokens, OutputTokens: result.OutputTokens,
+		DurationMs: durMs, EstimatedCost: result.EstimatedCost,
+		RequestSummary: trunc(message, 400), ResultSummary: trunc(result.Answer, 800),
 	})
 	response.JSON(w, r, http.StatusOK, map[string]interface{}{
 		"task_id":  result.TaskID,

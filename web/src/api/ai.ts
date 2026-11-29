@@ -525,6 +525,7 @@ export interface AiPromptTestCheck {
 /** 单个评估集的模型回归结果（test_detail.regression.sets 元素，与后端 promptRegressionSetResult 一致） */
 export interface AiPromptTestSetResult {
   code: string
+  name?: string
   threshold: number
   score: number
   passed: boolean
@@ -887,6 +888,7 @@ export interface AiEvalRun {
   id: string
   evaluation_set_id: string
   set_code: string
+  set_name?: string
   status: string
   score?: number | null
   details?: unknown
@@ -908,7 +910,7 @@ export interface AiEvalRunResult {
 export const aiEvaluationsApi = {
   listSets: async () =>
     (await request<{ items: AiEvalSet[] }>('/ai/evaluation-sets')).items ?? [],
-  createSet: (body: { code: string; name: string; description?: string; cases: AiEvalCase[] }) =>
+  createSet: (body: { code?: string; name: string; description?: string; cases: AiEvalCase[] }) =>
     request<{ message: string }>('/ai/evaluation-sets', { method: 'POST', body }),
   listRuns: async (params: { page: number; page_size: number }) => {
     const data = await request<PageResult<AiEvalRun>>('/ai/evaluation-runs', {

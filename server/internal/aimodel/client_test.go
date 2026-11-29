@@ -317,12 +317,54 @@ func TestLegacyClientDoesNotAutoAllowPrivateTarget(t *testing.T) {
 	}
 }
 
-// TestUsageCost 成本计算。
+// TestUsageCost 成本计算与空指针/负值防御。
 func TestUsageCost(t *testing.T) {
 	r := &ChatResult{InputTokens: 2000, OutputTokens: 1000}
 	m := &Model{CostInputUnit: 0.5, CostOutputUnit: 0.25}
 	if got := r.UsageCost(m); got != 1.25 {
 		t.Errorf("UsageCost = %v, want 1.25", got)
+	}
+	if got := (*ChatResult)(nil).UsageCost(m); got != 0 {
+		t.Errorf("nil receiver UsageCost = %v, want 0", got)
+	}
+	if got := r.UsageCost(nil); got != 0 {
+		t.Errorf("nil model UsageCost = %v, want 0", got)
+	}
+	neg := &ChatResult{InputTokens: -10, OutputTokens: -5}
+	if got := neg.UsageCost(m); got != 0 {
+		t.Errorf("negative tokens UsageCost = %v, want 0", got)
+	}
+}
+
+// TestChatProviderMissingOrZeroUsageDoesNotEstimate 非流式响应缺失或为 0 的 usage 必须保持 0（不回退估算）。
+func TestChatProviderMissingOrZeroUsageDoesNotEstimate(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"missing usage", `{"choices":[{"message":{"content":"这是一些中文回复"},"finish_reason":"stop"}]}`},
+		{"empty usage", `{"choices":[{"message":{"content":"这是一些中文回复"},"finish_reason":"stop"}],"usage":{}}`},
+		{"zero usage", `{"choices":[{"message":{"content":"这是一些中文回复"},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":0}}`},
+		{"negative usage clamped", `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":-3,"completion_tokens":-7}}`},
+	}
+	c := NewOpenAIClient()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			res, err := c.ChatProvider(context.Background(), scopedTestProvider(srv.URL), "", "m", ChatRequest{
+				Messages: []ChatMessage{{Role: "user", Content: "请分析这条比较长的安全事件说明"}},
+			})
+			if err != nil {
+				t.Fatalf("ChatProvider() error = %v", err)
+			}
+			if res.InputTokens != 0 || res.OutputTokens != 0 {
+				t.Errorf("ChatProvider() tokens = (%d, %d), want (0, 0)", res.InputTokens, res.OutputTokens)
+			}
+		})
 	}
 }
 

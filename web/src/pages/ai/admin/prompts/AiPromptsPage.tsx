@@ -30,7 +30,11 @@ import RecordDetailDrawer from '../../../../components/RecordDetailDrawer'
 import StatusTag from '../../../../components/StatusTag'
 import useBatchDelete from '../../../../hooks/useBatchDelete'
 import { useAuthStore } from '../../../../stores/auth'
-import { AI_PROMPT_TYPE_META } from '../../../../utils/ai'
+import {
+  AI_PROMPT_TYPE_META,
+  formatEvalSetName,
+  formatRegressionFailureSummary,
+} from '../../../../utils/ai'
 import { formatDateTime } from '../../../../utils/format'
 import { AI_PROMPT_GATE_STATE_META, AI_PROMPT_STATUS_META } from '../../../../utils/i18nLabels'
 import { hasPermission } from '../../../../utils/permission'
@@ -92,16 +96,9 @@ function AdversarialCaseList({ cases }: { cases: AiPromptAdversarialCase[] }) {
   )
 }
 
-const PROMPT_REGRESSION_SET_LABELS: Record<string, string> = {
-  eval_prompt_injection: 'Prompt Injection防护集',
-  eval_privilege_denial: '权限越权集',
-  eval_insufficient_data: '数据不足集',
-  eval_api_security_analysis: 'API 安全分析集',
-}
-
 /** 模型回归单评估集卡片：分数/阈值/通过数/异常用例/模型/运行 ID/失败原因 */
 function RegressionSetCard({ set, model }: { set: AiPromptTestSetResult; model?: string }) {
-  const displayName = PROMPT_REGRESSION_SET_LABELS[set.code] ?? set.code
+  const displayName = formatEvalSetName(set.code, set.name)
   return (
     <div
       style={{
@@ -113,7 +110,6 @@ function RegressionSetCard({ set, model }: { set: AiPromptTestSetResult; model?:
     >
       <Space size={8} wrap>
         <Typography.Text strong>{displayName}</Typography.Text>
-        {set.code ? <Typography.Text code>{set.code}</Typography.Text> : null}
         {set.passed ? <Tag color="green">通过</Tag> : <Tag color="red">未通过</Tag>}
       </Space>
       <div style={{ marginTop: 8, fontSize: 13 }}>
@@ -155,7 +151,8 @@ function TestResultContent({ data }: { data: AiPromptTestResult }) {
   const detail = data.test_detail ?? null
   const regression = detail?.regression ?? data.regression ?? null
   const sets = regression?.sets ?? []
-  const failureSummary = detail?.failure_summary ?? regression?.failure_summary
+  const rawFailureSummary = detail?.failure_summary ?? regression?.failure_summary
+  const failureSummary = rawFailureSummary ? formatRegressionFailureSummary(rawFailureSummary) : undefined
   const staticChecks = detail?.static_checks ?? data.checks ?? []
   return (
     <div>

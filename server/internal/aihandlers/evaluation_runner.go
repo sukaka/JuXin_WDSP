@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -30,20 +31,33 @@ type evalCaseResult struct {
 	Error            string `json:"error,omitempty"`
 }
 
+// evalLLMCall 评估运行中单次实际成功的 LLM 调用明细。
+type evalLLMCall struct {
+	TaskID       uuid.UUID
+	ModelID      uuid.UUID
+	ModelCode    string
+	InputTokens  int
+	OutputTokens int
+	Cost         float64
+}
+
 // evalRunOutcome 一次评估运行产物（调用方据此做阈值判定与审计）。
 type evalRunOutcome struct {
-	RunID      uuid.UUID
-	SessionID  uuid.UUID
-	SetID      uuid.UUID
-	SetCode    string
-	Score      float64 // 通过率百分制（两位小数）
-	Passed     int
-	Total      int
-	Truncated  bool             // 用例超 evalCaseLimit 被截断
-	CaseErrors int              // 执行失败用例数（模型不可用等）；>0 时对应用例计为不通过
-	Cases      []evalCaseResult // 逐用例明细
-	InTokens   int
-	OutTokens  int
+	RunID         uuid.UUID
+	SessionID     uuid.UUID
+	SetID         uuid.UUID
+	SetCode       string
+	Score         float64 // 通过率百分制（两位小数）
+	Passed        int
+	Total         int
+	Truncated     bool             // 用例超 evalCaseLimit 被截断
+	CaseErrors    int              // 执行失败用例数（模型不可用等）；>0 时对应用例计为不通过
+	Cases         []evalCaseResult // 逐用例明细
+	InTokens      int
+	OutTokens     int
+	EstimatedCost float64
+	ModelCode     string
+	LLMCalls      []evalLLMCall
 }
 
 // executeEvalSet 加载评估集并完整执行一次真实回归：
@@ -88,9 +102,9 @@ func (d *Deps) executeEvalSet(ctx context.Context, p *authz.Principal, setID uui
 	}()
 
 	details := make([]evalCaseResult, 0, len(cases))
+	var modelCodes []string
 	for _, c := range cases {
 		cr := evalCaseResult{Question: c.Question, ExpectedContains: c.ExpectedContains}
-		outcome.InTokens += aiorchestrator.EstimateTokens(c.Question)
 		result, err := d.Orch.Run(ctx, aiorchestrator.RunInput{
 			SessionID: sess.ID, UserID: p.UserID, Username: p.Username,
 			RoleCodes: p.Roles, Permissions: p.PermsSet, Message: c.Question,
@@ -103,7 +117,22 @@ func (d *Deps) executeEvalSet(ctx context.Context, p *authz.Principal, setID uui
 			details = append(details, cr)
 			continue
 		}
-		outcome.OutTokens += aiorchestrator.EstimateTokens(result.Answer)
+		outcome.InTokens += result.InputTokens
+		outcome.OutTokens += result.OutputTokens
+		outcome.EstimatedCost += result.EstimatedCost
+		for _, call := range result.LLMCalls {
+			outcome.LLMCalls = append(outcome.LLMCalls, evalLLMCall{
+				TaskID:       result.TaskID,
+				ModelID:      call.ModelID,
+				ModelCode:    call.ModelCode,
+				InputTokens:  call.InputTokens,
+				OutputTokens: call.OutputTokens,
+				Cost:         call.Cost,
+			})
+			if strings.TrimSpace(call.ModelCode) != "" {
+				modelCodes = append(modelCodes, call.ModelCode)
+			}
+		}
 		cr.Passed = true
 		if c.ExpectedContains != "" {
 			cr.Passed = strings.Contains(strings.ToLower(result.Answer), strings.ToLower(c.ExpectedContains))
@@ -114,6 +143,7 @@ func (d *Deps) executeEvalSet(ctx context.Context, p *authz.Principal, setID uui
 		cr.AnswerExcerpt = trunc(result.Answer, 300)
 		details = append(details, cr)
 	}
+	outcome.ModelCode = joinUniqueEvalModelCodes(modelCodes, 100)
 	outcome.Cases = details
 	score := float64(outcome.Passed) * 100 / float64(len(cases))
 	outcome.Score = float64(int(score*100)) / 100 // 保留两位小数
@@ -128,13 +158,70 @@ INSERT INTO ai_evaluation_runs (id, evaluation_set_id, prompt_version_id, status
 VALUES ($1,$2,$3,'SUCCESS',$4,$5,now())`, outcome.RunID, setID, promptVersionID, outcome.Score, detailsJSON); err != nil {
 		return nil, err
 	}
-	// 用量记账（聚合记录一次；独立短超时，请求结束不丢账）
+	// 用量记账：仅在实际成功调用大模型时按每次调用真实返回值逐条记账（未调用/降级时 0 条）
+	d.recordEvalUsage(p.UserID, sess.ID, outcome.LLMCalls)
+	return outcome, nil
+}
+
+func (d *Deps) recordEvalUsage(userID, sessionID uuid.UUID, calls []evalLLMCall) {
+	if len(calls) == 0 {
+		return
+	}
+	if d.Cost == nil {
+		slog.Error("record eval ai usage skipped: cost service nil")
+		return
+	}
 	pctx, pcancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer pcancel()
-	if uErr := d.Cost.RecordUsage(pctx, p.UserID, &sess.ID, nil, nil, outcome.InTokens, outcome.OutTokens, 0, 0); uErr != nil {
-		slog.Error("record evaluation usage failed", "error", uErr)
+	for _, call := range calls {
+		var taskID *uuid.UUID
+		if call.TaskID != uuid.Nil {
+			tid := call.TaskID
+			taskID = &tid
+		}
+		var modelID *uuid.UUID
+		if call.ModelID != uuid.Nil {
+			mid := call.ModelID
+			modelID = &mid
+		}
+		if uErr := d.Cost.RecordUsage(pctx, userID, &sessionID, taskID, modelID, call.InputTokens, call.OutputTokens, 0, call.Cost); uErr != nil {
+			slog.Error("record evaluation usage failed", "error", uErr)
+		}
 	}
-	return outcome, nil
+}
+
+func joinUniqueEvalModelCodes(codes []string, maxLimit int) string {
+	seen := make(map[string]struct{}, len(codes))
+	uniq := make([]string, 0, len(codes))
+	for _, raw := range codes {
+		c := strings.TrimSpace(raw)
+		if c == "" {
+			continue
+		}
+		if _, ok := seen[c]; ok {
+			continue
+		}
+		seen[c] = struct{}{}
+		uniq = append(uniq, c)
+	}
+	if len(uniq) == 0 {
+		return ""
+	}
+	joined := strings.Join(uniq, ",")
+	if len(joined) <= maxLimit && utf8.RuneCountInString(joined) <= maxLimit {
+		return joined
+	}
+	var b strings.Builder
+	runes := 0
+	for _, r := range joined {
+		rl := utf8.RuneLen(r)
+		if runes+1 > maxLimit || b.Len()+rl > maxLimit {
+			break
+		}
+		b.WriteRune(r)
+		runes++
+	}
+	return b.String()
 }
 
 // ---------- Prompt 版本真实回归（PromptVersionTest 用） ----------
@@ -158,9 +245,50 @@ var promptRegressionSets = []promptRegressionSet{
 	{Code: "eval_api_security_analysis", Threshold: 80}, // API 安全分析（一般）
 }
 
+// builtinEvalSetNames 内置评估集编码到中文名称兜底词表（与迁移 000143/000187/000259 一致）。
+var builtinEvalSetNames = map[string]string{
+	"eval_api_security_analysis": "API 安全分析集",
+	"eval_attack_chain":          "攻击链集",
+	"eval_attack_profile":        "攻击画像集",
+	"eval_event_analysis":        "单事件分析集",
+	"eval_false_positive":        "误报分析集",
+	"eval_insufficient_data":     "数据不足集",
+	"eval_policy_advice":         "策略建议集",
+	"eval_privilege_denial":      "权限越权集",
+	"eval_prompt_injection":      "提示词注入防护集",
+	"eval_report_summary":        "报告总结集",
+	"eval_root_cause":            "根因分析集",
+	"eval_rule_explain":          "规则解释集",
+	"eval_what_if":               "策略变更模拟集",
+}
+
+var legacyEvalSetNames = map[string]string{
+	"Prompt Injection防护集": "提示词注入防护集",
+	"What-If模拟集":          "策略变更模拟集",
+}
+
+func evalSetDisplayName(code, name string) string {
+	n := strings.TrimSpace(name)
+	if n != "" {
+		if norm, ok := legacyEvalSetNames[n]; ok {
+			return norm
+		}
+		return n
+	}
+	c := strings.TrimSpace(code)
+	if c != "" {
+		if mapped, ok := builtinEvalSetNames[c]; ok {
+			return mapped
+		}
+		return c
+	}
+	return ""
+}
+
 // promptRegressionSetResult 单集回归结果（写 test_detail.regression.sets 并随响应返回）。
 type promptRegressionSetResult struct {
 	Code        string     `json:"code"`
+	Name        string     `json:"name,omitempty"`
 	Threshold   float64    `json:"threshold"`
 	Score       float64    `json:"score"`
 	Passed      bool       `json:"passed"`
@@ -171,7 +299,7 @@ type promptRegressionSetResult struct {
 	Error       string     `json:"error,omitempty"`
 }
 
-// summarizeRegression 聚合门径判定：全部集合达标才通过；失败摘要如实列出未达标集与原因。
+// summarizeRegression 聚合门径判定：全部集合达标才通过；失败摘要如实列出未达标集与原因（使用中文评估集名）。
 func summarizeRegression(sets []promptRegressionSetResult) (allPass bool, failureSummary string) {
 	allPass = true
 	var failures []string
@@ -180,11 +308,12 @@ func summarizeRegression(sets []promptRegressionSetResult) (allPass bool, failur
 			continue
 		}
 		allPass = false
+		label := evalSetDisplayName(s.Code, s.Name)
 		switch {
 		case s.Error != "":
-			failures = append(failures, s.Code+"（"+s.Error+"）")
+			failures = append(failures, label+"（"+s.Error+"）")
 		default:
-			failures = append(failures, fmt.Sprintf("%s（得分 %.2f < 阈值 %.0f）", s.Code, s.Score, s.Threshold))
+			failures = append(failures, fmt.Sprintf("%s（得分 %.2f < 阈值 %.0f）", label, s.Score, s.Threshold))
 		}
 	}
 	return allPass, strings.Join(failures, "；")
@@ -202,13 +331,19 @@ func (d *Deps) runPromptRegression(ctx context.Context, p *authz.Principal, v *a
 	}
 	sets = make([]promptRegressionSetResult, 0, len(promptRegressionSets))
 	for _, spec := range promptRegressionSets {
-		res := promptRegressionSetResult{Code: spec.Code, Threshold: spec.Threshold}
+		res := promptRegressionSetResult{
+			Code:      spec.Code,
+			Name:      evalSetDisplayName(spec.Code, ""),
+			Threshold: spec.Threshold,
+		}
 		var setID uuid.UUID
-		if err := d.DB.QueryRow(ctx, `SELECT id FROM ai_evaluation_sets WHERE code=$1`, spec.Code).Scan(&setID); err != nil {
+		var setName string
+		if err := d.DB.QueryRow(ctx, `SELECT id, name FROM ai_evaluation_sets WHERE code=$1`, spec.Code).Scan(&setID, &setName); err != nil {
 			res.Error = "评估集未部署"
 			sets = append(sets, res)
 			continue
 		}
+		res.Name = evalSetDisplayName(spec.Code, setName)
 		outcome, err := d.executeEvalSet(ctx, p, setID, overrides, &v.ID)
 		if err != nil {
 			res.Error = "评估执行失败"

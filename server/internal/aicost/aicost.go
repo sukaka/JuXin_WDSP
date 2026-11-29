@@ -57,6 +57,21 @@ func NewRecorder(db *pgxpool.Pool, q Quotas) *Recorder {
 
 // RecordUsage 记录一次用量（实现 aiorchestrator.CostRecorder）。
 func (r *Recorder) RecordUsage(ctx context.Context, userID uuid.UUID, sessionID, taskID *uuid.UUID, modelID *uuid.UUID, inTok, outTok, toolCalls int, cost float64) error {
+	if r == nil || r.db == nil {
+		return errors.New("aicost: 用量存储未装配")
+	}
+	if inTok < 0 {
+		inTok = 0
+	}
+	if outTok < 0 {
+		outTok = 0
+	}
+	if toolCalls < 0 {
+		toolCalls = 0
+	}
+	if cost < 0 {
+		cost = 0
+	}
 	_, err := r.db.Exec(ctx, `
 INSERT INTO ai_usage_records (user_id, session_id, task_id, model_id, input_tokens, output_tokens, tool_calls, estimated_cost)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -246,7 +261,7 @@ GROUP BY 1 ORDER BY 2 DESC LIMIT 30`, start)
 func (r *Recorder) ByTask(ctx context.Context) ([]map[string]interface{}, error) {
 	start := time.Now().Add(-7 * 24 * time.Hour).UTC()
 	rows, err := r.db.Query(ctx, `
-SELECT t.task_type, count(*),
+SELECT t.task_type, count(DISTINCT t.id),
   COALESCE(SUM(u.input_tokens),0), COALESCE(SUM(u.output_tokens),0), COALESCE(SUM(u.estimated_cost),0)
 FROM ai_tasks t
 LEFT JOIN ai_usage_records u ON u.task_id = t.id

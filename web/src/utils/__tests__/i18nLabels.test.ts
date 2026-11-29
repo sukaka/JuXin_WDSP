@@ -285,6 +285,60 @@ describe('i18nLabels 核心词表完整性', () => {
     expect(CLASSIFICATION_DIRECTION_LABELS.INBOUND).toBe('入向')
     expect(COMMON_DETAIL_FIELD_LABELS.username).toBe('用户名')
     expect(COMMON_DETAIL_VALUE_LABELS.status.ACTIVE).toBe('启用')
+
+    // AI 管理与 API 运营 RecordDetailDrawer 新增字段与值映射
+    const expectedAiFieldLabels: Record<string, string> = {
+      allowed_tool_ids: '允许调用的工具',
+      in_registry: '已在运行注册表中',
+      required_permission: '所需权限',
+      input_schema: '输入参数结构定义',
+      timeout_seconds: '超时时间（秒）',
+      max_results: '最大返回结果数',
+      prompt_type: '提示词类型',
+      current_version_id: '当前发布版本 ID',
+      user_id: '用户 ID',
+      memory_scope: '记忆作用域',
+      scope_reference: '作用域引用',
+      content: '内容',
+      confidence_type: '可信度来源',
+      source_reference: '来源引用',
+      last_used_at: '最近使用时间',
+      provider_type: '供应商类型',
+      base_url: '服务地址',
+      canonical_origin: '规范源站地址',
+      allowed_targets: '附加出站目标白名单',
+      api_key_reference: '密钥引用',
+      provider_id: '所属供应商 ID',
+      model_code: '模型标识',
+      context_window: '上下文窗口',
+      max_output_tokens: '最大输出令牌数',
+      supports_tools: '支持工具调用',
+      supports_streaming: '支持流式输出',
+      priority: '优先级',
+      cost_input_unit: '输入单价',
+      cost_output_unit: '输出单价',
+      input_tokens: '输入令牌数',
+      output_tokens: '输出令牌数',
+      model_calls: '模型调用次数',
+      cost: '预估成本',
+      schedule_id: '所属计划 ID',
+      report: '执行报告',
+      detail: '明细',
+      event_id: '事件 ID',
+      meta: '元数据',
+    }
+    for (const [k, label] of Object.entries(expectedAiFieldLabels)) {
+      expect(COMMON_DETAIL_FIELD_LABELS[k], k).toBe(label)
+    }
+    expect(COMMON_DETAIL_VALUE_LABELS.prompt_type.ORCHESTRATOR).toBe('编排器')
+    expect(COMMON_DETAIL_VALUE_LABELS.memory_scope.LONG_TERM).toBe('长期')
+    expect(COMMON_DETAIL_VALUE_LABELS.confidence_type.USER_CONFIRMED).toBe('用户确认')
+    expect(COMMON_DETAIL_VALUE_LABELS.provider_type.openai_compatible).toBe('开放兼容协议')
+    expect(COMMON_DETAIL_VALUE_LABELS.risk_level.HIGH).toBe('高')
+    expect(COMMON_DETAIL_VALUE_LABELS.risk_level.READ_ONLY).toBe('只读')
+    expect(COMMON_DETAIL_VALUE_LABELS.risk_level.DRAFT_ONLY).toBe('仅草稿')
+    expect(COMMON_DETAIL_VALUE_LABELS.risk_level.REQUIRES_CONFIRMATION).toBe('需确认')
+    expect(COMMON_DETAIL_VALUE_LABELS.risk_level.PROHIBITED).toBe('禁止')
   })
 
   it('纯离线规则包权限码、审计动作/对象、失败码与系统告警词表完整', () => {

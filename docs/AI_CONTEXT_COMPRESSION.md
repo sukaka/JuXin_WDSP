@@ -19,14 +19,15 @@
 
 ## 2. 上下文数据链路与 Token 计数
 
-会话上下文占用以 `ai_sessions.context_token_count` 为唯一权威计数，随消息写入累加，压缩后重置：
+会话上下文占用以 `ai_sessions.context_token_count` 为唯一权威计数，随消息写入累加，压缩后重置；而 `ai_messages` 中的 `input_tokens`、`output_tokens`、`model_id` 仅记录真实大模型调用返回的 Token 与模型 ID（未调用或降级时为 0 / NULL）：
 
 ```text
-用户消息 ─▶ EstimateTokens(content) + 512 ─▶ CheckQuota（单次 ≤ 12000）─▶ AppendMessage(input_tokens)
+用户消息 ─▶ EstimateTokens(content) + 512 ─▶ CheckQuota（单次 ≤ 12000）─▶ AppendMessage(user, 0, 0)
                                                                               │
-AI 回答  ─▶ EstimateTokens(answer)         ────────────────────────────▶ AppendMessage(output_tokens)
+AI 回答  ─▶ 真实模型返回的 (InputTokens, OutputTokens) ───────────────▶ AppendMessage(assistant)
                                                                               │
-                                              context_token_count += (input_tokens + output_tokens)
+                                              ctxTok = inTok + outTok（≤0 时回退 EstimateTokens(content)）
+                                              context_token_count += ctxTok
                                                                               │
                                                                               ▼
                                         MaybeCompress：CheckBudget(count, window, 阈值)
@@ -37,11 +38,11 @@ AI 回答  ─▶ EstimateTokens(answer)         ──────────�
 
 | 时机 | 代码位置 | 计数规则 |
 |------|----------|----------|
-| 用户消息落库 | `chat_handler.go:313` | `EstimateTokens(content) + 512`（512 为系统提示等固定开销的估算余量） |
-| AI 回答落库 | `chat_handler.go:380` | `EstimateTokens(result.Answer)` |
-| 会话累计 | `session.go` `AppendMessage` | `context_token_count += inTok + outTok` |
+| 用户消息落库 | `chat_handler.go` `runStream` | `ai_messages` 写 `model_id=NULL, input_tokens=0, output_tokens=0`；上下文预算由 `AppendMessage` 回退 `EstimateTokens(content)` 计入 `context_token_count` |
+| AI 回答落库 | `chat_handler.go` `runStream` | `ai_messages` 写 `result.ModelID, result.InputTokens, result.OutputTokens`（未调用/降级/上游无 usage 时为 NULL / 0 / 0） |
+| 会话累计 | `session.go` `AppendMessage` | `ctxTok := inTok + outTok; if ctxTok <= 0 { ctxTok = EstimateTokens(content) }`，`context_token_count += ctxTok` |
 | 压缩后重置 | `session.go` `MaybeCompress` | `context_token_count = AfterTokens`（不是递减，是重置为压缩后实测值） |
-| 分析接口 | `analyze_handler.go:212` | 与用户消息相同的 `+512` 规则 |
+| 分析接口 | `analyze_handler.go` `runAnalyze` | 事前 `CheckQuota` 沿用 `EstimateTokens(message) + 512` 护栏；用量按真实 `result.LLMCalls` 记账 |
 
 前端可见性：会话 DTO 暴露 `context_token_count`（`chat_handler.go:26-30`），供前端做上下文使用量展示；压缩成功时 SSE 推送 `{type:"compressed", text:"会话上下文已自动压缩"}` 事件。
 
@@ -52,7 +53,7 @@ AI 回答  ─▶ EstimateTokens(answer)         ──────────�
 - 逐 rune 分类：`r > 0x2E7F` 判为 CJK 字符（覆盖 CJK 统一表意文字及其扩展区起点），其余（拉丁字母、数字、ASCII 标点、空白）为其他字符；
 - 公式：`tokens = cjk*2/3 + other/4 + 1`（整数除法；`+1` 保底，空字符串估算为 1）；
 - 经验比例：中文约 1.5 字符 / Token，英文约 4 字符 / Token，与安全运营场景的中英混排日志、规则描述相匹配；
-- 估算值即配额扣减与压缩判定的依据。本地模型（qwen2.5:3b）推理零成本，估算偏差只影响压缩触发时点的早晚，无费用后果；
+- 估算值用于事前配额防线（`CheckQuota` / `MaxInputTokens`）以及消息无模型 Token 时的上下文窗口预算回退（`context_token_count`）和压缩摘要计算，不用于 `ai_usage_records` 或 `ai_messages` 的模型 Token 记账；
 - 输入上界：单条消息内容 ≤ 4000 字（`chat_handler.go:184` 参数校验）。
 
 估算示例：

@@ -338,15 +338,16 @@ data: {"type":"done","payload":{"task_id":"...","message_id":"...","finish_reaso
 - 事务内更新 `ai_sessions.context_summary/context_token_count`、写入 `ai_context_compressions` 审计记录（含压缩前后 token 与触发原因）、删除已摘要旧消息（保留最近 8 条）；
 - 压缩成功后向前端发 `compressed` 事件；失败仅记日志不阻断。
 
-Token 数为估算值（`EstimateTokens`：CJK 字符 ×2/3 + 其他 ×1/4 + 1），非精确 tokenizer 计数。
+Token 估算值（`EstimateTokens`：CJK 字符 ×2/3 + 其他 ×1/4 + 1）仅用于压缩前后对比与无模型 Token 消息的 `context_token_count` 回退；`ai_messages` 与 `ai_usage_records` 中的模型 Token 仅记录真实大模型调用返回值。
 
 ## 11. 权限、配额与审计挂钩
 
 - 会话/消息接口全部要求 `ai.chat.use` 权限，会话严格属主隔离（`loadOwnedSession`）；任务类型由服务端意图分类判定，不采信前端声明的 `task_type` 字段；
-- 配额服务端强制：每轮按 `EstimateTokens(content)+512` 预检（`Cost.CheckQuota`），超限返回 429；
+- 配额服务端强制：每轮按 `EstimateTokens(content)+512` 预检（`Cost.CheckQuota`），超限返回 429；意图分类后按 `CheckHighCostQuota` 检查高成本任务日配额；自动续写每次调用前通过 `checkContinueQuota` 校验会话配额；
 - Agent 内 Tool 调用统一走 `ToolContext.CallTool → Registry.Execute`，携带 Principal 权限集与审计器，Tool 层权限校验与审计在 `aitools` 完成（另见 Tool/权限设计）；
-- 每轮对话由接口层写一条 AI 审计（`aiaudit`，含会话/任务 ID、任务类型、估算 token、耗时、请求与结果摘要）；
-- 消息与用量由接口层落库（`AppendMessage` + `RecordUsage`，本地模型成本记 0），编排器不重复记账——这是 `Run` 注释「消息保存与压缩由调用方 sessions 层处理」的职责边界。
+- 编排器在 `Run` 期间通过线程安全的 `llmUsageTracker` 记录每次实际成功的 `llmChat` 调用（含初始总结、自动续写、Agent `LLMCompose`；跳过 `skipLLMCompose=true` 或调用失败降级时不记录；上游省略/返回 0 `usage` 时保留该次调用并将 Token/成本记为 0），通过 `RunResult.LLMCalls` 及汇总字段（`ModelCalls`/`InputTokens`/`OutputTokens`/`EstimatedCost`/`ModelID`/`ModelCode`）回传调用方；
+- 每轮对话由接口层写一条 AI 审计（`aiaudit`，含会话/任务 ID、任务类型、实际命中的 `model_code`、真实 `input_tokens`/`output_tokens`、`estimated_cost`、耗时、请求与结果摘要；未调用或降级时 Token/成本为 0）；
+- 消息与用量由接口层落库（用户消息 `AppendMessage` 写 0 模型 Token，assistant 消息写入 `result.ModelID` 与真实聚合 Token；`RecordUsage` 仅在 `len(result.LLMCalls) > 0` 时逐次记账），编排器不重复记账——这是 `Run` 注释「消息保存与压缩由调用方 sessions 层处理」的职责边界。
 
 ## 12. 验证
 

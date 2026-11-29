@@ -134,14 +134,14 @@ COMMIT                                               -- 锁随事务结束自动
 
 | action | 产生点 | 关键字段 |
 |--------|--------|----------|
-| chat | 会话消息执行完成/失败/用户停止（chat_handler.go） | session_id、task_id、task_type、input/output_tokens、duration_ms、请求摘要 trunc(消息,400)、结果摘要 trunc(回答,800) |
+| chat | 会话消息执行完成/失败/用户停止（chat_handler.go） | session_id、task_id、task_type、真实 model_code/input_tokens/output_tokens/estimated_cost（未调用或降级时为 0/空，仍保留 task_type）、duration_ms、请求摘要 trunc(消息,400)、结果摘要 trunc(回答,800) |
 | analyze | 一次性分析完成/失败（analyze_handler.go） | 同上 |
 | tool_call | Tool 统一执行器（经 `aitools.Auditor` 接口） | task_id、tool_code、duration_ms、结果摘要 `status=… err=…` |
 | model_provider_create / model_provider_update | 模型供应商创建/更新（models_handler.go） | 请求摘要含供应商名 |
 | model_key_rotate | 供应商密钥轮换 | 审计摘要不包含任何密钥材料（代码注释明示） |
 | model_create / model_update / model_delete / model_status / model_test / model_route_update | 模型管理与健康检查 | model_code、结果 SUCCESS/FAILED |
 | prompt_create / prompt_version_create / prompt_test / prompt_publish / prompt_rollback | Prompt 与版本管理（prompts_handler.go） | prompt_version |
-| evaluation_set_create / evaluation_run | 评估集创建与运行（evaluations_handler.go） | 运行记录含 score/passed、input/output_tokens |
+| evaluation_set_create / evaluation_run | 评估集创建与运行（evaluations_handler.go） | 运行记录含 score/passed、实际 model_code/input_tokens/output_tokens/estimated_cost（未调用或降级时为 0） |
 | draft_discard | 废弃草稿（drafts_handler.go） | draft_reference=草稿ID、结果 REJECTED |
 
 说明：表注释中的 `draft_create` 为示例取值，当前代码未产生该 action；草稿创建动作由 `ai_recommendations` 表承载，AI 审计现有写入点如上表。

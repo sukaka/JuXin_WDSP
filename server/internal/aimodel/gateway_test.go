@@ -2,11 +2,13 @@ package aimodel
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,6 +97,9 @@ func TestGatewayFallbackToStandard(t *testing.T) {
 	res, err := g.Chat(context.Background(), ComplexityHigh, simpleReq())
 	if err != nil {
 		t.Fatalf("Chat() error = %v", err)
+	}
+	if res.ModelID != m.ID {
+		t.Errorf("ModelID = %s, want %s", res.ModelID, m.ID)
 	}
 	if res.ModelCode != m.Code {
 		t.Errorf("ModelCode = %s, want 标准模型 %s", res.ModelCode, m.Code)
@@ -193,6 +198,9 @@ func TestGatewayFailover(t *testing.T) {
 	res, err := g.Chat(context.Background(), ComplexitySimple, simpleReq())
 	if err != nil {
 		t.Fatalf("主模型失败应切换备模型: %v", err)
+	}
+	if res.ModelID != m2.ID {
+		t.Errorf("ModelID = %s, want 备模型 %s", res.ModelID, m2.ID)
 	}
 	if res.ModelCode != m2.Code {
 		t.Errorf("ModelCode = %s, want 备模型 %s", res.ModelCode, m2.Code)
@@ -380,5 +388,126 @@ func TestGatewayChatStream(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(deltas, ""), "你好") {
 		t.Errorf("deltas = %v", deltas)
+	}
+}
+
+// TestGatewayChatPopulatesModelIDAndCost 验证网关成功调用回填 ModelID、ModelCode 与 Cost，缺失 usage 时 Cost=0。
+func TestGatewayChatPopulatesModelIDAndCost(t *testing.T) {
+	srvWithUsage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1500,"completion_tokens":500}}`)
+	}))
+	defer srvWithUsage.Close()
+
+	srvNoUsage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer srvNoUsage.Close()
+
+	g := NewGateway(nil)
+	m1 := &Model{ID: uuid.New(), Code: "paid-model", Priority: 1, TimeoutSeconds: 5, Status: "ACTIVE", CostInputUnit: 0.4, CostOutputUnit: 0.8}
+	m2 := &Model{ID: uuid.New(), Code: "no-usage-model", Priority: 1, TimeoutSeconds: 5, Status: "ACTIVE", CostInputUnit: 0.4, CostOutputUnit: 0.8}
+	g.SetRoutes(map[TaskComplexity][]struct {
+		Model    *Model
+		Provider *Provider
+	}{
+		ComplexityStandard: {routeEntry(m1, testProvider(srvWithUsage.URL, ""))},
+		ComplexitySimple:   {routeEntry(m2, testProvider(srvNoUsage.URL, ""))},
+	})
+
+	res1, err := g.Chat(context.Background(), ComplexityStandard, simpleReq())
+	if err != nil {
+		t.Fatalf("Chat(Standard) error = %v", err)
+	}
+	wantCost := 1.5*0.4 + 0.5*0.8 // 1.0
+	if res1.ModelID != m1.ID || res1.ModelCode != m1.Code || res1.InputTokens != 1500 || res1.OutputTokens != 500 || res1.Cost != wantCost {
+		t.Fatalf("res1 = %+v, want ModelID=%s Code=%s In=1500 Out=500 Cost=%v", res1, m1.ID, m1.Code, wantCost)
+	}
+
+	res2, err := g.Chat(context.Background(), ComplexitySimple, simpleReq())
+	if err != nil {
+		t.Fatalf("Chat(Simple) error = %v", err)
+	}
+	if res2.ModelID != m2.ID || res2.ModelCode != m2.Code || res2.InputTokens != 0 || res2.OutputTokens != 0 || res2.Cost != 0 {
+		t.Fatalf("res2 = %+v, want ModelID=%s Code=%s In=0 Out=0 Cost=0", res2, m2.ID, m2.Code)
+	}
+}
+
+// TestGatewayConcurrentChatRace 回归：并发调用 Gateway.Chat / ChatStream 与 OpenAIClient.ChatProvider
+// 共享同一 *Provider（含空与预设 CanonicalOrigin）在 -race 下不得触发 data race。
+func TestGatewayConcurrentChatRace(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		if stream, _ := body["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n")
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`)
+	}))
+	defer srv.Close()
+
+	g := NewGateway(nil)
+	m := testModel(1)
+	m.SupportsStreaming = true
+	sharedProv := testProvider(srv.URL, "")
+	g.SetRoutes(map[TaskComplexity][]struct {
+		Model    *Model
+		Provider *Provider
+	}{
+		ComplexityStandard: {routeEntry(m, sharedProv)},
+	})
+
+	const workers = 12
+	const iters = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*iters*3)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				res, err := g.Chat(context.Background(), ComplexityStandard, simpleReq())
+				if err != nil {
+					errs <- err
+					return
+				}
+				if res.ModelID != m.ID || res.InputTokens != 10 || res.OutputTokens != 5 {
+					errs <- errors.New("unexpected Gateway.Chat result")
+					return
+				}
+				resStream, err := g.ChatStream(context.Background(), ComplexityStandard, simpleReq(), func(string, bool, *ChatResult) error {
+					return nil
+				})
+				if err != nil {
+					errs <- err
+					return
+				}
+				if resStream.ModelID != m.ID || resStream.InputTokens != 10 || resStream.OutputTokens != 5 {
+					errs <- errors.New("unexpected Gateway.ChatStream result")
+					return
+				}
+				// 同时验证直接并发调用 OpenAIClient.ChatProvider 共享 *Provider（CanonicalOrigin 为空）无竞态
+				res2, err := g.client.ChatProvider(context.Background(), sharedProv, "", m.Code, simpleReq())
+				if err != nil {
+					errs <- err
+					return
+				}
+				if res2.InputTokens != 10 || res2.OutputTokens != 5 {
+					errs <- errors.New("unexpected ChatProvider result")
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }

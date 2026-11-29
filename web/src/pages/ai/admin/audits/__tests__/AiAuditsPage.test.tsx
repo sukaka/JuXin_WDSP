@@ -108,8 +108,12 @@ describe('AiAuditsPage 草稿引用深链', () => {
     vi.unstubAllGlobals()
   })
 
-  it('草稿引用为可识别草稿 ID 时渲染为策略建议页链接，并展示 prompt_version 与 confirm_result', async () => {
+  it('草稿引用为可识别草稿 ID 时渲染为策略建议页链接，并展示 prompt_version、confirm_result 与中文工具名', async () => {
     renderPage()
+    // 列表将 tool_code 映射为中文工具名
+    expect(await screen.findAllByText('例外策略草稿')).not.toHaveLength(0)
+    expect(screen.queryByText('draft.exception.create')).not.toBeInTheDocument()
+
     const buttons = await screen.findAllByRole('button', { name: /详\s*情/ })
     fireEvent.click(buttons[0])
     const drawer = await screen.findByRole('dialog')
@@ -117,6 +121,8 @@ describe('AiAuditsPage 草稿引用深链', () => {
     expect(link).toHaveAttribute('href', `/ai/policy-recommendation?draft_id=${DRAFT_ID}`)
     expect(within(drawer).getByText('v3')).toBeInTheDocument()
     expect(within(drawer).getByText('已确认')).toBeInTheDocument()
+    expect(within(drawer).getByText('例外策略草稿')).toBeInTheDocument()
+    expect(within(drawer).queryByText('draft.exception.create')).not.toBeInTheDocument()
   })
 
   it('草稿引用为空时显示占位符，不渲染链接', async () => {

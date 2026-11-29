@@ -481,7 +481,7 @@ export default function AiModelsPage() {
       ),
     },
     { title: '优先级', dataIndex: 'priority', width: 80 },
-    { title: '超时(s)', dataIndex: 'timeout_seconds', width: 90 },
+    { title: '超时（秒）', dataIndex: 'timeout_seconds', width: 100 },
     {
       title: '成本（输入/输出）',
       key: 'cost',

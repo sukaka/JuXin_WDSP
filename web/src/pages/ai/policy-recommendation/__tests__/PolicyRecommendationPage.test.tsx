@@ -289,4 +289,143 @@ describe('PolicyRecommendationPage 草稿闭环', () => {
     fireEvent.change(excCombo, { target: { value: '例外-102' } })
     expect(await screen.findByText(/例外-102/)).toBeInTheDocument()
   })
+
+  it('草稿详情将结构化证据引用渲染为中文卡片，不暴露原始英文 JSON', async () => {
+    const DRAFT_WITH_EVIDENCE = {
+      ...DRAFT,
+      evidence_references: [
+        {
+          id: 'E1',
+          source: 'security_event.search',
+          summary: '最近 24 小时同类误报事件 12 次',
+        },
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (url.includes(`/ai/drafts/${DRAFT_ID}`)) {
+          return Promise.resolve(
+            jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: { draft: DRAFT_WITH_EVIDENCE } }),
+          )
+        }
+        if (url.includes('/ai/drafts')) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              code: 'SUCCESS',
+              message: 'ok',
+              data: { items: [DRAFT_WITH_EVIDENCE], page: 1, page_size: 20, total: 1 },
+            }),
+          )
+        }
+        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: null }))
+      }),
+    )
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: /详\s*情/ }))
+    const drawer = await screen.findByRole('dialog')
+    const evidenceCard = (await within(drawer).findByText('证据 #1')).closest('.ant-card') as HTMLElement
+    expect(within(evidenceCard).getByText('记录 ID')).toBeInTheDocument()
+    expect(within(evidenceCard).getByText('来源')).toBeInTheDocument()
+    expect(within(evidenceCard).getByText('安全事件查询')).toBeInTheDocument()
+    expect(within(evidenceCard).getByText('最近 24 小时同类误报事件 12 次')).toBeInTheDocument()
+    expect(within(drawer).queryByText('security_event.search')).not.toBeInTheDocument()
+    expect(within(drawer).queryByText(/"summary"/)).not.toBeInTheDocument()
+  })
+
+  it('草稿详情兼容 AiEvidenceItem 嵌套 detail/event_id 与双重编码 JSON 字符串证据引用', async () => {
+    const DRAFT_NESTED = {
+      ...DRAFT,
+      evidence_references: [
+        {
+          id: 'E1',
+          source: 'security_event.search',
+          summary: '命中 SQL 注入',
+          detail: { event_id: 'evt-1', count: 5 },
+        },
+      ],
+    }
+    const DRAFT_STRINGIFIED = {
+      ...DRAFT,
+      id: '33333333-4444-5555-6666-777777777777',
+      evidence_references: JSON.stringify(['security_event.search']),
+    }
+    const DRAFT_DOUBLE_STRINGIFIED = {
+      ...DRAFT,
+      id: '44444444-5555-6666-7777-888888888888',
+      evidence_references: JSON.stringify(
+        JSON.stringify([{ id: 'E2', source: 'rule.search', detail: { event_id: 'evt-2', count: 2 } }]),
+      ),
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (url.includes(`/ai/drafts/${DRAFT_NESTED.id}`)) {
+          return Promise.resolve(
+            jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: { draft: DRAFT_NESTED } }),
+          )
+        }
+        if (url.includes(`/ai/drafts/${DRAFT_STRINGIFIED.id}`)) {
+          return Promise.resolve(
+            jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: { draft: DRAFT_STRINGIFIED } }),
+          )
+        }
+        if (url.includes(`/ai/drafts/${DRAFT_DOUBLE_STRINGIFIED.id}`)) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              code: 'SUCCESS',
+              message: 'ok',
+              data: { draft: DRAFT_DOUBLE_STRINGIFIED },
+            }),
+          )
+        }
+        if (url.includes('/ai/drafts')) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              code: 'SUCCESS',
+              message: 'ok',
+              data: {
+                items: [DRAFT_NESTED, DRAFT_STRINGIFIED, DRAFT_DOUBLE_STRINGIFIED],
+                page: 1,
+                page_size: 20,
+                total: 3,
+              },
+            }),
+          )
+        }
+        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: null }))
+      }),
+    )
+
+    renderPage()
+    const detailBtns = await screen.findAllByRole('button', { name: /详\s*情/ })
+    fireEvent.click(detailBtns[0])
+    const drawer1 = await screen.findByRole('dialog')
+    const evidenceCard = (await within(drawer1).findByText('证据 #1')).closest('.ant-card') as HTMLElement
+    expect(within(evidenceCard).getByText('明细')).toBeInTheDocument()
+    expect(within(evidenceCard).getByText(/事件 ID：evt-1/)).toBeInTheDocument()
+    expect(within(evidenceCard).getByText(/数量：5/)).toBeInTheDocument()
+    expect(within(evidenceCard).queryByText('detail')).not.toBeInTheDocument()
+    expect(within(evidenceCard).queryByText('event_id')).not.toBeInTheDocument()
+    fireEvent.click(within(drawer1).getByRole('button', { name: 'Close' }))
+
+    fireEvent.click(detailBtns[1])
+    const drawer2 = await screen.findByRole('dialog')
+    expect(await within(drawer2).findByText('安全事件查询')).toBeInTheDocument()
+    expect(within(drawer2).queryByText('["security_event.search"]')).not.toBeInTheDocument()
+    fireEvent.click(within(drawer2).getByRole('button', { name: 'Close' }))
+
+    fireEvent.click(detailBtns[2])
+    const drawer3 = await screen.findByRole('dialog')
+    const evidenceCard3 = (await within(drawer3).findByText('证据 #1')).closest('.ant-card') as HTMLElement
+    expect(within(evidenceCard3).getByText('WAF 规则查询')).toBeInTheDocument()
+    expect(within(evidenceCard3).getByText('E2')).toBeInTheDocument()
+    expect(within(evidenceCard3).getByText(/事件 ID：evt-2/)).toBeInTheDocument()
+    expect(within(evidenceCard3).getByText(/数量：2/)).toBeInTheDocument()
+    expect(within(drawer3).queryByText('rule.search')).not.toBeInTheDocument()
+    expect(within(drawer3).queryByText(/"event_id"/)).not.toBeInTheDocument()
+  })
 })

@@ -178,13 +178,13 @@ Orchestrator.Run（整体超时 MaxDuration=120s）
   │ 15. emit answer → SSE
   ▼
 chat_handler 收尾（独立短超时 ctx，客户端断连不丢记录）
-  16. assistant 消息落库 ai_messages；用量落库 ai_usage_records
-      （本地模型单价 0，Token 为估算值）
+  16. assistant 消息落库 ai_messages（含真实命中的 model_id 与 input/output_tokens，未调用/降级时记 NULL / 0）；
+      仅当 RunResult.LLMCalls 非空时逐次调用 RecordUsage 写 ai_usage_records（按实际调用次数、真实返回 Token、命中模型 ID 与对应单价成本记账；skipLLMCompose=true 或全降级时 0 条）
   17. MaybeCompress：context_token_count/上下文窗口 ≥0.80 时自动压缩
       （保留最近 8 条，旧消息生成确定性摘要并保留全部证据引用，
       落 ai_context_compressions，删除已摘要旧消息），emit compressed
   18. recordAIAudit：ai_audit_records 哈希链（action=chat，含任务类型/
-      Token/耗时/请求与结果摘要）
+      真实 model_code/input_tokens/output_tokens/estimated_cost/耗时/请求与结果摘要；未调用或降级时 Token/成本为 0，仍保留 task_type）
   19. emit done（task_id/message_id/finish_reason）
   20. ai_tasks 终态回写：SUCCESS / PARTIAL_SUCCESS / FAILED / CANCELLED
       （ctx 取消或超时 → CANCELLED）
@@ -291,7 +291,7 @@ SSE 事件类型（`Step.Kind` 枚举：plan / agent_start / tool / agent_done /
 | 上下文压缩阈值 | 预警 0.70 / 压缩 0.80 / 强制裁剪 0.90（`DefaultThresholds`，窗口缺省 8192） |
 | 压缩保留 | 最近 8 条消息 + 全部证据引用（`MaybeCompress`） |
 | 对话消息长度 | ≤4000 字；会话标题 ≤200 字（chat_handler） |
-| Token 估算 | CJK 字符 ×2/3 + 其他 ×1/4 + 1（`EstimateTokens`，流式无 usage 时兜底） |
+| Token 估算 | CJK 字符 ×2/3 + 其他 ×1/4 + 1（`EstimateTokens`，仅用于事前配额校验、输入上限防护、上下文压缩/无模型 Token 时的 `context_token_count` 回退及流式接口无 usage 兜底；`ai_usage_records` 仅记录非流式调用真实返回的 Token） |
 
 ## 6. 数据流与数据存储
 

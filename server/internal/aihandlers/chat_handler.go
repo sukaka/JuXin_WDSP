@@ -319,9 +319,9 @@ func (d *Deps) runStream(w http.ResponseWriter, r *http.Request, sess *aiorchest
 		response.InternalError(w, r, err)
 		return
 	}
-	// 用户消息落库（SSE 响应开始前失败可按普通错误返回）
+	// 用户消息落库（SSE 响应开始前失败可按普通错误返回；模型 Token 字段记 0，不写估算值）
 	if persistUser {
-		if _, err := d.Sessions.AppendMessage(ctx, sess.ID, "user", content, nil, nil, est, 0, ""); err != nil {
+		if _, err := d.Sessions.AppendMessage(ctx, sess.ID, "user", content, nil, nil, 0, 0, ""); err != nil {
 			response.InternalError(w, r, err)
 			return
 		}
@@ -385,14 +385,20 @@ func (d *Deps) runStream(w http.ResponseWriter, r *http.Request, sess *aiorchest
 	// 结果落库（独立短超时 ctx：客户端断连也要保存已生成内容）
 	pctx, pcancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer pcancel()
-	outTok := aiorchestrator.EstimateTokens(result.Answer)
-	msgID, aErr := d.Sessions.AppendMessage(pctx, sess.ID, "assistant", result.Answer, nil, nil, 0, outTok, result.FinishReason)
+	msgID, aErr := d.Sessions.AppendMessage(pctx, sess.ID, "assistant", result.Answer, result.ModelID, nil, result.InputTokens, result.OutputTokens, result.FinishReason)
 	if aErr != nil {
 		slog.Error("append assistant message failed", "session_id", sess.ID, "error", aErr)
 	}
-	// 用量记录（本地模型单价为 0，成本记 0；Token 为估算值）
-	if uErr := d.Cost.RecordUsage(pctx, p.UserID, &sess.ID, &result.TaskID, nil, est, outTok, 0, 0); uErr != nil {
-		slog.Error("record ai usage failed", "session_id", sess.ID, "error", uErr)
+	// 用量记录：仅在实际成功调用大模型时按每次调用真实返回值逐条记账（未调用/降级时 0 条）
+	for _, call := range result.LLMCalls {
+		var modelID *uuid.UUID
+		if call.ModelID != uuid.Nil {
+			id := call.ModelID
+			modelID = &id
+		}
+		if uErr := d.Cost.RecordUsage(pctx, p.UserID, &sess.ID, &result.TaskID, modelID, call.InputTokens, call.OutputTokens, 0, call.Cost); uErr != nil {
+			slog.Error("record ai usage failed", "session_id", sess.ID, "error", uErr)
+		}
 	}
 	// 上下文超阈值自动压缩
 	if compressed, cErr := d.Sessions.MaybeCompress(pctx, sess.ID, 0); cErr != nil {
@@ -402,8 +408,10 @@ func (d *Deps) runStream(w http.ResponseWriter, r *http.Request, sess *aiorchest
 	}
 	d.recordAIAudit(p, aiaudit.Record{
 		SessionID: &sess.ID, TaskID: &result.TaskID, Action: "chat",
-		TaskType: string(result.Plan.TaskType), InputTokens: est, OutputTokens: outTok,
-		DurationMs: durMs, RequestSummary: trunc(content, 400), ResultSummary: trunc(result.Answer, 800),
+		TaskType: string(result.Plan.TaskType), ModelCode: result.ModelCode,
+		InputTokens: result.InputTokens, OutputTokens: result.OutputTokens,
+		DurationMs: durMs, EstimatedCost: result.EstimatedCost,
+		RequestSummary: trunc(content, 400), ResultSummary: trunc(result.Answer, 800),
 	})
 	_ = writeSSE(w, flusher, sseEvent{Type: "done", Payload: map[string]interface{}{
 		"task_id": result.TaskID, "message_id": msgID, "finish_reason": result.FinishReason,
