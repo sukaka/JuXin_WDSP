@@ -857,9 +857,9 @@ PY
 pre_upgrade_health() {
   if [[ -x "$SCRIPT_DIR/../healthcheck/check.sh" ]]; then
     "$SCRIPT_DIR/../healthcheck/check.sh" -c "$JZ_COMPOSE_FILE" -e "$JZ_ENV_FILE" --api-url "$JZ_API_BASE" \
-      || apply_die BACKUP_VERIFY_FAILED "升级前健康检查未通过，已中止"
+      || apply_die PRECHECK_FAILED "升级前健康检查未通过，已中止"
   else
-    wait_http_ok "$JZ_API_BASE/api/v1/health" 10 || apply_die BACKUP_VERIFY_FAILED "管理 API 不可达，已中止"
+    wait_http_ok "$JZ_API_BASE/api/v1/health" 10 || apply_die PRECHECK_FAILED "管理 API 不可达，已中止"
   fi
 }
 
@@ -920,13 +920,25 @@ TARGET_COMPOSE_FILE="$(cd "$(dirname "$TARGET_COMPOSE_FILE")" && pwd -P)/$(basen
 TARGET_INSTALL_ROOT="$(dirname "$TARGET_COMPOSE_FILE")"
 [[ -z "$PREVIOUS_COMPOSE_FILE" ]] || PREVIOUS_COMPOSE_FILE="$(cd "$(dirname "$PREVIOUS_COMPOSE_FILE")" && pwd -P)/$(basename "$PREVIOUS_COMPOSE_FILE")"
 
-# 检测当前宿主机实际运行的 profile 服务（pcapd / hasyncd），避免遗漏采集旧镜像 ID 或擅自启动未启用服务
+old_compose() {
+  local -a args=(-f "$OLD_COMPOSE_FILE") f
+  if [[ -n "$OLD_COMPOSE_OVERRIDES_DIR" && -d "$OLD_COMPOSE_OVERRIDES_DIR" && ! -L "$OLD_COMPOSE_OVERRIDES_DIR" ]]; then
+    shopt -s nullglob
+    for f in "$OLD_COMPOSE_OVERRIDES_DIR"/*.yml; do
+      [[ -f "$f" && ! -L "$f" ]] && args+=(-f "$f")
+    done
+    shopt -u nullglob
+  fi
+  docker compose "${args[@]}" --env-file "$JZ_ENV_FILE" "$@"
+}
+
+# 检测当前宿主机实际运行的 profile 服务（pcapd / hasyncd），纳入旧 compose-overrides.d 避免遗漏采集旧镜像 ID
 ACTIVE_PROFILES=()
-_pcap_cid="$(docker compose -f "$OLD_COMPOSE_FILE" --env-file "$JZ_ENV_FILE" --profile request-pcap ps -q pcapd 2>/dev/null || true)"
+_pcap_cid="$(old_compose --profile request-pcap ps -q pcapd 2>/dev/null || true)"
 if [[ "$_pcap_cid" =~ ^[a-fA-F0-9]+$ ]] && [[ "$(docker inspect --format '{{.State.Status}}' "$_pcap_cid" 2>/dev/null || true)" == "running" ]]; then
   ACTIVE_PROFILES+=(--profile request-pcap)
 fi
-_hasync_cid="$(docker compose -f "$OLD_COMPOSE_FILE" --env-file "$JZ_ENV_FILE" --profile ha-sync ps -q hasyncd 2>/dev/null || true)"
+_hasync_cid="$(old_compose --profile ha-sync ps -q hasyncd 2>/dev/null || true)"
 if [[ "$_hasync_cid" =~ ^[a-fA-F0-9]+$ ]] && [[ "$(docker inspect --format '{{.State.Status}}' "$_hasync_cid" 2>/dev/null || true)" == "running" ]]; then
   ACTIVE_PROFILES+=(--profile ha-sync)
 fi
@@ -1191,18 +1203,21 @@ wait_selected_services() {
     done
     if [[ "$ready" == true ]] && curl -fsS --max-time 5 "$JZ_API_BASE/api/v1/health" >/dev/null 2>&1; then
       sleep 10
+      local stable_ok=true
       for i in "${!SERVICES[@]}"; do
         service="${SERVICES[$i]}"
-        id2="$(apply_compose ps -q "$service" 2>/dev/null)" || return 1
-        snap2="$(timeout 8 docker inspect --format '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.Image}}|{{.RestartCount}}|{{.State.StartedAt}}' "$id2" 2>/dev/null)" || return 1
+        id2="$(apply_compose ps -q "$service" 2>/dev/null)" || { log_warn "$service 在 10 秒稳定性观察期内容器查询失败，重试"; stable_ok=false; break; }
+        snap2="$(timeout 8 docker inspect --format '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.Image}}|{{.RestartCount}}|{{.State.StartedAt}}' "$id2" 2>/dev/null)" || { log_warn "$service 在 10 秒稳定性观察期内 inspect 失败，重试"; stable_ok=false; break; }
         IFS='|' read -r state2 health2 image2 restarts2 started2 extra2 <<<"$snap2"
         if [[ "$state2" != running || -n "$extra2" || ( -n "$health2" && "$health2" != healthy ) \
           || "$id2|$image2|$restarts2|$started2" != "${snapshots[$i]}" ]]; then
-          log_warn "$service 在 10 秒稳定性观察期内状态或重启计数发生变化"
-          return 1
+          log_warn "$service 在 10 秒稳定性观察期内状态或重启计数发生变化，重新等待稳定"
+          stable_ok=false; break
         fi
       done
-      return 0
+      if [[ "$stable_ok" == true ]]; then
+        return 0
+      fi
     fi
     sleep 2
   done

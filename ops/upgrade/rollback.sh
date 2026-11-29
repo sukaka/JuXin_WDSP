@@ -29,7 +29,18 @@ usage() {
   -h, --help             显示帮助
 EOF
 }
-render_compose() { docker compose -f "$1" --env-file "$2" config --format json 2>/dev/null; }
+ROLLBACK_OVERRIDE_FILES=()
+ROLLBACK_PROFILES=()
+render_compose() {
+  local -a args=(-f "$1")
+  if (( ${#ROLLBACK_OVERRIDE_FILES[@]} > 0 )); then
+    args+=("${ROLLBACK_OVERRIDE_FILES[@]}")
+  fi
+  if (( ${#ROLLBACK_PROFILES[@]} > 0 )); then
+    args+=("${ROLLBACK_PROFILES[@]}")
+  fi
+  docker compose "${args[@]}" --env-file "$2" config --format json 2>/dev/null
+}
 compose_service_image() { jq -er --arg service "$2" '.services[$service].image | select(type == "string" and length > 0)' <<<"$1"; }
 image_entrypoint() {
   local raw
@@ -67,8 +78,14 @@ cleanup_gateway_override() {
 }
 compose() {
   local args=(-f "$JZ_COMPOSE_FILE")
+  if (( ${#ROLLBACK_OVERRIDE_FILES[@]} > 0 )); then
+    args+=("${ROLLBACK_OVERRIDE_FILES[@]}")
+  fi
   [[ -z "$GATEWAY_OVERRIDE" ]] || args+=(-f "$GATEWAY_OVERRIDE")
   [[ -z "$GATEWAY_VALUE_OVERRIDE" ]] || args+=(-f "$GATEWAY_VALUE_OVERRIDE")
+  if (( ${#ROLLBACK_PROFILES[@]} > 0 )); then
+    args+=("${ROLLBACK_PROFILES[@]}")
+  fi
   docker compose "${args[@]}" --env-file "$JZ_ENV_FILE" "$@"
 }
 schema_version() {
@@ -184,6 +201,33 @@ if [[ "$FULL_UPGRADE" == true && "$COMPOSE_FILE_EXPLICIT" == false && -n "$PREVI
   fi
 fi
 [[ -n "$USER" ]] || USER="$(resolve_default_admin_user "$JZ_ENV_FILE")"
+
+# 若回滚回原 release，纳入既有/已恢复的 compose-overrides.d/*.yml 以及升级前活跃的 profile（pcapd / hasyncd）
+ROLLBACK_OVERRIDE_FILES=()
+if [[ "$ROLLBACK_TO_PREVIOUS_RELEASE" == true && -n "$OVERRIDES_DIR" && -d "$OVERRIDES_DIR" && ! -L "$OVERRIDES_DIR" ]]; then
+  shopt -s nullglob
+  for _ovf in "$OVERRIDES_DIR"/*.yml; do
+    [[ -f "$_ovf" && ! -L "$_ovf" ]] && ROLLBACK_OVERRIDE_FILES+=(-f "$_ovf")
+  done
+  shopt -u nullglob
+  unset _ovf
+fi
+ROLLBACK_PROFILES=()
+if [[ -n "$UPGRADE_SERVICES" && -n "$OLD_IDS_B64" ]]; then
+  _pre_svcs=(); _pre_old_ids=()
+  IFS=',' read -ra _pre_svcs <<<"$UPGRADE_SERVICES"
+  while IFS= read -r _item; do _pre_old_ids+=("$_item"); done < <(array_decode "$OLD_IDS_B64")
+  if [[ ${#_pre_svcs[@]} -eq ${#_pre_old_ids[@]} ]]; then
+    for _idx in "${!_pre_svcs[@]}"; do
+      [[ -n "${_pre_old_ids[$_idx]}" ]] || continue
+      case "${_pre_svcs[$_idx]}" in
+        pcapd) ROLLBACK_PROFILES+=(--profile request-pcap) ;;
+        hasyncd) ROLLBACK_PROFILES+=(--profile ha-sync) ;;
+      esac
+    done
+  fi
+  unset _pre_svcs _pre_old_ids _item _idx
+fi
 
 TARGET_COMPOSE_JSON="$(render_compose "$JZ_COMPOSE_FILE" "$JZ_ENV_FILE")" || die "无法渲染回滚 Compose"
 CUR_GATEWAY_IMAGE="$(compose_service_image "$TARGET_COMPOSE_JSON" gateway)" || die "回滚 Compose 无 gateway"
@@ -429,6 +473,9 @@ while (( SECONDS < end )); do
       tproxyd) timeout 8 docker exec "$id" /usr/local/bin/tproxyd --healthcheck || { ready=false; break; } ;;
       havipd) timeout 8 docker exec "$id" /usr/local/bin/havipd --healthcheck || { ready=false; break; } ;;
       hasyncd) timeout 8 docker exec "$id" /usr/local/bin/hasyncd --healthcheck || { ready=false; break; } ;;
+      logrotator) timeout 8 docker exec "$id" kill -0 1 || { ready=false; break; } ;;
+      containerops) timeout 8 docker exec "$id" sh -ec 'test -S "${CONTAINEROPS_SOCKET:-/run/containerops/containerops.sock}"' || { ready=false; break; } ;;
+      pcapd) timeout 8 docker exec "$id" kill -0 1 || { ready=false; break; } ;;
     esac
   done
   [[ "$ready" == true ]] && curl -fsS --max-time 5 "$JZ_API_BASE/api/v1/health" >/dev/null 2>&1 && break

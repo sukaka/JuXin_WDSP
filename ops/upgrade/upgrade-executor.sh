@@ -632,14 +632,18 @@ process_job() {
   CURRENT_ERROR_CODE="APPLY_FAILED"
   SERVICES=(); STABLE_IMAGES=(); OLD_IDS=(); NEW_SERVICES=(); API_EXTRA_NETWORKS=(); INSTALLED_OVERRIDE=""; IMAGE_SWITCH_STARTED=false; PCAPD_SKIP_START=false; HASYNCD_SKIP_START=false
 
-  # 零信任请求文件解析：O_NOFOLLOW + 常规文件 + <=16KiB + 生产配置强制 uid==1000 + 严格字段白名单
-  local prod_mode=0
+  # 零信任请求文件解析：O_NOFOLLOW + 常规文件 + <=16KiB + 生产配置强制 uid==1000 + 文件名与 job_id 一致 + 严格字段白名单
+  local prod_mode=0 expected_job_id=""
+  expected_job_id="$(basename "$job_file" .processing)"
   if _is_prod_config_path "$CONFIG_FILE"; then prod_mode=1; fi
   local parsed_req=""
-  if ! parsed_req="$(python3 - "$job_file" "$prod_mode" <<'PY' 2>&1
+  if ! parsed_req="$(python3 - "$job_file" "$prod_mode" "$expected_job_id" <<'PY' 2>&1
 import json, os, re, stat, sys
-job_path, prod_s = sys.argv[1], sys.argv[2]
+job_path, prod_s, expected_id = sys.argv[1], sys.argv[2], sys.argv[3]
 prod = (prod_s == "1")
+uuid_re = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+if not uuid_re.fullmatch(expected_id):
+    raise SystemExit("任务文件名不是合法 UUID")
 flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
 try:
     fd = os.open(job_path, flags)
@@ -673,20 +677,21 @@ if extra:
     raise SystemExit(f"任务 JSON 包含未允许的字段: {','.join(extra)}")
 def req_str(k):
     v = data.get(k)
-    if not isinstance(v, str) or not v or "\n" in v or "\r" in v or "\t" in v or "\x00" in v:
+    if not isinstance(v, str) or not v or any(c in v for c in ("\n", "\r", "\t", "\x00", "|")):
         raise SystemExit(f"任务字段 {k} 缺失或非法")
     return v
 def opt_str(k):
     v = data.get(k, "")
     if v is None:
         return ""
-    if not isinstance(v, str) or "\n" in v or "\r" in v or "\t" in v or "\x00" in v:
+    if not isinstance(v, str) or any(c in v for c in ("\n", "\r", "\t", "\x00", "|")):
         raise SystemExit(f"任务字段 {k} 非法")
     return v
-uuid_re = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 job_id = req_str("job_id")
 if not uuid_re.fullmatch(job_id):
     raise SystemExit("任务 job_id 非法")
+if job_id.lower() != expected_id.lower():
+    raise SystemExit(f"任务文件名 UUID（{expected_id}）与 JSON 内 job_id（{job_id}）不一致，拒绝执行")
 pkg_file = req_str("package_file")
 if os.path.basename(pkg_file) != pkg_file or not pkg_file.endswith(".tar.gz") or not re.fullmatch(r"[A-Za-z0-9._-]+", pkg_file):
     raise SystemExit("任务 package_file 非法")
@@ -701,14 +706,19 @@ if pkg_type and pkg_type not in ("runtime-patch", "upgrade", "update-full"):
 backup_id = opt_str("existing_backup_id")
 if backup_id and not uuid_re.fullmatch(backup_id):
     raise SystemExit("任务 existing_backup_id 非法")
-print("\t".join([job_id, pkg_file, pkg_sha, v_from, v_to, pkg_type, backup_id]))
+print("|".join([expected_id, pkg_file, pkg_sha, v_from, v_to, pkg_type, backup_id]))
 PY
   )"; then
     CURRENT_MESSAGE="${parsed_req:-任务文件校验失败}"
     return 1
   fi
-  IFS=$'\t' read -r job_id package_name expected_sha version_from version_to job_package_type existing_backup_id <<<"$parsed_req"
-  CURRENT_JOB="$job_id"
+  local _extra_req=""
+  IFS='|' read -r job_id package_name expected_sha version_from version_to job_package_type existing_backup_id _extra_req <<<"$parsed_req"
+  if [[ -n "${_extra_req:-}" || "$job_id" != "$expected_job_id" ]]; then
+    CURRENT_MESSAGE="任务字段解析异常"
+    return 1
+  fi
+  CURRENT_JOB="$expected_job_id"
   validate_version_string "$version_from" || { CURRENT_MESSAGE="起始版本号格式非法"; return 1; }
   validate_version_string "$version_to" || { CURRENT_MESSAGE="目标版本号格式非法"; return 1; }
   if [[ "$job_package_type" == "update-full" ]]; then
@@ -1827,6 +1837,36 @@ cleanup_staged_release_dir() {
   fi
 }
 
+wait_compose_service_running() {
+  local cmp_file="$1" env_f="$2" svc="$3" max_wait="${4:-60}"
+  [[ -f "$cmp_file" && -f "$env_f" ]] || return 1
+  local deadline=$((SECONDS + max_wait)) cid snap st hl
+  while (( SECONDS <= deadline )); do
+    cid="$(docker compose -f "$cmp_file" --env-file "$env_f" ps -q "$svc" 2>/dev/null | head -n 1 || true)"
+    if [[ "$cid" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+      snap="$(timeout 5 docker inspect --format '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid" 2>/dev/null || true)"
+      IFS='|' read -r st hl <<<"$snap"
+      if [[ "$st" == "running" && ( -z "$hl" || "$hl" == "healthy" ) ]]; then
+        return 0
+      fi
+    fi
+    (( SECONDS >= deadline )) && break
+    sleep 2
+  done
+  return 1
+}
+
+summarize_rollback_output() {
+  local raw="$1"
+  python3 - "$raw" <<'PY' 2>/dev/null || printf ''
+import re, sys
+text = re.sub(r"\s+", " ", sys.argv[1]).strip()
+if len(text) > 280:
+    text = "..." + text[-277:]
+print(text)
+PY
+}
+
 # 幂等前滚提交序列（6a–6f）：由正常 COMMITTING 路径与开机 --recover 共用。
 # 严格顺序：6a 切换 current → 6b 归档旧 overrides → 6c 无死锁执行器自更新（失败记非致命告警，绝不回滚健康业务）
 # → 6d 先原子落盘 results/<job_id>.json 并 fsync → 6e 移 .processing→.done → 6f 最后删除 active-tx.json 与 work。
@@ -1933,6 +1973,13 @@ run_update_full_commit_sequence() {
     [[ -f "$target_bin" && ! -L "$target_bin" ]] && cp -p "$target_bin" "$backup_dir/jiuzhang-upgrade-executor" 2>/dev/null || true
     [[ -f "$target_delta" && ! -L "$target_delta" ]] && cp -p "$target_delta" "$backup_dir/jiuzhang-image-delta.py" 2>/dev/null || true
     [[ -f "$target_conf" && ! -L "$target_conf" ]] && cp -p "$target_conf" "$backup_dir/upgrade-executor.conf" 2>/dev/null || true
+    if [[ "${EXECUTOR_MODE:-run}" == "recover" ]]; then
+      local rec_wait=60
+      if ! _is_prod_config_path "$CONFIG_FILE" && [[ "${TEST_RECOVERY_WAIT_SECONDS:-}" =~ ^[0-9]+$ ]]; then
+        rec_wait="$TEST_RECOVERY_WAIT_SECONDS"
+      fi
+      wait_compose_service_running "$new_compose" "$new_env" api "$rec_wait" || true
+    fi
     if bash "$new_installer" "${inst_args[@]}" >/dev/null 2>&1 \
       && [[ -x "$target_bin" && ! -L "$target_bin" ]] \
       && "$target_bin" --config "$target_conf" --write-capabilities >/dev/null 2>&1; then
@@ -2056,6 +2103,53 @@ process_update_full_job() {
       ($paths | index("ops/install/install-hostctl.sh") != null))
   ' "$manifest" >/dev/null; then
     _finish_full_pre_switch_fail UNPACK_FAILED "全量升级包 manifest 不符合生产 update-full 协议（拒绝未签名/开发包/缺失关键脚本或含 .env/runtime 路径）"
+    return 1
+  fi
+
+  # 宿主机根侧独立强制校验 min_executor_protocol 与 min_executor_version（不信任 API 预检结论）
+  local cap_err=""
+  if ! cap_err="$(python3 - "$manifest" "$EXECUTOR_PROTOCOL_VERSION" "$EXECUTOR_VERSION" <<'PY' 2>&1
+import json, pathlib, re, sys
+m = json.loads(pathlib.Path(sys.argv[1]).read_bytes().decode("utf-8"))
+cur_proto = int(sys.argv[2])
+cur_ver = sys.argv[3]
+min_proto = m.get("min_executor_protocol")
+if not isinstance(min_proto, int) or isinstance(min_proto, bool) or min_proto < 2:
+    print("UNPACK_FAILED|升级包 manifest 缺少合法的 min_executor_protocol（要求整数 >= 2）")
+    sys.exit(1)
+if min_proto > cur_proto:
+    print(f"EXECUTOR_CAPABILITY_MISMATCH|该全量升级包要求执行器协议版本 >= {min_proto}（当前宿主机执行器为 protocol_version={cur_proto}）")
+    sys.exit(1)
+min_ver = m.get("min_executor_version", "")
+if min_ver is None:
+    min_ver = ""
+if not isinstance(min_ver, str):
+    print("UNPACK_FAILED|升级包 manifest.min_executor_version 类型非法")
+    sys.exit(1)
+if min_ver:
+    pat = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z._-]+))?$")
+    def parse_ver(v):
+        mm = pat.fullmatch(v)
+        if not mm:
+            raise ValueError(v)
+        return (int(mm.group(1)), int(mm.group(2)), int(mm.group(3)), 0 if mm.group(4) else 1, mm.group(4) or "")
+    try:
+        cv = parse_ver(cur_ver)
+        mv = parse_ver(min_ver)
+    except ValueError as exc:
+        print(f"UNPACK_FAILED|执行器版本号格式非法: {exc}")
+        sys.exit(1)
+    if cv < mv:
+        print(f"EXECUTOR_CAPABILITY_MISMATCH|该全量升级包要求宿主机执行器版本 >= {min_ver}（当前版本 {cur_ver}），请先按指引更新宿主机执行器")
+        sys.exit(1)
+PY
+  )"; then
+    local cap_code="EXECUTOR_CAPABILITY_MISMATCH" cap_msg="$cap_err"
+    if [[ "$cap_err" == *"|"* ]]; then
+      cap_code="${cap_err%%|*}"
+      cap_msg="${cap_err#*|}"
+    fi
+    _finish_full_pre_switch_fail "$cap_code" "${cap_msg:-宿主机执行器能力版本不满足该全量升级包要求}"
     return 1
   fi
 
@@ -2442,12 +2536,17 @@ PY
       if [[ -z "$rb_status" ]]; then
         if [[ -f "$state_env" ]]; then
           write_progress "$CURRENT_JOB" "update-full" "ROLLING_BACK" 8 8 90 "升级失败，正在执行宿主机自动回滚" "恢复原版本容器、数据库迁移、卷权限与宿主控制单元"
-          if bash "$new_release/ops/upgrade/rollback.sh" --yes --timeout "$TIMEOUT" --api-url "$API_URL" --skip-executor-reinstall >/dev/null 2>&1; then
+          local rb_out=""
+          if rb_out="$(bash "$new_release/ops/upgrade/rollback.sh" --yes --timeout "$TIMEOUT" --api-url "$API_URL" --skip-executor-reinstall 2>&1)"; then
+            [[ -n "$rb_out" ]] && printf '%s\n' "$rb_out" >&2
             rb_status="SUCCEEDED"
             rb_msg="宿主机已自动回滚至升级前版本"
           else
+            [[ -n "$rb_out" ]] && printf '%s\n' "$rb_out" >&2
+            local rb_excerpt
+            rb_excerpt="$(summarize_rollback_output "$rb_out")"
             rb_status="FAILED"
-            rb_msg="宿主机自动回滚未完成，请结合升级前备份人工恢复"
+            rb_msg="宿主机自动回滚未完成，请结合升级前备份人工恢复${rb_excerpt:+（诊断：${rb_excerpt}）}"
             err_code="ROLLBACK_FAILED"
           fi
         elif compgen -G "${state_env}.rolled-back.*" >/dev/null 2>&1; then
@@ -2541,11 +2640,24 @@ recover_interrupted_transactions() {
             ;;
           SWITCHING)
             local state_env="$tx_new_rel/ops/upgrade/.upgrade-state.env"
-            local rb_ok=false
+            local tx_old_cmp tx_old_env rec_wait=60
+            tx_old_cmp="$(jq -r '.old_compose // empty' "$TX_FILE" 2>/dev/null || true)"
+            tx_old_env="$(jq -r '.old_env // empty' "$TX_FILE" 2>/dev/null || true)"
+            [[ -f "$tx_old_cmp" ]] || tx_old_cmp="$COMPOSE_FILE"
+            [[ -f "$tx_old_env" ]] || tx_old_env="$ENV_FILE"
+            if ! _is_prod_config_path "$CONFIG_FILE" && [[ "${TEST_RECOVERY_WAIT_SECONDS:-}" =~ ^[0-9]+$ ]]; then
+              rec_wait="$TEST_RECOVERY_WAIT_SECONDS"
+            fi
+            local rb_ok=false rb_out="" rb_excerpt=""
             if [[ -n "$tx_new_rel" && -f "$state_env" && -f "$tx_new_rel/ops/upgrade/rollback.sh" ]]; then
-              write_progress "$tx_job_id" "update-full" "ROLLING_BACK" 8 8 90 "检测到升级中断，开机自愈正在回滚" "执行 rollback.sh 恢复原版本"
-              if bash "$tx_new_rel/ops/upgrade/rollback.sh" --yes --timeout "$TIMEOUT" --api-url "$API_URL" --skip-executor-reinstall >/dev/null 2>&1; then
+              write_progress "$tx_job_id" "update-full" "ROLLING_BACK" 8 8 90 "检测到升级中断，开机自愈正在等待数据库并回滚" "等待 PostgreSQL 就绪后执行 rollback.sh 恢复原版本"
+              wait_compose_service_running "$tx_old_cmp" "$tx_old_env" postgres "$rec_wait" || true
+              if rb_out="$(bash "$tx_new_rel/ops/upgrade/rollback.sh" --yes --timeout "$TIMEOUT" --api-url "$API_URL" --skip-executor-reinstall 2>&1)"; then
+                [[ -n "$rb_out" ]] && printf '%s\n' "$rb_out" >&2
                 rb_ok=true
+              else
+                [[ -n "$rb_out" ]] && printf '%s\n' "$rb_out" >&2
+                rb_excerpt="$(summarize_rollback_output "$rb_out")"
               fi
             elif [[ -n "$tx_new_rel" ]] && compgen -G "${state_env}.rolled-back.*" >/dev/null 2>&1; then
               rb_ok=true
@@ -2556,7 +2668,8 @@ recover_interrupted_transactions() {
               rm -f -- "$TX_FILE"
             else
               write_result "$tx_job_id" FAILED APPLYING ROLLBACK_FAILED \
-                "宿主机升级在切换阶段异常中断且开机自动回滚失败，请结合升级前备份人工恢复" true FAILED "开机自愈回滚失败，已归档事务文件防止重启循环" ""
+                "宿主机升级在切换阶段异常中断且开机自动回滚失败，请结合升级前备份人工恢复" true FAILED \
+                "开机自愈回滚失败，已归档事务文件防止重启循环${rb_excerpt:+（诊断：${rb_excerpt}）}" ""
               mv -f "$TX_FILE" "$STATE_DIR/failed-tx-$tx_job_id.json" || rm -f -- "$TX_FILE"
             fi
             if [[ -n "$tx_proc" && -f "$tx_proc" && ! -L "$tx_proc" ]]; then
@@ -2622,10 +2735,16 @@ write_capabilities || true
 shopt -s nullglob
 for queued in "$JOBS_DIR"/*.json; do
   [[ ! -L "$queued" && -f "$queued" ]] || continue
+  queued_id="$(basename "$queued" .json)"
+  if [[ ! "$queued_id" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] \
+    || [[ -n "${CONFIG_FILE:-}" && ! "$queued_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    mv -f "$queued" "${queued%.json}.invalid" 2>/dev/null || true
+    continue
+  fi
   processing="${queued%.json}.processing"
   [[ ! -L "$processing" ]] || continue
   mv "$queued" "$processing" || continue
-  CURRENT_JOB="$(basename "$queued" .json)"; CURRENT_MESSAGE="执行器内部错误"
+  CURRENT_JOB="$queued_id"; CURRENT_MESSAGE="执行器内部错误"
   CURRENT_PACKAGE_TYPE=""; CURRENT_ERROR_CODE="APPLY_FAILED"; RESULT_WRITTEN=false; SELF_UPDATE_NEED_EXIT=false
   if process_job "$processing"; then
     if [[ "$RESULT_WRITTEN" != true ]]; then

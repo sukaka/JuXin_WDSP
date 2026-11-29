@@ -103,6 +103,8 @@ def build_signed_update_full_tarball(
     tamper_sig: bool = False,
     tamper_files_hash: bool = False,
     min_version_from: str = "",
+    min_executor_protocol: int = 2,
+    min_executor_version: str = "1.23.0",
 ) -> tuple[Path, str]:
     arch = arch or host_arch()
     root_name = f"jiuzhang-wdsp-offline-{version_to}-{arch}"
@@ -173,8 +175,8 @@ def build_signed_update_full_tarball(
         "version_to": version_to,
         "min_version_from": min_version_from,
         "target_schema_version": 260,
-        "min_executor_protocol": 2,
-        "min_executor_version": "1.23.0",
+        "min_executor_protocol": min_executor_protocol,
+        "min_executor_version": min_executor_version,
         "compose_changes": ["docker-compose.yml"],
         "host_components": ["hostctl", "upgrade-executor"],
         "arch": arch,
@@ -495,6 +497,7 @@ class ExecutorV2AndWALTests(unittest.TestCase):
         env["TEST_DOCKER_ROOT"] = str(self.base)
         env["TEST_MIN_RELEASE_FREE_BYTES"] = "1024"
         env["TEST_MIN_DOCKER_FREE_BYTES"] = "1024"
+        env["TEST_RECOVERY_WAIT_SECONDS"] = "0"
         env["TEST_EXECUTOR_BIN_DIR"] = str(self.test_bin_dir)
         env["TEST_SYSTEMD_UNIT_DIR"] = str(self.test_unit_dir)
         env["TEST_INSTALL_EXECUTOR_LOG"] = str(self.install_log)
@@ -582,6 +585,8 @@ class ExecutorV2AndWALTests(unittest.TestCase):
             ("same_version", {"version_to": "1.22.0"}, str(uuid.uuid4()), "UNPACK_FAILED", None),
             ("downgrade_version", {"version_to": "1.21.9"}, str(uuid.uuid4()), "UNPACK_FAILED", None),
             ("development_mode", {"delivery_mode": "development"}, str(uuid.uuid4()), "UNPACK_FAILED", None),
+            ("min_protocol_too_high", {"min_executor_protocol": 3}, str(uuid.uuid4()), "EXECUTOR_CAPABILITY_MISMATCH", None),
+            ("min_version_too_high", {"min_executor_version": "9.9.9"}, str(uuid.uuid4()), "EXECUTOR_CAPABILITY_MISMATCH", None),
             ("missing_backup_id", {}, None, "BACKUP_VERIFY_FAILED", None),
             ("disk_space_insufficient", {}, str(uuid.uuid4()), "DISK_SPACE_INSUFFICIENT",
              {"TEST_MIN_RELEASE_FREE_BYTES": str(10**18)}),
@@ -719,6 +724,63 @@ class ExecutorV2AndWALTests(unittest.TestCase):
         self.assertFalse((self.host_state_dir / "state/active-tx.json").exists())
         self.assertTrue((self.runtime_dir / "upgrade-executor/jobs" / f"{job_id}.failed").is_file())
 
+    def test_job_id_spoofing_non_uuid_quarantine_and_empty_package_type_field_parsing(self):
+        # 1. Non-UUID queued filename must be quarantined to .invalid without touching results/ or work/
+        bad_job = self.runtime_dir / "upgrade-executor/jobs/not-a-uuid.json"
+        bad_job.write_text('{"job_id":"not-a-uuid"}', encoding="utf-8")
+        # 2. Spoofed job_id inside <uuid-A>.json targeting <uuid-B> must fail <uuid-A> and never touch <uuid-B>
+        victim_id = str(uuid.uuid4())
+        spoof_id = str(uuid.uuid4())
+        victim_result = self.runtime_dir / "upgrade-executor/results" / f"{victim_id}.json"
+        victim_result.write_text('{"status":"SUCCESS","sentinel":true}\n', encoding="utf-8")
+        victim_work = self.host_state_dir / "work" / victim_id
+        victim_work.mkdir(parents=True)
+        (victim_work / "keep").write_text("safe", encoding="utf-8")
+        tar_p, sha = build_signed_update_full_tarball(self.base, self.priv_key)
+        shutil.copy2(tar_p, self.runtime_dir / "upgrade-packages" / tar_p.name)
+        (self.runtime_dir / "upgrade-executor/jobs" / f"{spoof_id}.json").write_text(json.dumps({
+            "job_id": victim_id,
+            "package_file": tar_p.name,
+            "package_sha256": sha,
+            "package_type": "update-full",
+            "version_from": "1.22.0",
+            "version_to": "1.23.0",
+            "existing_backup_id": str(uuid.uuid4()),
+            "requested_at": "2026-11-29T03:00:00Z",
+        }), encoding="utf-8")
+
+        res = subprocess.run(
+            ["bash", str(self.sandbox_executor), "--config", str(self.config_file), "--test-pubkey", str(self.pub_key)],
+            env=self._env(), capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertFalse(bad_job.exists())
+        self.assertTrue((self.runtime_dir / "upgrade-executor/jobs/not-a-uuid.invalid").is_file())
+        self.assertFalse((self.runtime_dir / "upgrade-executor/results/not-a-uuid.json").exists())
+        # Victim untouched
+        self.assertIn('"sentinel":true', victim_result.read_text(encoding="utf-8"))
+        self.assertTrue((victim_work / "keep").is_file())
+        # Spoofed job failed under its own filename UUID
+        spoof_res = json.loads((self.runtime_dir / "upgrade-executor/results" / f"{spoof_id}.json").read_text())
+        self.assertEqual(spoof_res["status"], "FAILED")
+        self.assertIn("不一致", spoof_res["message"])
+
+        # 3. Empty package_type with non-empty existing_backup_id must NOT shift fields (IFS='|' fix)
+        apply_args_file = self.base / "apply-args-empty-pkgtype.txt"
+        apply_ok = '#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "${TEST_APPLY_ARGS_FILE}"\nexit 0\n'
+        tar_p2, sha2 = build_signed_update_full_tarball(self.base, self.priv_key, apply_script=apply_ok)
+        bid = str(uuid.uuid4())
+        job_id2 = self._submit_job(tar_p2, sha2, backup_id=bid, pkg_type="")
+        res2 = subprocess.run(
+            ["bash", str(self.sandbox_executor), "--config", str(self.config_file), "--test-pubkey", str(self.pub_key)],
+            env=self._env({"TEST_APPLY_ARGS_FILE": str(apply_args_file)}),
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        r2 = json.loads((self.runtime_dir / "upgrade-executor/results" / f"{job_id2}.json").read_text())
+        self.assertEqual(r2["status"], "SUCCESS", r2)
+        self.assertIn(f"--existing-backup-id {bid}", apply_args_file.read_text(encoding="utf-8"))
+
     def test_wal_boot_recovery_across_preparing_switching_committing_and_orphans(self):
         tx_file = self.host_state_dir / "state/active-tx.json"
 
@@ -777,9 +839,9 @@ class ExecutorV2AndWALTests(unittest.TestCase):
         self.assertEqual(r2["rollback_status"], "SUCCEEDED")
         self.assertFalse(tx_file.exists())
 
-        # 3. SWITCHING recovery (rollback fails): archives tx to prevent reboot loop
+        # 3. SWITCHING recovery (rollback fails): archives tx to prevent reboot loop & preserves diagnostics
         j3 = str(uuid.uuid4())
-        rb_sh.write_text("#!/usr/bin/env bash\nexit 1\n")
+        rb_sh.write_text("#!/usr/bin/env bash\necho 'POSTGRES_DOWN_DIAGNOSTIC' >&2\nexit 1\n")
         proc3 = self.runtime_dir / "upgrade-executor/jobs" / f"{j3}.processing"
         proc3.write_text("{}", encoding="utf-8")
         tx_file.write_text(json.dumps({
@@ -792,9 +854,11 @@ class ExecutorV2AndWALTests(unittest.TestCase):
             env=self._env(), capture_output=True, text=True, timeout=20,
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("POSTGRES_DOWN_DIAGNOSTIC", res.stderr)
         r3 = json.loads((self.runtime_dir / "upgrade-executor/results" / f"{j3}.json").read_text())
         self.assertEqual(r3["error_code"], "ROLLBACK_FAILED")
         self.assertEqual(r3["rollback_status"], "FAILED")
+        self.assertIn("POSTGRES_DOWN_DIAGNOSTIC", r3["rollback_message"])
         self.assertFalse(tx_file.exists())
         self.assertTrue((self.host_state_dir / "state" / f"failed-tx-{j3}.json").is_file())
 
@@ -932,6 +996,41 @@ class ApplyRollbackInstallExecutorAndCheckTests(unittest.TestCase):
             "    if row:\n"
             "        print(row)\n"
             "    sys.exit(0)\n"
+            "# Support merging JSON-formatted compose-overrides.d/*.yml files in compose config/up\n"
+            "if args[:1] == ['compose']:\n"
+            "    files, profiles = [], []\n"
+            "    i = 1\n"
+            "    while i < len(args):\n"
+            "        if args[i] == '-f' and i + 1 < len(args):\n"
+            "            files.append(args[i + 1]); i += 2; continue\n"
+            "        if args[i] == '--profile' and i + 1 < len(args):\n"
+            "            profiles.append(args[i + 1]); i += 2; continue\n"
+            "        i += 1\n"
+            "    if len(files) > 1:\n"
+            "        merged = json.loads(Path(files[0]).read_text())\n"
+            "        all_json_overrides = True\n"
+            "        for extra_f in files[1:]:\n"
+            "            try:\n"
+            "                ov = json.loads(Path(extra_f).read_text())\n"
+            "            except Exception:\n"
+            "                all_json_overrides = False; break\n"
+            "            for k, v in (ov.get('services') or {}).items():\n"
+            "                merged.setdefault('services', {})[k] = v\n"
+            "        if all_json_overrides:\n"
+            "            if os.environ.get('TEST_COMPOSE_CALLS_LOG'):\n"
+            "                with open(os.environ['TEST_COMPOSE_CALLS_LOG'], 'a') as lf:\n"
+            "                    lf.write(json.dumps({'files': files, 'profiles': profiles, 'args': args}) + '\\n')\n"
+            "            if 'config' in args:\n"
+            "                print(json.dumps(merged))\n"
+            "                sys.exit(0)\n"
+            "            tmp_merged = Path(files[0]).parent / '.merged-compose-test.json'\n"
+            "            tmp_merged.write_text(json.dumps(merged))\n"
+            "            new_args = ['compose', '-f', str(tmp_merged)]\n"
+            "            j = 1\n"
+            "            while j < len(args):\n"
+            "                if args[j] == '-f': j += 2; continue\n"
+            "                new_args.append(args[j]); j += 1\n"
+            "            args = new_args\n"
             f"res = subprocess.run(['{real_docker}', *args])\n"
             "if res.returncode == 0 and args[:1] == ['compose'] and 'up' in args:\n"
             "    fp = Path(os.environ['DOCKER_FIXTURE'])\n"
@@ -1095,7 +1194,27 @@ class ApplyRollbackInstallExecutorAndCheckTests(unittest.TestCase):
         ret_dir = self.work / "host-state/state/retired-overrides" / bid
         ov_dir.mkdir(parents=True)
         ret_dir.mkdir(parents=True)
-        (ret_dir / "component-mirrorcap.yml").write_text("services: {}\n")
+        # Override adds mirrorcap (not present in base old_compose) + enable active pcapd profile!
+        (ret_dir / "component-mirrorcap.yml").write_text(json.dumps({
+            "services": {"mirrorcap": {"image": "fixture-mirrorcap:old-stable"}}
+        }))
+        new_cfg = json.loads(self.base.new_compose.read_text())
+        new_cfg["services"]["mirrorcap"] = {"image": "fixture-mirrorcap:target-stable"}
+        new_cfg["services"]["pcapd"] = {"image": "fixture-pcapd:target-stable"}
+        self.base.new_compose.write_text(json.dumps(new_cfg))
+        old_cfg = json.loads(self.base.old_compose.read_text())
+        old_cfg["services"]["pcapd"] = {"image": "fixture-pcapd:old-stable"}
+        self.base.old_compose.write_text(json.dumps(old_cfg))
+        fx = json.loads(self.base.fixture_file.read_text())
+        fx["images"]["fixture-mirrorcap:old-stable"] = {"id": "sha256:mirrorcap-old", "entrypoint": None}
+        fx["images"]["fixture-mirrorcap:target-stable"] = {"id": "sha256:mirrorcap-target", "entrypoint": None}
+        fx["images"]["fixture-pcapd:old-stable"] = {"id": "sha256:pcapd-old", "entrypoint": None}
+        fx["images"]["fixture-pcapd:target-stable"] = {"id": "sha256:pcapd-target", "entrypoint": None}
+        fx["running"]["pcapd"] = {"id": "9" * 64, "image": "fixture-pcapd:old-stable", "image_id": "sha256:pcapd-old"}
+        self.base.fixture_file.write_text(json.dumps(fx))
+        # Seed active override before apply.sh, then simulate 6b retirement before rollback
+        (ov_dir / "component-mirrorcap.yml").write_text((ret_dir / "component-mirrorcap.yml").read_text())
+        (ret_dir / "component-mirrorcap.yml").unlink()
 
         res = self._run_with_env(
             self.base.apply,
@@ -1113,6 +1232,8 @@ class ApplyRollbackInstallExecutorAndCheckTests(unittest.TestCase):
             },
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        # Simulate step 6b retiring overrides prior to manual rollback
+        (ov_dir / "component-mirrorcap.yml").rename(ret_dir / "component-mirrorcap.yml")
 
         # Inject malicious env vars into .upgrade-state.env
         with open(self.base.state, "a", encoding="utf-8") as fh:
@@ -1125,14 +1246,43 @@ class ApplyRollbackInstallExecutorAndCheckTests(unittest.TestCase):
             f'#!/usr/bin/env bash\ntouch "{exec_marker}"\n',
         )
 
-        rb = self.base.run_script(
+        calls_log = self.work / "rollback-compose-calls.jsonl"
+        rb = self._run_with_env(
             self.base.rollback, "--yes", "--timeout", "2", "--api-url", "http://127.0.0.1:18081",
             "--skip-executor-reinstall",
+            extra_env={"TEST_COMPOSE_CALLS_LOG": str(calls_log)},
         )
         self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
         self.assertFalse(exec_marker.exists(), "--skip-executor-reinstall must skip install-executor.sh")
         self.assertTrue((ov_dir / "component-mirrorcap.yml").is_file(), "retired override must be restored")
         self.assertIn("未授权键", rb.stderr)
+        calls = [json.loads(line) for line in calls_log.read_text().splitlines()]
+        up_calls = [c for c in calls if "up" in c["args"]]
+        self.assertTrue(up_calls, "rollback compose up must include restored overrides")
+        self.assertIn(str(ov_dir / "component-mirrorcap.yml"), up_calls[-1]["files"])
+        self.assertIn("request-pcap", up_calls[-1]["profiles"])
+
+    def test_apply_pre_upgrade_health_failure_reports_precheck_failed(self):
+        self.base.write_executable(
+            self.work / "ops/healthcheck/check.sh",
+            "#!/usr/bin/env bash\nexit 1\n",
+        )
+        err_file = self.work / "err-prehealth.json"
+        res = self._run_with_env(
+            self.base.apply,
+            "--full", "--images-dir", self.images,
+            "--server-image", "fixture-server:new", "--gateway-image", "fixture-gateway:new",
+            "--compose-file", self.base.old_compose, "--env-file", self.base.env_file,
+            "--new-compose-file", self.base.new_compose,
+            "--previous-compose-file", self.base.old_compose,
+            "--current-link", self.current, "--timeout", "2",
+            "--existing-backup-id", str(uuid.uuid4()), "--skip-executor-reinstall",
+            extra_env={"WDSP_EXECUTOR_ERROR_FILE": str(err_file)},
+        )
+        self.assertNotEqual(res.returncode, 0)
+        err_data = json.loads(err_file.read_text())
+        self.assertEqual(err_data["error_code"], "PRECHECK_FAILED", err_data)
+        self.assertFalse(err_data["switch_started"])
 
     def test_install_executor_no_start_service_and_prod_guard(self):
         src = INSTALL_EXECUTOR_SH.read_text(encoding="utf-8")
