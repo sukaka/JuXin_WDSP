@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import ApiDataFlowPage from '../ApiDataFlowPage'
 import { normalizeDataTypeFilter, type DataFlowEvidenceRecord, type DataFlowGraph } from '../../../api/apiDataFlow'
+import { useAuthStore } from '../../../stores/auth'
 
 vi.mock('../../../components/EChart', () => ({
   default: () => <div data-testid="echart-stub" />,
@@ -97,21 +98,27 @@ function mockFetch(graph: DataFlowGraph = GRAPH, evidence: { items: DataFlowEvid
   })
 }
 
-function renderPage() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={qc}>
-      <AntdApp>
-        <MemoryRouter initialEntries={['/api-data-flow']}>
-          <ApiDataFlowPage />
-        </MemoryRouter>
-      </AntdApp>
-    </QueryClientProvider>,
-  )
+function renderPage(retry = false) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry } } })
+  return {
+    queryClient: qc,
+    ...render(
+      <QueryClientProvider client={qc}>
+        <AntdApp>
+          <MemoryRouter initialEntries={['/api-data-flow']}>
+            <ApiDataFlowPage />
+          </MemoryRouter>
+        </AntdApp>
+      </QueryClientProvider>,
+    ),
+  }
 }
 
 describe('ApiDataFlowPage', () => {
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    useAuthStore.getState().reset()
+  })
 
   it('渲染系统级图数据、质量提示和上下游详情', async () => {
     vi.stubGlobal('fetch', mockFetch())
@@ -333,5 +340,220 @@ describe('ApiDataFlowPage', () => {
         ),
       ).toBe(true),
     )
+  })
+
+  it('503 错误时不自动重试、不显示矛盾的空证据提示，并支持手工重试恢复', async () => {
+    let graphCalls = 0
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/v1/applications?')) {
+        return Promise.resolve(jsonResponse({ items: [], page: 1, page_size: 100, total: 0 }))
+      }
+      if (url.includes('/data-flow/graph')) {
+        graphCalls++
+        if (graphCalls === 1) {
+          return Promise.resolve(new Response(JSON.stringify({
+            code: 'SERVICE_UNAVAILABLE',
+            message: '数据流存储暂不可用，请检查 ClickHouse 配置与状态',
+          }), { status: 503, headers: { 'Content-Type': 'application/json' } }))
+        }
+        return Promise.resolve(jsonResponse(GRAPH))
+      }
+      return Promise.reject(new Error(`unexpected URL: ${url}`))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    // 使用生产口径 QueryClient (retry: 1)，验证 503 不会被自动重试
+    renderPage(true)
+    expect(await screen.findByText('加载系统间 API 调用失败')).toBeInTheDocument()
+    expect(screen.getByText('数据流存储暂不可用，请检查 ClickHouse 配置与状态')).toBeInTheDocument()
+    expect(screen.queryByText('当前时间窗暂无独立系统之间的 API 调用证据')).toBeNull()
+    expect(graphCalls).toBe(1)
+
+    // 切换视图/查询条件时也不应渲染矛盾的空态
+    fireEvent.click(screen.getByRole('button', { name: '重试加载' }))
+    expect(await screen.findByTestId('echart-stub')).toBeInTheDocument()
+    expect(screen.queryByText('加载系统间 API 调用失败')).toBeNull()
+    expect(graphCalls).toBe(2)
+  })
+
+  it('NOT_CONFIGURED 状态展示信息引导（含系统设置入口），不报红错也不混同正常空图', async () => {
+    useAuthStore.setState({
+      user: {
+        id: 'u1',
+        username: 'admin',
+        role: 'SECURITY_ADMIN',
+        permissions: ['api_data_flow.read', 'system_settings.read'],
+      } as never,
+      csrfToken: 'tok',
+      initialized: true,
+    })
+    const notConfiguredGraph: DataFlowGraph = {
+      nodes: [],
+      edges: [],
+      truncated: false,
+      view: 'service',
+      quality: {
+        observations: 0,
+        trace_linked: 0,
+        trace_coverage: 0,
+        truncated: 0,
+        data_source: 'not_configured',
+        storage_status: 'NOT_CONFIGURED',
+        partial: false,
+        message: '未配置 ClickHouse 数据面（APM_CLICKHOUSE_DSN）',
+      },
+    }
+    vi.stubGlobal('fetch', mockFetch(notConfiguredGraph))
+    renderPage()
+    expect(await screen.findByText('未配置 ClickHouse 数据流存储')).toBeInTheDocument()
+    expect(screen.getByText('未配置 ClickHouse 数据面（APM_CLICKHOUSE_DSN）')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '前往系统设置配置 ClickHouse' })).toBeInTheDocument()
+    expect(screen.queryByText('加载系统间 API 调用失败')).toBeNull()
+    expect(screen.queryByText('当前时间窗暂无独立系统之间的 API 调用证据')).toBeNull()
+    expect(screen.queryByLabelText('数据质量概览')).toBeNull()
+  })
+
+  it('UNAVAILABLE / SCHEMA_MISSING / KAFKA_DISABLED 状态各自展示准确提示且不混同正常空态', async () => {
+    const unavailableGraph: DataFlowGraph = {
+      nodes: [],
+      edges: [],
+      truncated: false,
+      view: 'network',
+      quality: {
+        observations: 0,
+        trace_linked: 0,
+        trace_coverage: 0,
+        truncated: 0,
+        data_source: 'unavailable',
+        storage_status: 'UNAVAILABLE',
+        partial: false,
+        message: 'ClickHouse 数据流存储暂不可达，请检查 ClickHouse 服务状态、容器网络连通性或连接串配置',
+      },
+    }
+    vi.stubGlobal('fetch', mockFetch(unavailableGraph))
+    const view1 = renderPage()
+    expect(await screen.findByText('ClickHouse 数据流存储暂不可达')).toBeInTheDocument()
+    expect(screen.getByText('ClickHouse 数据流存储暂不可达，请检查 ClickHouse 服务状态、容器网络连通性或连接串配置')).toBeInTheDocument()
+    expect(screen.queryByText('当前时间窗暂无独立系统之间的 API 调用证据')).toBeNull()
+    view1.unmount()
+
+    const schemaMissingGraph: DataFlowGraph = {
+      ...unavailableGraph,
+      view: 'boundary',
+      quality: {
+        ...unavailableGraph.quality,
+        data_source: 'schema_missing',
+        storage_status: 'SCHEMA_MISSING',
+        message: 'wdsp.data_flow_contributions 表未初始化',
+      },
+    }
+    vi.stubGlobal('fetch', mockFetch(schemaMissingGraph))
+    const view2 = renderPage()
+    expect(await screen.findByText('ClickHouse 数据流表未初始化或权限不足')).toBeInTheDocument()
+    expect(screen.queryByText('当前时间窗暂无独立系统之间的 API 调用证据')).toBeNull()
+    view2.unmount()
+
+    const kafkaDisabledGraph: DataFlowGraph = {
+      ...unavailableGraph,
+      view: 'service',
+      quality: {
+        ...unavailableGraph.quality,
+        data_source: 'clickhouse',
+        storage_status: 'READY',
+        pipeline_status: 'KAFKA_DISABLED',
+        message: 'ClickHouse 已就绪，但 Kafka 观测事件总线（KAFKA_ENABLED=false）未启用',
+      },
+    }
+    vi.stubGlobal('fetch', mockFetch(kafkaDisabledGraph))
+    renderPage()
+    expect(await screen.findByText('Kafka 观测事件总线未启用（KAFKA_ENABLED=false）')).toBeInTheDocument()
+    expect(screen.queryByText('当前时间窗暂无独立系统之间的 API 调用证据')).toBeNull()
+  })
+
+  it('切换拓扑视图、最大边数与边明细查询保持正常行为', async () => {
+    const fetchMock = mockFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    renderPage()
+    await screen.findByTestId('echart-stub')
+
+    fireEvent.mouseDown(screen.getByRole('combobox', { name: '拓扑视图' }))
+    fireEvent.click(await screen.findByText('网络拓扑'))
+    fireEvent.change(screen.getByRole('spinbutton', { name: '最大边数' }), { target: { value: '120' } })
+    fireEvent.click(screen.getByRole('button', { name: /查\s*询/ }))
+
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([input]) =>
+            String(input).includes('/data-flow/graph?') &&
+            String(input).includes('view=network') &&
+            String(input).includes('max_edges=120'),
+        ),
+      ).toBe(true),
+    )
+
+    fireEvent.click(screen.getByRole('radio', { name: '边明细' }))
+    expect(await screen.findByRole('button', { name: '查看详情' })).toBeInTheDocument()
+  })
+
+  it('429 等 4xx 错误时不自动重试且不显示矛盾的空证据提示', async () => {
+    let graphCalls = 0
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/v1/applications?')) {
+        return Promise.resolve(jsonResponse({ items: [], page: 1, page_size: 100, total: 0 }))
+      }
+      if (url.includes('/data-flow/graph')) {
+        graphCalls++
+        return Promise.resolve(new Response(JSON.stringify({
+          code: 'RATE_LIMITED',
+          message: '请求过于频繁，请稍后重试',
+        }), { status: 429, headers: { 'Content-Type': 'application/json' } }))
+      }
+      return Promise.reject(new Error(`unexpected URL: ${url}`))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPage(true)
+    expect(await screen.findByText('加载系统间 API 调用失败')).toBeInTheDocument()
+    expect(screen.getByText('请求过于频繁，请稍后重试')).toBeInTheDocument()
+    expect(screen.queryByText('当前时间窗暂无独立系统之间的 API 调用证据')).toBeNull()
+    expect(graphCalls).toBe(1)
+  })
+
+  it('已成功加载后手工 refetch 失败时隐藏陈旧的数据质量概览与系统索引', async () => {
+    let graphCalls = 0
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/v1/applications?')) {
+        return Promise.resolve(jsonResponse({ items: [], page: 1, page_size: 100, total: 0 }))
+      }
+      if (url.includes('/data-flow/graph')) {
+        graphCalls++
+        if (graphCalls === 1) {
+          return Promise.resolve(jsonResponse({ ...GRAPH, truncated: true }))
+        }
+        return Promise.resolve(new Response(JSON.stringify({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'ClickHouse 查询超时',
+        }), { status: 503, headers: { 'Content-Type': 'application/json' } }))
+      }
+      return Promise.reject(new Error(`unexpected URL: ${url}`))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { queryClient } = renderPage(false)
+    expect(await screen.findByLabelText('数据质量概览')).toBeInTheDocument()
+    expect(screen.getByText('调用证据不完整')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'orders · 2 次' })).toBeInTheDocument()
+
+    await queryClient.refetchQueries({ queryKey: ['api-data-flow'] })
+    expect(await screen.findByText('加载系统间 API 调用失败')).toBeInTheDocument()
+    expect(screen.getByText('ClickHouse 查询超时')).toBeInTheDocument()
+    expect(screen.queryByLabelText('数据质量概览')).toBeNull()
+    expect(screen.queryByText('调用证据不完整')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'orders · 2 次' })).toBeNull()
+    expect(screen.queryByText('当前时间窗暂无独立系统之间的 API 调用证据')).toBeNull()
   })
 })

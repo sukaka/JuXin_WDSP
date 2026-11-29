@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"sort"
+
+	"github.com/jiuzhang-waf/server/internal/apm"
 )
 
 type serviceNodeMetadata struct {
@@ -13,7 +15,7 @@ type serviceNodeMetadata struct {
 	addresses   []string
 }
 
-func (s *CHReader) addNodeMetadata(ctx context.Context, filter GraphFilter, graph *Graph) error {
+func (s *CHReader) addNodeMetadata(ctx context.Context, querier apm.CHQuerier, filter GraphFilter, graph *Graph) (*DataQuality, error) {
 	serviceSet := map[string]struct{}{}
 	for i := range graph.Nodes {
 		if graph.Nodes[i].Type == "SERVICE" && graph.Nodes[i].Name != "" {
@@ -22,10 +24,6 @@ func (s *CHReader) addNodeMetadata(ctx context.Context, filter GraphFilter, grap
 	}
 	metadata := map[string]serviceNodeMetadata{}
 	if len(serviceSet) > 0 {
-		querier, err := s.querier(ctx)
-		if err != nil {
-			return err
-		}
 		serviceNames := make([]string, 0, len(serviceSet))
 		for name := range serviceSet {
 			serviceNames = append(serviceNames, name)
@@ -33,7 +31,9 @@ func (s *CHReader) addNodeMetadata(ctx context.Context, filter GraphFilter, grap
 		sort.Strings(serviceNames)
 		where, args := graphWhere(filter, true)
 		args = append(args, serviceNames)
-		rows, err := querier.Query(withCHQuerySettings(ctx), `
+		dq, err := s.execCHQuery(ctx, querier, func() error {
+			metadata = map[string]serviceNodeMetadata{}
+			rows, queryErr := querier.Query(withCHQuerySettings(ctx), `
 SELECT service_name,
  argMax(environment,received_at),
  argMax(namespace,received_at),
@@ -42,20 +42,28 @@ SELECT service_name,
 FROM wdsp.api_observations
 WHERE `+where+` AND direction = 'SERVER' AND wdsp.api_observations.service_name IN (?)
 GROUP BY service_name`, args...)
-		if err != nil {
-			return fmt.Errorf("query dataflow node metadata: %w", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var name string
-			var item serviceNodeMetadata
-			if err := rows.Scan(&name, &item.environment, &item.namespace, &item.cluster, &item.addresses); err != nil {
-				return err
+			if queryErr != nil {
+				return chQueryAttemptError{err: fmt.Errorf("query dataflow node metadata: %w", queryErr)}
 			}
-			metadata[name] = item
+			defer rows.Close()
+			for rows.Next() {
+				var name string
+				var item serviceNodeMetadata
+				if scanErr := rows.Scan(&name, &item.environment, &item.namespace, &item.cluster, &item.addresses); scanErr != nil {
+					return chQueryAttemptError{err: scanErr}
+				}
+				metadata[name] = item
+			}
+			if rowsErr := rows.Err(); rowsErr != nil {
+				return chQueryAttemptError{err: rowsErr}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		if err := rows.Err(); err != nil {
-			return err
+		if dq != nil {
+			return dq, nil
 		}
 	}
 	for i := range graph.Nodes {
@@ -84,7 +92,7 @@ GROUP BY service_name`, args...)
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func groupNameForNode(nodeType string) string {

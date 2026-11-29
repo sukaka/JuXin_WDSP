@@ -74,4 +74,28 @@ describe('apiDataFlowApi', () => {
     expect(data.items[0]).toMatchObject({ peer_address: '198.51.100.10', client_address: '198.51.100.10', client_address_source: 'DIRECT_PEER' })
     expect(data.items[1]).toMatchObject({ peer_address: '10.20.0.8', client_address: '203.0.113.20', client_address_source: 'TRUSTED_PROXY' })
   })
+
+  it('graph 保留 storage_status 与 pipeline_status 状态字段', async () => {
+    stubFetch({
+      nodes: [],
+      edges: [],
+      truncated: false,
+      view: 'service',
+      quality: {
+        observations: 0,
+        trace_linked: 0,
+        trace_coverage: 0,
+        truncated: 0,
+        data_source: 'not_configured',
+        storage_status: 'NOT_CONFIGURED',
+        pipeline_status: 'KAFKA_DISABLED',
+        partial: false,
+        message: '未配置 ClickHouse 数据面',
+      },
+    })
+    const data = await apiDataFlowApi.graph({ view: 'service' })
+    expect(data.quality.storage_status).toBe('NOT_CONFIGURED')
+    expect(data.quality.pipeline_status).toBe('KAFKA_DISABLED')
+    expect(data.quality.data_source).toBe('not_configured')
+  })
 })

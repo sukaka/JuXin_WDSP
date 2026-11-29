@@ -65,14 +65,26 @@ type Edge struct {
 	SampleTraceIDs   []string        `json:"sample_trace_ids"`
 }
 
+const (
+	StorageStatusReady         = "READY"
+	StorageStatusNotConfigured = "NOT_CONFIGURED"
+	StorageStatusUnavailable   = "UNAVAILABLE"
+	StorageStatusSchemaMissing = "SCHEMA_MISSING"
+
+	PipelineStatusReady         = "READY"
+	PipelineStatusKafkaDisabled = "KAFKA_DISABLED"
+)
+
 type DataQuality struct {
-	Observations  uint64  `json:"observations"`
-	TraceLinked   uint64  `json:"trace_linked"`
-	TraceCoverage float64 `json:"trace_coverage"`
-	Truncated     uint64  `json:"truncated"`
-	DataSource    string  `json:"data_source"`
-	Partial       bool    `json:"partial"`
-	Message       string  `json:"message"`
+	Observations   uint64  `json:"observations"`
+	TraceLinked    uint64  `json:"trace_linked"`
+	TraceCoverage  float64 `json:"trace_coverage"`
+	Truncated      uint64  `json:"truncated"`
+	DataSource     string  `json:"data_source"`
+	StorageStatus  string  `json:"storage_status,omitempty"`
+	PipelineStatus string  `json:"pipeline_status,omitempty"`
+	Partial        bool    `json:"partial"`
+	Message        string  `json:"message"`
 }
 
 type Graph struct {

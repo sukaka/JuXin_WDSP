@@ -2,11 +2,14 @@ package apidataflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/google/uuid"
 	"github.com/jiuzhang-waf/server/internal/apm"
 )
@@ -56,14 +59,18 @@ func (r *dataflowFakeRows) Close() error { return nil }
 func (r *dataflowFakeRows) Err() error   { return nil }
 
 type dataflowFakeQuerier struct {
-	results []*dataflowFakeRows
-	queries []string
-	args    [][]any
+	results  []*dataflowFakeRows
+	queries  []string
+	args     [][]any
+	queryErr error
 }
 
 func (q *dataflowFakeQuerier) Query(_ context.Context, query string, args ...any) (apm.CHRows, error) {
 	q.queries = append(q.queries, query)
 	q.args = append(q.args, args)
+	if q.queryErr != nil {
+		return nil, q.queryErr
+	}
 	if len(q.results) == 0 {
 		return &dataflowFakeRows{}, nil
 	}
@@ -419,4 +426,242 @@ func TestGraphNodeComputesCumulativeErrorRateAndHealth(t *testing.T) {
 	if node.Calls != 1000 || node.ErrorRate < 0.0349 || node.ErrorRate > 0.0351 || node.Health != "HEALTHY" {
 		t.Fatalf("after edge 4: calls=%d rate=%v health=%s, want 1000 0.035 HEALTHY", node.Calls, node.ErrorRate, node.Health)
 	}
+}
+
+func TestCHReaderStateNotConfiguredAndUnavailable(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name       string
+		state      apm.CHState
+		dialErr    error
+		wantStatus string
+		wantSource string
+	}{
+		{
+			name:       "not configured",
+			state:      apm.CHStateNotConfigured,
+			wantStatus: StorageStatusNotConfigured,
+			wantSource: "not_configured",
+		},
+		{
+			name:       "unavailable",
+			state:      apm.CHStateUnavailable,
+			dialErr:    errors.New("dial tcp 10.0.0.5:9000: connection refused"),
+			wantStatus: StorageStatusUnavailable,
+			wantSource: "unavailable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := NewCHReader(nil).
+				WithStateResolver(func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+					return nil, tc.state, tc.dialErr
+				}, nil).
+				WithKafkaEnabled(false)
+			for _, view := range []string{"service", "network", "boundary"} {
+				graph, err := reader.Graph(context.Background(), GraphFilter{
+					Start: now.Add(-time.Hour), End: now, View: view, MaxEdges: 50,
+				})
+				if err != nil {
+					t.Fatalf("view=%s Graph() unexpected error: %v", view, err)
+				}
+				if graph.View != view || len(graph.Nodes) != 0 || len(graph.Edges) != 0 {
+					t.Fatalf("view=%s unexpected degraded graph: %+v", view, graph)
+				}
+				if graph.Quality.StorageStatus != tc.wantStatus || graph.Quality.DataSource != tc.wantSource || graph.Quality.Message == "" {
+					t.Fatalf("view=%s unexpected degraded quality: %+v", view, graph.Quality)
+				}
+			}
+			quality, err := reader.Quality(context.Background(), GraphFilter{Start: now.Add(-time.Hour), End: now})
+			if err != nil {
+				t.Fatalf("Quality() unexpected error: %v", err)
+			}
+			if quality.StorageStatus != tc.wantStatus || quality.DataSource != tc.wantSource {
+				t.Fatalf("Quality() = %+v", quality)
+			}
+			ev, err := reader.Evidence(context.Background(), "edge-1", GraphFilter{Start: now.Add(-time.Hour), End: now}, 10)
+			if err != nil || len(ev) != 0 {
+				t.Fatalf("Evidence() = (%+v, %v), want ([], nil)", ev, err)
+			}
+		})
+	}
+}
+
+func TestCHReaderInvalidatesOnRuntimeConnectionError(t *testing.T) {
+	now := time.Now().UTC()
+	querier := &dataflowFakeQuerier{queryErr: io.EOF}
+	var invalidated bool
+	var invalidatedErr error
+	reader := NewCHReader(nil).WithStateResolver(
+		func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+			return querier, apm.CHStateConnected, nil
+		},
+		func(q apm.CHQuerier, err error) {
+			if q == querier {
+				invalidated = true
+				invalidatedErr = err
+			}
+		},
+	)
+
+	graph, err := reader.Graph(context.Background(), GraphFilter{Start: now.Add(-time.Hour), End: now, View: "service"})
+	if err != nil {
+		t.Fatalf("Graph() unexpected error: %v", err)
+	}
+	if !invalidated || !errors.Is(invalidatedErr, io.EOF) {
+		t.Fatalf("expected InvalidateOnError(io.EOF), got invalidated=%v err=%v", invalidated, invalidatedErr)
+	}
+	if graph.Quality.StorageStatus != StorageStatusUnavailable || graph.Quality.DataSource != "unavailable" {
+		t.Fatalf("unexpected quality after EOF: %+v", graph.Quality)
+	}
+
+	invalidated = false
+	quality, err := reader.Quality(context.Background(), GraphFilter{Start: now.Add(-time.Hour), End: now})
+	if err != nil || !invalidated || quality.StorageStatus != StorageStatusUnavailable {
+		t.Fatalf("Quality() after EOF = (%+v, %v, invalidated=%v)", quality, err, invalidated)
+	}
+
+	invalidated = false
+	ev, err := reader.Evidence(context.Background(), "edge-1", GraphFilter{Start: now.Add(-time.Hour), End: now}, 10)
+	if err != nil || len(ev) != 0 || !invalidated {
+		t.Fatalf("Evidence() after EOF = (%+v, %v, invalidated=%v)", ev, err, invalidated)
+	}
+}
+
+func TestCHReaderLazySchemaInitAndAccessDeniedHandling(t *testing.T) {
+	now := time.Now().UTC()
+
+	t.Run("auto initializes schema once per connection", func(t *testing.T) {
+		exec := &schemaFakeExecutor{}
+		reader := NewCHReader(nil).WithStateResolver(
+			func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+				return exec, apm.CHStateConnected, nil
+			}, nil,
+		).WithKafkaEnabled(false)
+
+		graph, err := reader.Graph(context.Background(), GraphFilter{Start: now.Add(-time.Hour), End: now, View: "service"})
+		if err != nil {
+			t.Fatalf("Graph() unexpected error: %v", err)
+		}
+		if graph.Quality.StorageStatus != StorageStatusReady {
+			t.Fatalf("expected READY after lazy schema init, got %+v", graph.Quality)
+		}
+		if len(exec.execStmts) != len(wdspSchemaStatements) {
+			t.Fatalf("expected %d DDL stmts on first connect, got %d", len(wdspSchemaStatements), len(exec.execStmts))
+		}
+		// Second call with same connection should NOT re-run DDL
+		_, err = reader.Quality(context.Background(), GraphFilter{Start: now.Add(-time.Hour), End: now})
+		if err != nil {
+			t.Fatalf("Quality() unexpected error: %v", err)
+		}
+		if len(exec.execStmts) != len(wdspSchemaStatements) {
+			t.Fatalf("DDL should not re-run for same connection, got %d", len(exec.execStmts))
+		}
+	})
+
+	t.Run("read-only user with ACCESS_DENIED on DDL still queries existing tables", func(t *testing.T) {
+		exec := &schemaFakeExecutor{
+			execErr: &clickhouse.Exception{Code: 497, Name: "ACCESS_DENIED", Message: "Not enough privileges"},
+			results: []*dataflowFakeRows{
+				{},
+				{},
+				{rows: [][]any{{uint64(3), uint64(3), uint64(0)}}},
+			},
+		}
+		reader := NewCHReader(nil).WithStateResolver(
+			func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+				return exec, apm.CHStateConnected, nil
+			}, nil,
+		).WithKafkaEnabled(false)
+
+		quality, err := reader.Quality(context.Background(), GraphFilter{Start: now.Add(-time.Hour), End: now})
+		if err != nil {
+			t.Fatalf("Quality() failed: %v", err)
+		}
+		if quality.StorageStatus != StorageStatusReady || quality.PipelineStatus != PipelineStatusKafkaDisabled {
+			t.Fatalf("unexpected quality: %+v", quality)
+		}
+	})
+
+	t.Run("ACCESS_DENIED on DDL plus missing table returns SCHEMA_MISSING", func(t *testing.T) {
+		exec := &schemaFakeExecutor{
+			execErr:  &clickhouse.Exception{Code: 497, Name: "ACCESS_DENIED", Message: "Not enough privileges"},
+			queryErr: &clickhouse.Exception{Code: 60, Name: "UNKNOWN_TABLE", Message: "Table wdsp.data_flow_contributions does not exist"},
+		}
+		reader := NewCHReader(nil).WithStateResolver(
+			func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+				return exec, apm.CHStateConnected, nil
+			}, nil,
+		)
+		graph, err := reader.Graph(context.Background(), GraphFilter{Start: now.Add(-time.Hour), End: now})
+		if err != nil {
+			t.Fatalf("Graph() unexpected error: %v", err)
+		}
+		if graph.Quality.StorageStatus != StorageStatusSchemaMissing || graph.Quality.DataSource != "schema_missing" {
+			t.Fatalf("expected SCHEMA_MISSING, got %+v", graph.Quality)
+		}
+	})
+}
+
+func TestCHReaderPipelineStatusKafkaDisabledVsReady(t *testing.T) {
+	now := time.Now().UTC()
+
+	t.Run("READY with 0 observations and kafka disabled", func(t *testing.T) {
+		querier := &dataflowFakeQuerier{
+			results: []*dataflowFakeRows{{rows: [][]any{{uint64(0), uint64(0), uint64(0)}}}},
+		}
+		reader := NewCHReader(nil).WithStateResolver(
+			func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+				return querier, apm.CHStateConnected, nil
+			}, nil,
+		).WithKafkaEnabled(false)
+		q, err := reader.Quality(context.Background(), GraphFilter{Start: now.Add(-time.Hour), End: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.StorageStatus != StorageStatusReady || q.PipelineStatus != PipelineStatusKafkaDisabled {
+			t.Fatalf("unexpected quality: %+v", q)
+		}
+		if !strings.Contains(q.Message, "KAFKA_ENABLED=false") {
+			t.Fatalf("expected KAFKA_ENABLED=false diagnostic message, got %q", q.Message)
+		}
+	})
+
+	t.Run("READY with 0 observations and kafka enabled", func(t *testing.T) {
+		querier := &dataflowFakeQuerier{
+			results: []*dataflowFakeRows{{rows: [][]any{{uint64(0), uint64(0), uint64(0)}}}},
+		}
+		reader := NewCHReader(nil).WithStateResolver(
+			func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+				return querier, apm.CHStateConnected, nil
+			}, nil,
+		).WithKafkaEnabled(true)
+		q, err := reader.Quality(context.Background(), GraphFilter{Start: now.Add(-time.Hour), End: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.StorageStatus != StorageStatusReady || q.PipelineStatus != PipelineStatusReady {
+			t.Fatalf("unexpected quality: %+v", q)
+		}
+		if q.Message != "当前时间窗无观测数据" {
+			t.Fatalf("unexpected message: %q", q.Message)
+		}
+	})
+
+	t.Run("READY with observations > 0 even when kafka disabled flag", func(t *testing.T) {
+		querier := &dataflowFakeQuerier{
+			results: []*dataflowFakeRows{{rows: [][]any{{uint64(4), uint64(4), uint64(0)}}}},
+		}
+		reader := NewCHReader(nil).WithStateResolver(
+			func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+				return querier, apm.CHStateConnected, nil
+			}, nil,
+		).WithKafkaEnabled(false)
+		q, err := reader.Quality(context.Background(), GraphFilter{Start: now.Add(-time.Hour), End: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if q.StorageStatus != StorageStatusReady || q.PipelineStatus != PipelineStatusReady || q.Observations != 4 {
+			t.Fatalf("unexpected quality: %+v", q)
+		}
+	})
 }

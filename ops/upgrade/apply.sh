@@ -1160,6 +1160,26 @@ if ((${#API_EXTRA_NETWORKS[@]} > 0)); then
   reattach_api_extra_networks "$NEW_API_ID" strict "${API_EXTRA_NETWORKS[@]}" \
     || apply_die COMPOSE_RECREATE_FAILED "恢复 api 附加网络失败（ClickHouse 等数据面将不可达），开始自动回滚"
 fi
+
+ensure_colocated_clickhouse_wdsp_schema() {
+  local ch_cid ch_sql_dir="" cand sql_file
+  ch_cid="$(colocated_apm_clickhouse_container)"
+  [[ -n "$ch_cid" ]] || return 0
+  for cand in "$TARGET_INSTALL_ROOT/apm/clickhouse" "$TARGET_INSTALL_ROOT/deployment/apm/clickhouse"; do
+    if [[ -d "$cand" && ! -L "$cand" ]]; then
+      ch_sql_dir="$cand"
+      break
+    fi
+  done
+  [[ -n "$ch_sql_dir" ]] || return 0
+  for sql_file in 004_api_observations.sql 005_data_flow_contributions.sql 006_network_boundary.sql; do
+    [[ -f "$ch_sql_dir/$sql_file" && ! -L "$ch_sql_dir/$sql_file" ]] || continue
+    docker exec -i "$ch_cid" sh -ec 'clickhouse-client --user "${CLICKHOUSE_USER:-default}" ${CLICKHOUSE_PASSWORD:+--password "$CLICKHOUSE_PASSWORD"} --multiquery' < "$ch_sql_dir/$sql_file" \
+      || apply_die COMPOSE_RECREATE_FAILED "同机 ClickHouse WDSP 数据流表初始化/迁移失败: ${sql_file}"
+  done
+  log_info "已完成同机 ClickHouse wdsp.* 数据流表结构幂等对齐（${ch_cid}）"
+}
+ensure_colocated_clickhouse_wdsp_schema
 wait_selected_services() {
   local deadline=$((SECONDS + TIMEOUT)) service id snapshot state health image restarts started extra ready expected gw_sock_dir
   local -a snapshots=()

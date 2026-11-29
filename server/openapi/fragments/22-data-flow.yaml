@@ -91,7 +91,9 @@ components:
         trace_linked: { type: integer, format: int64 }
         trace_coverage: { type: number, format: double }
         truncated: { type: integer, format: int64 }
-        data_source: { type: string, example: clickhouse }
+        data_source: { type: string, enum: [clickhouse, not_configured, unavailable, schema_missing], example: clickhouse, description: 数据源状态标识 }
+        storage_status: { type: string, enum: [READY, NOT_CONFIGURED, UNAVAILABLE, SCHEMA_MISSING], description: ClickHouse 数据流存储就绪状态 }
+        pipeline_status: { type: string, enum: [READY, KAFKA_DISABLED], description: Kafka 数据流采集管线状态 }
         partial: { type: boolean }
         message: { type: string }
     DataFlowGraph:

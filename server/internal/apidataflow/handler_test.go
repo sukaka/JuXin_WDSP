@@ -2,6 +2,7 @@ package apidataflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/google/uuid"
+	"github.com/jiuzhang-waf/server/internal/apm"
 	"github.com/jiuzhang-waf/server/internal/authz"
 )
 
@@ -158,5 +161,107 @@ func TestDataflowGraphHandlerMergesRuntimeFieldWarning(t *testing.T) {
 	}
 	if strings.Contains(body, "RuntimeFieldsWarning") || strings.Contains(body, "runtime_fields_warning") {
 		t.Fatalf("internal warning leaked as an unnecessary API field: %s", body)
+	}
+}
+
+func TestDataflowHandlerDegradedStorageStatesReturn200(t *testing.T) {
+	muxFor := func(reader Reader) http.Handler {
+		mux := http.NewServeMux()
+		RegisterRoutes(mux, func(h http.Handler) http.Handler { return h }, NewHandler(reader))
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			principal := &authz.Principal{UserID: uuid.New(), Username: "tester", PermsSet: map[string]bool{
+				PermDataFlowRead: true, PermDataFlowEvidenceRead: true,
+			}}
+			mux.ServeHTTP(w, r.WithContext(authz.WithPrincipal(r.Context(), principal)))
+		})
+	}
+
+	cases := []struct {
+		name         string
+		reader       *CHReader
+		wantStorage  string
+		wantPipeline string
+		wantSource   string
+	}{
+		{
+			name: "not_configured",
+			reader: NewCHReader(nil).WithStateResolver(func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+				return nil, apm.CHStateNotConfigured, nil
+			}, nil).WithKafkaEnabled(false),
+			wantStorage: StorageStatusNotConfigured,
+			wantSource:  "not_configured",
+		},
+		{
+			name: "unavailable",
+			reader: NewCHReader(nil).WithStateResolver(func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+				return nil, apm.CHStateUnavailable, errors.New("dial failed")
+			}, nil).WithKafkaEnabled(false),
+			wantStorage: StorageStatusUnavailable,
+			wantSource:  "unavailable",
+		},
+		{
+			name: "schema_missing",
+			reader: NewCHReader(nil).WithStateResolver(func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+				return &schemaFakeExecutor{
+					execErr:  &clickhouse.Exception{Code: 497, Name: "ACCESS_DENIED", Message: "Not enough privileges"},
+					queryErr: &clickhouse.Exception{Code: 60, Name: "UNKNOWN_TABLE", Message: "Table wdsp.data_flow_contributions does not exist"},
+				}, apm.CHStateConnected, nil
+			}, nil).WithKafkaEnabled(false),
+			wantStorage: StorageStatusSchemaMissing,
+			wantSource:  "schema_missing",
+		},
+		{
+			name: "kafka_disabled",
+			reader: NewCHReader(nil).WithStateResolver(func(context.Context) (apm.CHQuerier, apm.CHState, error) {
+				return &dataflowFakeQuerier{}, apm.CHStateConnected, nil
+			}, nil).WithKafkaEnabled(false),
+			wantStorage:  StorageStatusReady,
+			wantPipeline: PipelineStatusKafkaDisabled,
+			wantSource:   "clickhouse",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := muxFor(tc.reader)
+			for _, view := range []string{"service", "network", "boundary"} {
+				rr := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/api-security/data-flow/graph?view="+view+"&max_edges=25", nil)
+				h.ServeHTTP(rr, req)
+				if rr.Code != http.StatusOK {
+					t.Fatalf("GET /graph?view=%s code = %d, want 200 body=%s", view, rr.Code, rr.Body.String())
+				}
+				var env struct {
+					Data Graph `json:"data"`
+				}
+				if err := json.Unmarshal(rr.Body.Bytes(), &env); err != nil {
+					t.Fatalf("decode /graph: %v body=%s", err, rr.Body.String())
+				}
+				if env.Data.Quality.StorageStatus != tc.wantStorage || env.Data.Quality.DataSource != tc.wantSource {
+					t.Fatalf("view=%s quality = %+v, want storage=%s source=%s", view, env.Data.Quality, tc.wantStorage, tc.wantSource)
+				}
+				if env.Data.Quality.PipelineStatus != tc.wantPipeline {
+					t.Fatalf("view=%s pipeline_status = %q, want %q", view, env.Data.Quality.PipelineStatus, tc.wantPipeline)
+				}
+			}
+
+			rrQ := httptest.NewRecorder()
+			h.ServeHTTP(rrQ, httptest.NewRequest(http.MethodGet, "/api/v1/api-security/data-flow/quality", nil))
+			if rrQ.Code != http.StatusOK {
+				t.Fatalf("GET /quality code = %d, want 200", rrQ.Code)
+			}
+
+			rrEv := httptest.NewRecorder()
+			h.ServeHTTP(rrEv, httptest.NewRequest(http.MethodGet, "/api/v1/api-security/data-flow/evidence?edge_id=edge-1", nil))
+			if rrEv.Code != http.StatusOK {
+				t.Fatalf("GET /evidence code = %d, want 200 body=%s", rrEv.Code, rrEv.Body.String())
+			}
+
+			rrNode := httptest.NewRecorder()
+			h.ServeHTTP(rrNode, httptest.NewRequest(http.MethodGet, "/api/v1/api-security/data-flow/nodes/service:orders", nil))
+			if rrNode.Code != http.StatusNotFound {
+				t.Fatalf("GET /nodes code = %d, want 404 body=%s", rrNode.Code, rrNode.Body.String())
+			}
+		})
 	}
 }

@@ -113,6 +113,16 @@ disk ≥ raw_bytes_per_day × (7 + 7 × 错误慢高风险占比) × 副本系�
 
   （检索表与聚合表由物化视图自动写入，无需单独授权。）
 
+- **管理面与 WDSP 数据流账号（`APM_CLICKHOUSE_DSN` / 系统设置）**：`apm_writer` 仅拥有 `apm.otel_*` 的 `INSERT` 权限，**不可**直接用于管理面 `APM_CLICKHOUSE_DSN` 或系统设置中的 ClickHouse 连接串；否则「APM 性能监控」与「API 防护 → 数据流向」将因缺少 `SELECT` / `wdsp.*` 权限不可用。若不使用 `default` 账号，需为管理面/数据流消费者创建专用账号并授予以下权限：
+
+  ```sql
+  CREATE USER IF NOT EXISTS wdsp_api IDENTIFIED WITH sha256_password BY '<强随机口令>';
+  -- APM 只读检索权限：
+  GRANT SELECT ON apm.* TO wdsp_api;
+  -- WDSP API 观测与数据流表读写与按需建表权限（如仅作只读查询可仅授 SELECT，建表由升级脚本执行）：
+  GRANT SELECT, INSERT, CREATE DATABASE, CREATE TABLE, ALTER ON wdsp.* TO wdsp_api;
+  ```
+
 - **分区**：原始表按天分区，过期经 TTL + `ttl_only_drop_parts = 1` 整分区删除；
   紧急清理可按分区删除：`ALTER TABLE apm.otel_traces DROP PARTITION '2026-08-30';`
 - **受审计删除**（设计 §12.2 敏感泄漏处置）：按租户/时间/trace ID 用

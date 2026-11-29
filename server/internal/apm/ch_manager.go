@@ -15,8 +15,21 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
+	"reflect"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
+)
+
+// CHState 表示 ClickHouse 数据面连接的解析状态。
+type CHState string
+
+const (
+	CHStateNotConfigured CHState = "NOT_CONFIGURED"
+	CHStateUnavailable   CHState = "UNAVAILABLE"
+	CHStateConnected     CHState = "CONNECTED"
 )
 
 // defaultCHRetryInterval ClickHouse 建连失败后的最小重试冷却间隔：
@@ -37,6 +50,7 @@ type CHManager struct {
 	querier    CHQuerier // nil = 数据面未接入（DSN 空/建连失败降级）
 	health     *CHHealth // 与 querier 同生共死
 	lastFailAt time.Time // 最近一次建连失败时刻（仅非空 DSN 失败时非零，用于冷却退避）
+	lastErr    error     // 最近一次建连或运行期断连的脱敏错误
 }
 
 // NewCHManager 创建连接管理器（生产 dial 为 OpenClickHouse）。
@@ -62,61 +76,155 @@ func (m *CHManager) currentTime() time.Time {
 //   - 非空 DSN 上次建连失败 → 冷却期内直接降级 (nil, nil)，超过冷却期自动重试建连；
 //   - DSN 变化（含首次解析）→ 关闭旧连接并按新 DSN 建连。
 func (m *CHManager) Resolve(ctx context.Context) (CHQuerier, *CHHealth) {
-	return m.resolve(ctx, false, false)
+	q, h, _, _ := m.resolve(ctx, false, false)
+	return q, h
+}
+
+// ResolveWithState 解析当前 ClickHouse 查询器与明确状态（未配置 / 不可用 / 已连接）。
+// 不可用时返回的 error 已脱敏，绝不泄露 DSN 口令。
+func (m *CHManager) ResolveWithState(ctx context.Context) (CHQuerier, CHState, error) {
+	if m == nil {
+		return nil, CHStateNotConfigured, nil
+	}
+	q, _, state, err := m.resolve(ctx, false, false)
+	return q, state, err
 }
 
 // Reconnect 绕过失败冷却并按当前生效 DSN 强制重建连接（PUT /api/v1/apm/settings
 // 显式提交 clickhouse_dsn 时调用，确保重新保存相同 DSN 也能立即触发建连/刷新）。
 func (m *CHManager) Reconnect(ctx context.Context) (CHQuerier, *CHHealth) {
-	return m.resolve(ctx, true, true)
+	q, h, _, _ := m.resolve(ctx, true, true)
+	return q, h
 }
 
 // RetryDisconnected 绕过失败冷却在当前未连接时立即重试建连；已有正常连接且 DSN
 // 未变化时不打断现有连接（PUT /api/v1/apm/settings 仅切换总开关时调用）。
 func (m *CHManager) RetryDisconnected(ctx context.Context) (CHQuerier, *CHHealth) {
-	return m.resolve(ctx, true, false)
+	q, h, _, _ := m.resolve(ctx, true, false)
+	return q, h
 }
 
-func (m *CHManager) resolve(ctx context.Context, bypassCooldown, forceRebuild bool) (CHQuerier, *CHHealth) {
-	dsn := m.cfg.ClickHouseDSN(ctx)
+// InvalidateOnError 在运行期查询遇到网络/断连/EOF/超时错误时使缓存连接失效并进入冷却，
+// 避免坏连接被永久缓存；冷却期过后 Resolve/ResolveWithState 自动重试重连。
+func (m *CHManager) InvalidateOnError(q CHQuerier, err error) {
+	if m == nil || q == nil || err == nil || !IsCHConnectionError(err) {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.querier == nil || !sameCHQuerier(m.querier, q) {
+		return
+	}
+	if closer, ok := m.querier.(io.Closer); ok {
+		if closeErr := closer.Close(); closeErr != nil {
+			slog.Warn("APM ClickHouse 异常连接关闭失败", "error", sanitizeCHError(closeErr, m.dsn))
+		}
+	}
+	safeErr := sanitizeCHError(err, m.dsn)
+	m.querier = nil
+	m.health = nil
+	m.lastFailAt = m.currentTime()
+	m.lastErr = safeErr
+	slog.Warn("APM ClickHouse 运行期连接异常，已失效缓存连接（冷却后自动重连）",
+		"error", safeErr, "retry_after", m.retryInterval.String())
+}
+
+func (m *CHManager) resolve(ctx context.Context, bypassCooldown, forceRebuild bool) (CHQuerier, *CHHealth, CHState, error) {
+	dsn := ""
+	if m.cfg != nil {
+		dsn = m.cfg.ClickHouseDSN(ctx)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.resolved && dsn == m.dsn {
 		if dsn == "" {
-			return nil, nil
+			return nil, nil, CHStateNotConfigured, nil
 		}
 		if m.querier != nil && !forceRebuild {
-			return m.querier, m.health
+			return m.querier, m.health, CHStateConnected, nil
 		}
 		if m.querier == nil && !bypassCooldown && m.retryInterval > 0 && !m.lastFailAt.IsZero() &&
 			m.currentTime().Sub(m.lastFailAt) < m.retryInterval {
-			return nil, nil
+			return nil, nil, CHStateUnavailable, m.lastErr
 		}
 	}
 	// DSN 变化、强制重建或冷却后重连：先回收旧连接再按目标 DSN 重建
 	if closer, ok := m.querier.(io.Closer); ok {
 		if err := closer.Close(); err != nil {
-			slog.Warn("APM ClickHouse 旧连接关闭失败", "error", err)
+			slog.Warn("APM ClickHouse 旧连接关闭失败", "error", sanitizeCHError(err, m.dsn))
 		}
 	}
 	m.resolved = true
 	m.dsn = dsn
 	m.querier, m.health = nil, nil
 	m.lastFailAt = time.Time{}
+	m.lastErr = nil
 	if dsn == "" {
-		return nil, nil
+		return nil, nil, CHStateNotConfigured, nil
 	}
 	q, err := m.dial(dsn)
 	if err != nil {
+		safeErr := sanitizeCHError(err, dsn)
 		m.lastFailAt = m.currentTime()
+		m.lastErr = safeErr
 		slog.Warn("APM ClickHouse 数据面连接失败，OTel 检索降级为 agentless 空数据（冷却后自动重试）",
-			"error", err, "retry_after", m.retryInterval.String())
-		return nil, nil
+			"error", safeErr, "retry_after", m.retryInterval.String())
+		return nil, nil, CHStateUnavailable, safeErr
 	}
 	m.querier = q
 	m.health = NewCHHealth(q)
 	slog.Info("APM ClickHouse 数据面已接入")
-	return m.querier, m.health
+	return m.querier, m.health, CHStateConnected, nil
+}
+
+// IsCHConnectionError 判断错误是否属于底层连接/网络/EOF/超时类故障（排除 context.Canceled）。
+func IsCHConnectionError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	for _, sysErr := range []error{
+		syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.EPIPE,
+		syscall.ENETUNREACH, syscall.EHOSTUNREACH, syscall.ETIMEDOUT,
+	} {
+		if errors.Is(err, sysErr) {
+			return true
+		}
+	}
+	lower := strings.ToLower(strings.TrimSpace(err.Error()))
+	for _, needle := range []string{
+		"connection refused", "broken pipe", "connection reset",
+		"i/o timeout", "unexpected eof", "no such host",
+		"network is unreachable", "host is unreachable", "bad connection",
+		"connection closed", "dial tcp", "use of closed network connection",
+		"deadline exceeded",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return lower == "eof" || strings.HasSuffix(lower, ": eof") || strings.Contains(lower, " eof")
+}
+
+func sanitizeCHError(err error, dsn string) error {
+	return sanitizeCHErrorWithExtra(err, dsn)
+}
+
+func sameCHQuerier(a, b CHQuerier) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
 }
 
 // ResolveQuerier 适配 apm.NewStore 的运行期查询器解析函数。

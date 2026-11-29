@@ -74,12 +74,17 @@ export interface DataFlowEdge {
   boundary_evidence?: DataFlowBoundaryEvidence
 }
 
+export type DataFlowStorageStatus = 'READY' | 'NOT_CONFIGURED' | 'UNAVAILABLE' | 'SCHEMA_MISSING'
+export type DataFlowPipelineStatus = 'READY' | 'KAFKA_DISABLED'
+
 export interface DataFlowQuality {
   observations: number
   trace_linked: number
   trace_coverage: number
   truncated: number
   data_source: string
+  storage_status?: DataFlowStorageStatus
+  pipeline_status?: DataFlowPipelineStatus
   partial: boolean
   message: string
 }

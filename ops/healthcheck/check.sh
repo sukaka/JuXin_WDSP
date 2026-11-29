@@ -336,7 +336,23 @@ if [[ -n "$ch_container" ]]; then
       log_warn "ClickHouse 容器 ${ch_container} 运行中，但 api 容器未接入其网络（${ch_nets[*]}）；升级时将自动修复"
       report "clickhouse" OK "容器 ${ch_container}（/ping 正常；api 待接入网络 ${ch_nets[*]}）"
     fi
-    unset ch_nets api_id api_nets shared_net _net
+    ch_wdsp_count="$(docker exec "$ch_container" sh -ec 'clickhouse-client --user "${CLICKHOUSE_USER:-default}" ${CLICKHOUSE_PASSWORD:+--password "$CLICKHOUSE_PASSWORD"} --query "SELECT count() FROM system.tables WHERE database = '\''wdsp'\'' AND name IN ('\''api_observations'\'','\''data_flow_contributions'\'')"' 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ "$ch_wdsp_count" =~ ^[0-9]+$ ]]; then
+      if (( ch_wdsp_count == 2 )); then
+        report "clickhouse-wdsp" OK "wdsp.api_observations / wdsp.data_flow_contributions 已就绪"
+      elif [[ "$STRICT_CLICKHOUSE_NETWORK" == "true" ]]; then
+        report "clickhouse-wdsp" FAIL "ClickHouse 缺少 wdsp.data_flow_contributions 或 wdsp.api_observations（count=${ch_wdsp_count}）"
+      else
+        log_warn "ClickHouse 缺少 wdsp 数据流表（count=${ch_wdsp_count}）；升级或初始化时将自动补齐"
+        report "clickhouse-wdsp" OK "wdsp 表待初始化（升级时自动补齐）"
+      fi
+    elif [[ "$STRICT_CLICKHOUSE_NETWORK" == "true" ]]; then
+      report "clickhouse-wdsp" FAIL "无法查询 ClickHouse wdsp 数据流表（clickhouse-client 执行失败或返回无效计数）"
+    else
+      log_warn "无法查询 ClickHouse wdsp 数据流表（clickhouse-client 执行失败或返回无效计数）；非严格模式暂放行"
+      report "clickhouse-wdsp" OK "wdsp 表查询失败（已告警，非严格模式暂放行）"
+    fi
+    unset ch_nets api_id api_nets shared_net _net ch_wdsp_count
   else
     report "clickhouse" FAIL "ping 失败（容器 ${ch_container}）"
   fi

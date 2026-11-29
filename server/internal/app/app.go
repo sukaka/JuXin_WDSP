@@ -2019,7 +2019,9 @@ func newWithVendorKeys(cfg *config.Config, db *pgxpool.Pool, c *cache.Client, ve
 		}
 		apisecurity.RegisterRoutes(mux, authz, apiSecurityHandler)
 		apidataflow.RegisterRoutes(mux, authz, apidataflow.NewHandler(
-			newAPIDataflowReader(chManager.ResolveQuerier, db)).SetAudits(auditSvc))
+			newAPIDataflowReader(chManager.ResolveQuerier, db).
+				WithStateResolver(chManager.ResolveWithState, chManager.InvalidateOnError).
+				WithKafkaEnabled(cfg.Kafka.Enabled)).SetAudits(auditSvc))
 		// 弱点中心（P0-13）与敏感数据管理面（P0-19）：权限点在各自路由层（种子见迁移 000041）
 		apiweakness.RegisterRoutes(mux, authz, apiweakness.NewHandler(apiweakness.NewStore(db), auditSvc))
 		apiDataHandler := apidata.NewHandler(apidata.NewStore(db), auditSvc)

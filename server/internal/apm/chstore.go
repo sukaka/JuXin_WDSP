@@ -14,6 +14,7 @@ package apm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -108,19 +109,22 @@ func (q chQuerier) Close() error { return q.conn.Close() }
 // OpenClickHouse 解析 DSN、建立连接并 Ping（5s 超时）。失败由调用方 Warn 降级，
 // 不得 panic——遥测故障不影响管理面。
 func OpenClickHouse(dsn string) (CHQuerier, error) {
+	if hasUnsafeUserinfoSlashOrHash(dsn) {
+		return nil, sanitizeCHParseError(errors.New("net/url: invalid userinfo"), dsn)
+	}
 	opts, err := clickhouse.ParseDSN(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse ClickHouse DSN: %w", err)
+		return nil, sanitizeCHParseError(err, dsn)
 	}
 	conn, err := clickhouse.Open(opts)
 	if err != nil {
-		return nil, fmt.Errorf("open ClickHouse: %w", err)
+		return nil, sanitizeCHErrorWithExtra(fmt.Errorf("open ClickHouse: %w", err), dsn, opts.Auth.Password)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := conn.Ping(ctx); err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("ping ClickHouse: %w", err)
+		return nil, sanitizeCHErrorWithExtra(fmt.Errorf("ping ClickHouse: %w", err), dsn, opts.Auth.Password)
 	}
 	return chQuerier{conn: conn}, nil
 }

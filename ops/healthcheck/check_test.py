@@ -46,8 +46,15 @@ if args[:1] == ["ps"]:
     print("jiuzhang-valkey")
     sys.exit(0)
 if args[:1] == ["exec"]:
-    if len(args) >= 2 and args[1] == "jiuzhang-apm-clickhouse" and os.environ.get("CH_PING_FAIL") == "1":
-        sys.exit(1)
+    if len(args) >= 2 and args[1] == "jiuzhang-apm-clickhouse":
+        if os.environ.get("CH_PING_FAIL") == "1":
+            sys.exit(1)
+        if "system.tables" in " ".join(args):
+            if os.environ.get("CH_WDSP_FAIL") == "1":
+                sys.exit(1)
+            wdsp_cnt = os.environ.get("CH_WDSP_COUNT", "2")
+            if wdsp_cnt:
+                print(wdsp_cnt)
     sys.exit(0)
 sys.exit(1)
 '''
@@ -159,6 +166,74 @@ class GatewayHealthcheckTests(unittest.TestCase):
         )
         self.assertEqual(code, 1, output)
         self.assertIn("[FAIL] clickhouse", output)
+
+    def test_colocated_clickhouse_wdsp_tables_check(self):
+        code, output = self.run_check(
+            "{}",
+            extra_args=("--strict-clickhouse-network",),
+            extra_env={
+                "CH_RUNNING": "1",
+                "CH_WDSP_COUNT": "2",
+                "CH_NETS": "jiuzhang-apm_apm-data",
+                "API_NETS": "jiuzhang-wdsp_jiuzhang-internal,jiuzhang-apm_apm-data",
+            },
+        )
+        self.assertEqual(code, 0, output)
+        self.assertIn("[OK]   clickhouse-wdsp", output)
+
+        code, output = self.run_check(
+            "{}",
+            extra_args=("--strict-clickhouse-network",),
+            extra_env={
+                "CH_RUNNING": "1",
+                "CH_WDSP_COUNT": "0",
+                "CH_NETS": "jiuzhang-apm_apm-data",
+                "API_NETS": "jiuzhang-wdsp_jiuzhang-internal,jiuzhang-apm_apm-data",
+            },
+        )
+        self.assertEqual(code, 1, output)
+        self.assertIn("[FAIL] clickhouse-wdsp", output)
+
+        # clickhouse-client 失败（例如认证异常）：严格模式必须 FAIL，非严格模式 WARN 且不阻断
+        code, output = self.run_check(
+            "{}",
+            extra_args=("--strict-clickhouse-network",),
+            extra_env={
+                "CH_RUNNING": "1",
+                "CH_WDSP_FAIL": "1",
+                "CH_NETS": "jiuzhang-apm_apm-data",
+                "API_NETS": "jiuzhang-wdsp_jiuzhang-internal,jiuzhang-apm_apm-data",
+            },
+        )
+        self.assertEqual(code, 1, output)
+        self.assertIn("[FAIL] clickhouse-wdsp", output)
+
+        code, output = self.run_check(
+            "{}",
+            extra_env={
+                "CH_RUNNING": "1",
+                "CH_WDSP_FAIL": "1",
+                "CH_NETS": "jiuzhang-apm_apm-data",
+                "API_NETS": "jiuzhang-wdsp_jiuzhang-internal,jiuzhang-apm_apm-data",
+            },
+        )
+        self.assertEqual(code, 0, output)
+        self.assertIn("[WARN]", output)
+        self.assertIn("无法查询 ClickHouse wdsp 数据流表", output)
+
+        # clickhouse-client 返回非数字内容：严格模式同样 FAIL
+        code, output = self.run_check(
+            "{}",
+            extra_args=("--strict-clickhouse-network",),
+            extra_env={
+                "CH_RUNNING": "1",
+                "CH_WDSP_COUNT": "auth-error",
+                "CH_NETS": "jiuzhang-apm_apm-data",
+                "API_NETS": "jiuzhang-wdsp_jiuzhang-internal,jiuzhang-apm_apm-data",
+            },
+        )
+        self.assertEqual(code, 1, output)
+        self.assertIn("[FAIL] clickhouse-wdsp", output)
 
 
 if __name__ == "__main__":

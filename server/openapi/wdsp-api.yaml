@@ -3384,7 +3384,7 @@ components:
           type: integer
           minimum: 1
           maximum: 5
-          description: 执行阶段 1-5
+          description: 执行阶段（1=请求头，2=请求体，3=响应头与状态码，4=响应体，5=日志）
         operator:
           type: string
           enum:
@@ -3413,8 +3413,9 @@ components:
           type: array
           items:
             type: string
-          description: 检测变量列表（白名单：ARGS、ARGS_GET、ARGS_POST、ARGS_NAMES、QUERY_STRING、REQUEST_URI、REQUEST_METHOD、REQUEST_HEADERS、REQUEST_HEADERS_NAMES、REQUEST_COOKIES、REQUEST_BODY、REQUEST_FILENAME、REQUEST_BASENAME、REMOTE_ADDR、HTTP_USER_AGENT、CONTENT_TYPE、REQUEST_PROTOCOL、REQUEST_LINE；支持
-            VAR:名称 形式）
+          description: 检测变量列表（白名单共 25 项：请求侧 ARGS、ARGS_GET、ARGS_POST、ARGS_NAMES、QUERY_STRING、REQUEST_URI、REQUEST_METHOD、REQUEST_HEADERS、REQUEST_HEADERS_NAMES、REQUEST_COOKIES、REQUEST_BODY、REQUEST_FILENAME、REQUEST_BASENAME、REMOTE_ADDR、HTTP_USER_AGENT、CONTENT_TYPE、REQUEST_PROTOCOL、REQUEST_LINE；响应侧
+            RESPONSE_STATUS、RESPONSE_HEADERS、RESPONSE_HEADERS_NAMES、RESPONSE_CONTENT_TYPE、RESPONSE_PROTOCOL、RESPONSE_BODY、RESPONSE_CONTENT_LENGTH。仅集合类变量支持
+            VAR:名称 形式；同条规则禁止混选请求与响应变量；旧别名 HTTP_USER_AGENT/CONTENT_TYPE 生成 SecLang 时自动规范为 REQUEST_HEADERS:User-Agent 与 REQUEST_HEADERS:Content-Type）
         action:
           type: string
           enum:
@@ -3493,8 +3494,8 @@ components:
           type: integer
           minimum: 0
           maximum: 5
-          description: 执行阶段（可选；缺省或传 0 时由服务端按 target_variables 自动推导：含 REQUEST_BODY/ARGS_POST/ARGS/ARGS_NAMES 为 2，否则为 1；显式传
-            1-5 保持向后兼容）
+          description: 执行阶段（可选；缺省或传 0 时由服务端按 target_variables 自动推导：含 RESPONSE_BODY/RESPONSE_CONTENT_LENGTH 为 4，含 RESPONSE_STATUS/RESPONSE_HEADERS/RESPONSE_HEADERS_NAMES/RESPONSE_CONTENT_TYPE/RESPONSE_PROTOCOL
+            为 3，含 REQUEST_BODY/ARGS_POST/ARGS/ARGS_NAMES 为 2，其余请求变量为 1；显式传 1-5 保持向后兼容，但不得低于所选变量的最小就绪阶段）
         operator:
           type: string
           enum:
@@ -3524,7 +3525,8 @@ components:
           items:
             type: string
           minItems: 1
-          description: 检测变量列表（至少一个，须在白名单内，支持 VAR:名称 形式）
+          description: 检测变量列表（至少一个，须在请求/响应 25 项白名单内；仅集合类变量 ARGS/ARGS_GET/ARGS_POST/ARGS_NAMES/REQUEST_HEADERS/REQUEST_HEADERS_NAMES/REQUEST_COOKIES/RESPONSE_HEADERS/RESPONSE_HEADERS_NAMES
+            支持 VAR:名称 形式；禁止同规则混选请求变量与响应变量）
         action:
           type: string
           enum:
@@ -31114,7 +31116,27 @@ components:
           format: int64
         data_source:
           type: string
+          enum:
+          - clickhouse
+          - not_configured
+          - unavailable
+          - schema_missing
           example: clickhouse
+          description: 数据源状态标识
+        storage_status:
+          type: string
+          enum:
+          - READY
+          - NOT_CONFIGURED
+          - UNAVAILABLE
+          - SCHEMA_MISSING
+          description: ClickHouse 数据流存储就绪状态
+        pipeline_status:
+          type: string
+          enum:
+          - READY
+          - KAFKA_DISABLED
+          description: Kafka 数据流采集管线状态
         partial:
           type: boolean
         message:
@@ -40213,9 +40235,13 @@ paths:
 
         （命令执行、文件读取、命令替换等），rx 操作符额外校验正则语法，并生成对应 SecLang 文本。
 
-        phase 可选，缺省或传 0 时由服务端根据 target_variables 自动推导（含请求体相关变量推导为 2，否则为 1）；
+        同时支持请求侧检测（阶段 1 请求头 / 阶段 2 请求体）与响应侧检测（阶段 3 响应头与状态码 / 阶段 4 响应体）；
 
-        显式传 1-5 保持向后兼容。
+        同一条规则不允许混选请求变量与响应变量，`:选择器` 语法仅限集合类变量使用。
+
+        phase 可选，缺省或传 0 时由服务端根据 target_variables 自动推导（响应体变量为 4、响应头变量为 3、请求体变量为 2、其余请求头变量为 1）；
+
+        显式传 1-5 保持向后兼容，但不得低于所选变量所需的最小就绪阶段。
 
         规则 ID 必须在 7100000-7199999 区间且全库唯一；新规则默认 ENABLED、GLOBAL 作用域。
 
@@ -40228,6 +40254,43 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CustomRuleUpsertRequest'
+            examples:
+              request_sqli:
+                summary: 请求检测示例（SQL 联合查询注入拦截，自动阶段 2）
+                value:
+                  rule_id: 7100103
+                  name: 拦截 SQL 联合查询注入
+                  attack_type: SQL_INJECTION
+                  severity: CRITICAL
+                  operator: rx
+                  operator_value: (?i)\bunion\s+(?:all\s+)?select\b
+                  target_variables:
+                  - ARGS
+                  action: BLOCK
+              response_body_leak:
+                summary: 响应体检测示例（数据库报错与堆栈泄露阻断，自动阶段 4）
+                value:
+                  rule_id: 7100204
+                  name: 阻断数据库报错与堆栈泄露
+                  attack_type: INFORMATION_DISCLOSURE
+                  severity: CRITICAL
+                  operator: rx
+                  operator_value: (?i)(?:SQLSTATE\[[0-9A-Z]+\]|You have an error in your SQL syntax|ORA-\d{5}|pg_query\(\):|NullPointerException\s+at\s+)
+                  target_variables:
+                  - RESPONSE_BODY
+                  action: BLOCK
+              response_header_cors:
+                summary: 响应头检测示例（监测宽泛 CORS 响应头，自动阶段 3）
+                value:
+                  rule_id: 7100203
+                  name: 监测宽泛 CORS 响应头
+                  attack_type: INFORMATION_DISCLOSURE
+                  severity: WARNING
+                  operator: streq
+                  operator_value: '*'
+                  target_variables:
+                  - RESPONSE_HEADERS:Access-Control-Allow-Origin
+                  action: OBSERVE
       responses:
         '200':
           description: 创建成功，返回新规则（含 generated_rule）
@@ -40289,9 +40352,9 @@ paths:
       summary: 更新自定义规则
       description: '更新自定义规则，采用乐观锁：请求体 version 必须与当前版本一致，否则返回 409。
 
-        rule_id 不可修改（请求体中的 rule_id 被忽略）；phase 缺省或传 0 时按新 target_variables 自动重新推导；
+        rule_id 不可修改（请求体中的 rule_id 被忽略）；phase 缺省或传 0 时按新 target_variables 自动重新推导（1-4）；
 
-        其余字段重新校验并重新生成 SecLang。
+        显式 phase 不得低于所选变量的最小就绪阶段，且禁止混选请求变量与响应变量；其余字段重新校验并重新生成 SecLang。
 
         更新后需发布配置方可生效。记录操作审计（风险：中）。权限：`custom_rules.manage`
 

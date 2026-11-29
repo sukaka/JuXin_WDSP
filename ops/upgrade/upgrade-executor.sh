@@ -622,6 +622,32 @@ reattach_api_extra_networks() {
   return 0
 }
 
+ensure_colocated_clickhouse_wdsp_schema() {
+  local package_root="${1:-}" ch_cid ch_sql_dir="" cand sql_file compose_dir
+  ch_cid="$(exec_colocated_apm_clickhouse_container)"
+  [[ -n "$ch_cid" ]] || return 0
+  compose_dir="$(cd "$(dirname "$COMPOSE_FILE")" 2>/dev/null && pwd -P || true)"
+  for cand in \
+    "${package_root:+$package_root/apm/clickhouse}" \
+    "${compose_dir:+$compose_dir/apm/clickhouse}" \
+    "${compose_dir:+$compose_dir/deployment/apm/clickhouse}"; do
+    [[ -n "$cand" ]] || continue
+    if [[ -d "$cand" && ! -L "$cand" ]]; then
+      ch_sql_dir="$cand"
+      break
+    fi
+  done
+  [[ -n "$ch_sql_dir" ]] || return 0
+  for sql_file in 004_api_observations.sql 005_data_flow_contributions.sql 006_network_boundary.sql; do
+    [[ -f "$ch_sql_dir/$sql_file" && ! -L "$ch_sql_dir/$sql_file" ]] || continue
+    if ! docker exec -i "$ch_cid" sh -ec 'clickhouse-client --user "${CLICKHOUSE_USER:-default}" ${CLICKHOUSE_PASSWORD:+--password "$CLICKHOUSE_PASSWORD"} --multiquery' < "$ch_sql_dir/$sql_file"; then
+      CURRENT_MESSAGE="同机 ClickHouse WDSP 数据流表初始化/迁移失败: ${sql_file}"
+      return 1
+    fi
+  done
+  return 0
+}
+
 process_job() {
   local job_file="$1" package_name expected_sha package version_from version_to job_id
   local job_package_type="" existing_backup_id=""
@@ -1028,6 +1054,9 @@ process_runtime_patch() {
     compose up -d --no-deps "${SERVICES[@]}" || { CURRENT_MESSAGE="启动新版本容器失败"; return 1; }
   fi
   reattach_api_extra_networks strict || return 1
+  if printf '%s\n' "${SERVICES[@]}" | grep -Fxq api; then
+    ensure_colocated_clickhouse_wdsp_schema "$package_root" || return 1
+  fi
   CURRENT_STAGE="VERIFYING"
   wait_selected_services || return 1
   return 0
@@ -1576,6 +1605,9 @@ PY
     compose --profile ha-sync up -d --no-deps --force-recreate hasyncd || { CURRENT_MESSAGE="启动新版本 hasyncd 容器失败"; return 1; }
   fi
   reattach_api_extra_networks strict || return 1
+  if printf '%s\n' "${SERVICES[@]}" | grep -Fxq api; then
+    ensure_colocated_clickhouse_wdsp_schema "$package_root" || return 1
+  fi
   CURRENT_STAGE="VERIFYING"
   wait_selected_services || return 1
   return 0

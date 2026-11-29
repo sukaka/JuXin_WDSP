@@ -51,13 +51,19 @@ func (h *Handler) Graph(w http.ResponseWriter, r *http.Request) {
 		writeDataflowError(w, r, err)
 		return
 	}
-	quality, err := h.reader.Quality(r.Context(), filter)
-	if err != nil {
-		writeDataflowError(w, r, err)
-		return
+	if graph.Quality.StorageStatus == "" || graph.Quality.StorageStatus == StorageStatusReady {
+		quality, err := h.reader.Quality(r.Context(), filter)
+		if err != nil {
+			writeDataflowError(w, r, err)
+			return
+		}
+		graph.Quality = quality
+		if quality.StorageStatus != "" && quality.StorageStatus != StorageStatusReady {
+			graph.Nodes = []Node{}
+			graph.Edges = []Edge{}
+		}
 	}
-	graph.Quality = quality
-	if graph.RuntimeFieldsWarning != "" {
+	if graph.RuntimeFieldsWarning != "" && (graph.Quality.StorageStatus == "" || graph.Quality.StorageStatus == StorageStatusReady) {
 		graph.Quality.Partial = true
 		graph.Quality.Message = graph.RuntimeFieldsWarning
 	}

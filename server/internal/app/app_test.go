@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jiuzhang-waf/server/internal/apidataflow"
+	"github.com/jiuzhang-waf/server/internal/apm"
 	"github.com/jiuzhang-waf/server/internal/authz"
 	"github.com/jiuzhang-waf/server/internal/config"
 )
@@ -65,6 +66,33 @@ func TestNewAPIDataflowReaderWithoutDependencies(t *testing.T) {
 	})
 	if !errors.Is(err, apidataflow.ErrObservationDataPlane) {
 		t.Fatalf("Graph() error = %v, want ErrObservationDataPlane", err)
+	}
+}
+
+type noopAPMSettingsReader struct{}
+
+func (noopAPMSettingsReader) GetBoolWithSource(context.Context, string, string) (bool, bool, error) {
+	return false, false, nil
+}
+
+func (noopAPMSettingsReader) GetStringWithSource(context.Context, string, string) (string, bool, error) {
+	return "", false, nil
+}
+
+func TestAPIDataflowReaderWithCHManagerStates(t *testing.T) {
+	chManager := apm.NewCHManager(apm.NewRuntimeConfig(noopAPMSettingsReader{}, false, ""))
+	reader := newAPIDataflowReader(chManager.ResolveQuerier, nil).
+		WithStateResolver(chManager.ResolveWithState, chManager.InvalidateOnError).
+		WithKafkaEnabled(false)
+	graph, err := reader.Graph(context.Background(), apidataflow.GraphFilter{
+		Start: time.Unix(0, 0),
+		End:   time.Unix(3600, 0),
+	})
+	if err != nil {
+		t.Fatalf("Graph() with unconfigured CHManager returned error: %v", err)
+	}
+	if graph.Quality.StorageStatus != apidataflow.StorageStatusNotConfigured || graph.Quality.DataSource != "not_configured" {
+		t.Fatalf("unexpected quality for unconfigured CHManager: %+v", graph.Quality)
 	}
 }
 

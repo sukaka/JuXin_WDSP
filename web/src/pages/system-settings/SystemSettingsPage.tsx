@@ -839,7 +839,7 @@ function ApmSettingsPanel() {
             placeholder={
               settings.clickhouse_dsn_set
                 ? '已配置（留空保持不变）'
-                : 'clickhouse://apm_writer:密码@主机:9000/apm'
+                : 'clickhouse://default:密码@jiuzhang-apm-clickhouse:9000/default'
             }
             onChange={(e) => {
               setDsnDraft(e.target.value)
