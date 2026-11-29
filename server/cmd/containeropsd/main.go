@@ -6,7 +6,9 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -17,20 +19,40 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args[1:], os.Getenv, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "containeropsd: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	slog.SetDefault(logger)
+func run(args []string, getenv func(string) string, stderr io.Writer) error {
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	fs := flag.NewFlagSet("containeropsd", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	healthcheck := fs.Bool("healthcheck", false, "校验 containerops Unix Socket 与 Docker Engine 可达性")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("不支持额外位置参数: %v", fs.Args())
+	}
 
-	cfg, err := containeropsd.LoadConfig(os.Getenv)
+	cfg, err := containeropsd.LoadConfig(getenv)
 	if err != nil {
 		return err
 	}
+	if *healthcheck {
+		return containeropsd.CheckHealth(context.Background(), cfg)
+	}
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+
 	if cfg.Project == "" {
 		// fail-closed：未显式配置项目时进程照常运行，但所有端点返回 503
 		logger.Warn("CONTAINEROPS_PROJECT 未配置，所有端点将 fail-closed 返回 503")

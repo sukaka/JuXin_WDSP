@@ -103,7 +103,7 @@ func (s *Server) Listen() error {
 	}
 
 	parent := filepath.Dir(s.socketPath)
-	if err := os.MkdirAll(parent, 0o750); err != nil {
+	if err := os.MkdirAll(parent, 0o770); err != nil {
 		return fmt.Errorf("create socket parent directory %q: %w", parent, err)
 	}
 

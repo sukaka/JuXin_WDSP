@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -31,6 +32,9 @@ BUILD_SH = ROOT / "ops/offline-package/build.sh"
 BUILD_UPDATE_FULL_SH = ROOT / "ops/offline-package/build-update-full.sh"
 EXECUTOR_SH = ROOT / "ops/upgrade/upgrade-executor.sh"
 INSTALL_EXECUTOR_SH = ROOT / "ops/upgrade/install-executor.sh"
+PREPARE_CONTAINEROPS_SH = ROOT / "ops/install/prepare-containerops.sh"
+INSTALL_SH = ROOT / "ops/install/install.sh"
+UPDATE_FULL_SH = ROOT / "ops/upgrade/update-full.sh"
 APPLY_SH = ROOT / "ops/upgrade/apply.sh"
 ROLLBACK_SH = ROOT / "ops/upgrade/rollback.sh"
 CHECK_SH = ROOT / "ops/healthcheck/check.sh"
@@ -916,6 +920,58 @@ class ExecutorV2AndWALTests(unittest.TestCase):
         self.assertEqual(r5["error_code"], "EXECUTOR_INTERRUPTED")
         self.assertTrue((self.runtime_dir / "upgrade-executor/jobs" / f"{j5}.failed").is_file())
 
+    def test_update_full_executor_syncs_docker_gid_atomically_and_keeps_old_env_untouched(self):
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="wdsp-dsock-") as sdir:
+            sock_path = Path(sdir) / "docker.sock"
+            srv = socket.socket(socket.AF_UNIX)
+            srv.bind(str(sock_path))
+            self.addCleanup(srv.close)
+            expected_gid = str(os.stat(sock_path).st_gid)
+
+            apply_ok = "#!/usr/bin/env bash\nexit 0\n"
+
+            # Case 1: missing CONTAINEROPS_DOCKER_GID and no trailing newline in old .env
+            old_env = self.old_release / ".env"
+            orig_no_nl = "POSTGRES_PASSWORD=secret\nGATEWAY_PUBLISH_SMOKE_ADDR=127.0.0.1"
+            old_env.write_text(orig_no_nl, encoding="utf-8")
+            tar_p, sha = build_signed_update_full_tarball(self.base, self.priv_key, version_to="1.23.0", apply_script=apply_ok)
+            j1 = self._submit_job(tar_p, sha, version_to="1.23.0", backup_id=str(uuid.uuid4()))
+            res = subprocess.run(
+                ["bash", str(self.sandbox_executor), "--config", str(self.config_file), "--test-pubkey", str(self.pub_key)],
+                env=self._env({"DOCKER_HOST_SOCKET": str(sock_path)}),
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertEqual(json.loads((self.runtime_dir / "upgrade-executor/results" / f"{j1}.json").read_text())["status"], "SUCCESS")
+            new_env1 = self.current_link.resolve() / ".env"
+            text1 = new_env1.read_text(encoding="utf-8")
+            self.assertEqual(stat.S_IMODE(new_env1.stat().st_mode), 0o600)
+            self.assertIn("GATEWAY_PUBLISH_SMOKE_ADDR=host.docker.internal\n", text1)
+            self.assertEqual(text1.splitlines().count(f"CONTAINEROPS_DOCKER_GID={expected_gid}"), 1, text1)
+            self.assertEqual(old_env.read_text(encoding="utf-8"), orig_no_nl)
+
+            # Case 2: replace stale and deduplicate repeated CONTAINEROPS_DOCKER_GID
+            self.current_link.unlink()
+            self.current_link.symlink_to(self.old_release)
+            old_env.write_text(
+                "POSTGRES_PASSWORD=secret\nCONTAINEROPS_DOCKER_GID=99999\nCONTAINEROPS_DOCKER_GID=12345\n",
+                encoding="utf-8",
+            )
+            tar_p2, sha2 = build_signed_update_full_tarball(self.base, self.priv_key, version_to="1.24.0", apply_script=apply_ok)
+            j2 = self._submit_job(tar_p2, sha2, version_to="1.24.0", backup_id=str(uuid.uuid4()))
+            res2 = subprocess.run(
+                ["bash", str(self.sandbox_executor), "--config", str(self.config_file), "--test-pubkey", str(self.pub_key)],
+                env=self._env({"DOCKER_HOST_SOCKET": str(sock_path)}),
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            self.assertEqual(json.loads((self.runtime_dir / "upgrade-executor/results" / f"{j2}.json").read_text())["status"], "SUCCESS")
+            new_env2 = self.current_link.resolve() / ".env"
+            lines2 = new_env2.read_text(encoding="utf-8").splitlines()
+            gid_lines = [ln for ln in lines2 if ln.startswith("CONTAINEROPS_DOCKER_GID=")]
+            self.assertEqual(gid_lines, [f"CONTAINEROPS_DOCKER_GID={expected_gid}"])
+            self.assertIn("CONTAINEROPS_DOCKER_GID=99999", old_env.read_text(encoding="utf-8"))
+
 
 class ApplyRollbackInstallExecutorAndCheckTests(unittest.TestCase):
     def setUp(self):
@@ -1308,8 +1364,177 @@ class ApplyRollbackInstallExecutorAndCheckTests(unittest.TestCase):
         src = CHECK_SH.read_text(encoding="utf-8")
         self.assertIn("probe_sidecar_healthcheck mirrorcap /usr/local/bin/mirrorcap", src)
         self.assertIn("probe_sidecar_healthcheck havipd /usr/local/bin/havipd", src)
+        self.assertIn("probe_sidecar_healthcheck xdpguard /usr/local/bin/xdpguard", src)
         self.assertIn("probe_containerops_socket", src)
         self.assertIn("CONTAINEROPS_SOCKET", src)
+        self.assertIn("--strict-containerops", src)
+        self.assertIn("Config.Healthcheck.Test", src)
+
+    def test_apply_probes_containerops_healthcheck_and_passes_strict_flag(self):
+        fx = json.loads(self.base.fixture_file.read_text())
+        fx["images"]["fixture-containerops:target-stable"]["healthcheck_test"] = [
+            "CMD", "/usr/local/bin/containeropsd", "--healthcheck",
+        ]
+        self.base.fixture_file.write_text(json.dumps(fx))
+        bid = str(uuid.uuid4())
+        bref = f"backup-{bid}.jzbk"
+        bcontent = b"encrypted-jzbk"
+        bhash = hashlib.sha256(bcontent).hexdigest()
+        (self.runtime_mp / "backups" / bref).write_bytes(bcontent)
+
+        res = self._run_with_env(
+            self.base.apply,
+            "--full", "--images-dir", self.images,
+            "--server-image", "fixture-server:new", "--gateway-image", "fixture-gateway:new",
+            "--compose-file", self.base.old_compose, "--env-file", self.base.env_file,
+            "--new-compose-file", self.base.new_compose,
+            "--previous-compose-file", self.base.old_compose,
+            "--current-link", self.current, "--timeout", "2",
+            "--existing-backup-id", bid, "--skip-executor-reinstall",
+            extra_env={
+                "TEST_BACKUP_SQL_ROW": f"FULL|SUCCESS|t|{len(bcontent)}|{bhash}|{bref}|10",
+                "TEST_CADDY_MP": str(self.caddy_mp),
+            },
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        events = self.base.events()
+        exec_cmds = [" ".join(e["args"]) for e in events if e["kind"] == "exec"]
+        self.assertTrue(any("/usr/local/bin/containeropsd --healthcheck" in c for c in exec_cmds), exec_cmds)
+        health_calls = self.base.health_log.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(any("--strict-containerops" in line for line in health_calls), health_calls)
+
+    def test_rollback_containerops_legacy_vs_healthcheck_probe(self):
+        for label, old_hc, expect_hc in (
+            ("legacy", None, False),
+            ("modern", ["CMD", "/usr/local/bin/containeropsd", "--healthcheck"], True),
+        ):
+            with self.subTest(mode=label):
+                self.setUp()
+                fx = json.loads(self.base.fixture_file.read_text())
+                fx["images"]["fixture-containerops:old-stable"]["healthcheck_test"] = old_hc
+                fx["images"]["fixture-containerops:target-stable"]["healthcheck_test"] = [
+                    "CMD", "/usr/local/bin/containeropsd", "--healthcheck",
+                ]
+                self.base.fixture_file.write_text(json.dumps(fx))
+                bid = str(uuid.uuid4())
+                bref = f"backup-{bid}.jzbk"
+                bcontent = b"encrypted-jzbk"
+                bhash = hashlib.sha256(bcontent).hexdigest()
+                (self.runtime_mp / "backups" / bref).write_bytes(bcontent)
+                res = self._run_with_env(
+                    self.base.apply,
+                    "--full", "--images-dir", self.images,
+                    "--server-image", "fixture-server:new", "--gateway-image", "fixture-gateway:new",
+                    "--compose-file", self.base.old_compose, "--env-file", self.base.env_file,
+                    "--new-compose-file", self.base.new_compose,
+                    "--previous-compose-file", self.base.old_compose,
+                    "--current-link", self.current, "--timeout", "2",
+                    "--existing-backup-id", bid, "--skip-executor-reinstall",
+                    extra_env={
+                        "TEST_BACKUP_SQL_ROW": f"FULL|SUCCESS|t|{len(bcontent)}|{bhash}|{bref}|10",
+                        "TEST_CADDY_MP": str(self.caddy_mp),
+                    },
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                # Clear docker log to inspect only rollback.sh exec events
+                self.base.docker_log.write_text("", encoding="utf-8")
+                rb = self._run_with_env(
+                    self.base.rollback, "--yes", "--timeout", "2",
+                    "--api-url", "http://127.0.0.1:18081", "--skip-executor-reinstall",
+                )
+                self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+                rb_execs = [" ".join(e["args"]) for e in self.base.events() if e["kind"] == "exec"]
+                has_hc = any("/usr/local/bin/containeropsd --healthcheck" in c for c in rb_execs)
+                self.assertEqual(has_hc, expect_hc, f"{label}: {rb_execs}")
+                if not expect_hc:
+                    self.assertTrue(any("CONTAINEROPS_SOCKET" in c for c in rb_execs), rb_execs)
+
+    def test_prepare_containerops_install_and_update_full_gid_sync(self):
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="wdsp-prep-") as sdir:
+            sdir_p = Path(sdir)
+            sock_path = sdir_p / "docker.sock"
+            srv = socket.socket(socket.AF_UNIX)
+            srv.bind(str(sock_path))
+            self.addCleanup(srv.close)
+            expected_gid = str(os.stat(sock_path).st_gid)
+
+            # 1) prepare-containerops.sh: create missing .env atomically with 0600
+            missing_env = sdir_p / "fresh.env"
+            res = subprocess.run(
+                ["bash", str(PREPARE_CONTAINEROPS_SH), "-e", str(missing_env)],
+                env=dict(os.environ, DOCKER_HOST_SOCKET=str(sock_path)),
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertEqual(stat.S_IMODE(missing_env.stat().st_mode), 0o600)
+            self.assertEqual(missing_env.read_text(encoding="utf-8"), f"CONTAINEROPS_DOCKER_GID={expected_gid}\n")
+
+            # 2) no trailing newline + deduplicate/replace
+            no_nl_env = sdir_p / "nonl.env"
+            no_nl_env.write_text("FOO=bar", encoding="utf-8")
+            res2 = subprocess.run(
+                ["bash", str(PREPARE_CONTAINEROPS_SH), "-e", str(no_nl_env)],
+                env=dict(os.environ, DOCKER_HOST_SOCKET=str(sock_path)),
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+            self.assertEqual(no_nl_env.read_text(encoding="utf-8"), f"FOO=bar\nCONTAINEROPS_DOCKER_GID={expected_gid}\n")
+
+            dup_env = sdir_p / "dup.env"
+            dup_env.write_text("A=1\nCONTAINEROPS_DOCKER_GID=999\nCONTAINEROPS_DOCKER_GID=888\nB=2\n", encoding="utf-8")
+            res3 = subprocess.run(
+                ["bash", str(PREPARE_CONTAINEROPS_SH), "-e", str(dup_env)],
+                env=dict(os.environ, DOCKER_HOST_SOCKET=str(sock_path)),
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(res3.returncode, 0, res3.stdout + res3.stderr)
+            self.assertEqual(stat.S_IMODE(dup_env.stat().st_mode), 0o600)
+            self.assertEqual(
+                dup_env.read_text(encoding="utf-8").splitlines(),
+                ["A=1", f"CONTAINEROPS_DOCKER_GID={expected_gid}", "B=2"],
+            )
+
+            # 3) reject symlink ENV_FILE
+            sym_env = sdir_p / "sym.env"
+            sym_env.symlink_to(dup_env)
+            res4 = subprocess.run(
+                ["bash", str(PREPARE_CONTAINEROPS_SH), "-e", str(sym_env)],
+                env=dict(os.environ, DOCKER_HOST_SOCKET=str(sock_path)),
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(res4.returncode, 0)
+
+            # 4) SELinux Enforcing + Docker selinux diagnostic warning
+            stub_bin = sdir_p / "bin"
+            stub_bin.mkdir()
+            (stub_bin / "getenforce").write_text("#!/usr/bin/env bash\necho Enforcing\n", encoding="utf-8")
+            (stub_bin / "getenforce").chmod(0o755)
+            (stub_bin / "docker").write_text("#!/usr/bin/env bash\necho '[\"name=seccomp\",\"name=selinux\"]'\n", encoding="utf-8")
+            (stub_bin / "docker").chmod(0o755)
+            res5 = subprocess.run(
+                ["bash", str(PREPARE_CONTAINEROPS_SH)],
+                env=dict(
+                    os.environ,
+                    PATH=str(stub_bin) + os.pathsep + os.environ["PATH"],
+                    DOCKER_HOST_SOCKET=str(sock_path),
+                ),
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(res5.returncode, 0, res5.stdout + res5.stderr)
+            self.assertEqual(res5.stdout.strip(), f"CONTAINEROPS_DOCKER_GID={expected_gid}")
+            self.assertIn("SELinux", res5.stderr)
+
+            # 5) install.sh unconditionally syncs GID even with --reuse-env; update-full.sh syncs in stage_release
+            install_src = INSTALL_SH.read_text(encoding="utf-8")
+            self.assertNotIn('if [[ "$REUSE_ENV" != "true" ]] || ! grep -q \'^CONTAINEROPS_DOCKER_GID=\'', install_src)
+            self.assertIn('DOCKER_SOCK_PATH="${DOCKER_HOST_SOCKET:-/var/run/docker.sock}"', install_src)
+            self.assertIn('bash "$SCRIPT_DIR/prepare-containerops.sh" -e "$JZ_ENV_FILE"', install_src)
+
+            uf_src = UPDATE_FULL_SH.read_text(encoding="utf-8")
+            stage_start = uf_src.index("stage_release() {")
+            digest_start = uf_src.index("LOGIN_DIGEST=\"$(python3", stage_start)
+            stage_block = uf_src[stage_start:digest_start]
+            self.assertIn('bash "$NEW_RELEASE/ops/install/prepare-containerops.sh" -e "$NEW_RELEASE/.env"', stage_block)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -976,28 +978,138 @@ func TestStage7AuditVerify(t *testing.T) {
 
 // ---------- 13. 用量 ----------
 
-// TestStage7UsageOverview 对话后今日 Token/调用数 > 0。
+// TestStage7UsageOverview 验证真实大模型调用与降级/跳过场景下的用量、消息与审计记账口径：
+// 1. 模型不可达降级与问候跳过（skipLLMCompose=true）均不写 ai_usage_records，overview/by-user 保持 0；
+// 2. 真实成功调用按模型返回的真实 usage 与单价记账；
+// 3. 上游省略 usage 时计 1 次调用但令牌与成本记 0（不回退估算）。
 func TestStage7UsageOverview(t *testing.T) {
 	env := setupTestEnv(t)
 	env.s7SetupLLM(t)
 	cookies, csrf := env.s5Login(t, "s7use", "SECURITY_ADMIN")
-
-	sid := s7CreateSession(t, env, cookies, csrf, "用量测试会话")
-	s7SendMessage(t, env, sid, "请分析最近的安全事件分布", cookies, csrf)
-
-	// 000100 后 ai.usage.read 归系统管理员（安全管理员已交出）
 	usageCookies, _ := env.s5Login(t, "s7use2", "SYSTEM_ADMIN")
-	result := s5OK(t, env.get(t, "/api/v1/ai/usage/overview", usageCookies), "usage overview")
+
+	// 1. 模型不可达降级 → 0 模型调用、0 Token、by-user 为空；ai_messages/ai_audit_records Token 为 0
+	sidDegraded := s7CreateSession(t, env, cookies, csrf, "降级用量测试会话")
+	s7SendMessage(t, env, sidDegraded, "请分析最近的安全事件分布", cookies, csrf)
+
+	result := s5OK(t, env.get(t, "/api/v1/ai/usage/overview", usageCookies), "usage overview degraded")
 	usage := s5Obj(t, result, "usage")
-	if s5Num(t, usage, "today_model_calls") < 1 {
-		t.Errorf("today_model_calls = %v", usage["today_model_calls"])
+	if s5Num(t, usage, "today_model_calls") != 0 || s5Num(t, usage, "today_input_tokens") != 0 || s5Num(t, usage, "today_output_tokens") != 0 {
+		t.Fatalf("degraded usage must be 0, got %+v", usage)
 	}
-	if s5Num(t, usage, "today_input_tokens") <= 0 || s5Num(t, usage, "today_output_tokens") <= 0 {
-		t.Errorf("tokens = %+v", usage)
+	result = s5OK(t, env.get(t, "/api/v1/ai/usage/by-user", usageCookies), "usage by user degraded")
+	if items, _ := result.Data["items"].([]interface{}); len(items) != 0 {
+		t.Fatalf("degraded usage by-user must be empty, got %+v", items)
 	}
-	result = s5OK(t, env.get(t, "/api/v1/ai/usage/by-user", usageCookies), "usage by user")
-	if items, _ := result.Data["items"].([]interface{}); len(items) < 1 {
-		t.Errorf("usage by-user empty")
+
+	ctx := context.Background()
+	var nonZeroMsgTokens, msgModelCount, ctxTokens int
+	if err := env.db.QueryRow(ctx, `
+SELECT count(*) FILTER (WHERE input_tokens > 0 OR output_tokens > 0),
+       count(*) FILTER (WHERE model_id IS NOT NULL)
+FROM ai_messages WHERE session_id = $1`, sidDegraded).Scan(&nonZeroMsgTokens, &msgModelCount); err != nil {
+		t.Fatalf("query degraded ai_messages: %v", err)
+	}
+	if nonZeroMsgTokens != 0 || msgModelCount != 0 {
+		t.Fatalf("degraded ai_messages must have 0 tokens and NULL model_id, got nonZero=%d model=%d", nonZeroMsgTokens, msgModelCount)
+	}
+	if err := env.db.QueryRow(ctx, `SELECT context_token_count FROM ai_sessions WHERE id = $1`, sidDegraded).Scan(&ctxTokens); err != nil {
+		t.Fatalf("query degraded context_token_count: %v", err)
+	}
+	if ctxTokens <= 0 {
+		t.Fatalf("degraded context_token_count must stay > 0 for MaybeCompress, got %d", ctxTokens)
+	}
+	var auditIn, auditOut int
+	var auditModel, auditTaskType string
+	if err := env.db.QueryRow(ctx, `
+SELECT input_tokens, output_tokens, model_code, task_type
+FROM ai_audit_records WHERE session_id = $1 AND action = 'chat' ORDER BY occurred_at DESC LIMIT 1`, sidDegraded).
+		Scan(&auditIn, &auditOut, &auditModel, &auditTaskType); err != nil {
+		t.Fatalf("query degraded ai_audit_records: %v", err)
+	}
+	if auditIn != 0 || auditOut != 0 || auditModel != "" || auditTaskType == "" {
+		t.Fatalf("degraded audit mismatch: in=%d out=%d model=%q task_type=%q", auditIn, auditOut, auditModel, auditTaskType)
+	}
+
+	// 2. 配置可控 mock LLM（支持分别返回真实 usage 与省略 usage），先验证问候语 skipLLMCompose=true 不计调用
+	var omitUsage bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]interface{}{
+			"choices": []map[string]interface{}{{
+				"message":       map[string]string{"content": "安全事件分布总结。"},
+				"finish_reason": "stop",
+			}},
+		}
+		if !omitUsage {
+			resp["usage"] = map[string]int{"prompt_tokens": 120, "completion_tokens": 45}
+		}
+		out, _ := json.Marshal(resp)
+		_, _ = w.Write(out)
+	}))
+	defer srv.Close()
+
+	if _, err := env.db.Exec(ctx,
+		`UPDATE ai_model_providers SET base_url=$1, canonical_origin=$1, allowed_targets=ARRAY['127.0.0.1/32']`, srv.URL); err != nil {
+		t.Fatalf("point provider to mock llm: %v", err)
+	}
+	if _, err := env.db.Exec(ctx,
+		`UPDATE ai_models SET cost_input_unit=0.5, cost_output_unit=1.0 WHERE model_code='qwen2.5:3b'`); err != nil {
+		t.Fatalf("set mock model unit cost: %v", err)
+	}
+	sysCookies, sysCSRF := env.s5Login(t, "s7use_sys", "SYSTEM_ADMIN")
+	s5OK(t, env.do(t, http.MethodPut, "/api/v1/ai/models/routes",
+		`{"simple":"qwen2.5:3b","standard":"qwen2.5:3b","high":"qwen2.5:3b"}`, sysCookies, sysCSRF), "reload routes with mock llm")
+
+	sidGreeting := s7CreateSession(t, env, cookies, csrf, "问候跳过用量测试会话")
+	s7SendMessage(t, env, sidGreeting, "你好", cookies, csrf)
+
+	result = s5OK(t, env.get(t, "/api/v1/ai/usage/overview", usageCookies), "usage overview after greeting")
+	usage = s5Obj(t, result, "usage")
+	if s5Num(t, usage, "today_model_calls") != 0 || s5Num(t, usage, "today_input_tokens") != 0 || s5Num(t, usage, "today_output_tokens") != 0 {
+		t.Fatalf("greeting skipLLMCompose usage must be 0, got %+v", usage)
+	}
+
+	// 3. 真实调用成功且返回 usage(120, 45) → 计 1 次调用、真实令牌与成本
+	sidReal := s7CreateSession(t, env, cookies, csrf, "真实用量测试会话")
+	s7SendMessage(t, env, sidReal, "请分析最近的安全事件分布", cookies, csrf)
+
+	result = s5OK(t, env.get(t, "/api/v1/ai/usage/overview", usageCookies), "usage overview after real call")
+	usage = s5Obj(t, result, "usage")
+	if s5Num(t, usage, "today_model_calls") != 1 || s5Num(t, usage, "today_input_tokens") != 120 || s5Num(t, usage, "today_output_tokens") != 45 {
+		t.Fatalf("real usage mismatch: %+v", usage)
+	}
+	wantCost := 0.12*0.5 + 0.045*1.0 // 0.105
+	if gotCost := s5Num(t, usage, "today_cost"); math.Abs(gotCost-wantCost) > 1e-6 {
+		t.Fatalf("today_cost = %v, want %v", gotCost, wantCost)
+	}
+	result = s5OK(t, env.get(t, "/api/v1/ai/usage/by-user", usageCookies), "usage by user after real call")
+	items, _ := result.Data["items"].([]interface{})
+	if len(items) != 1 {
+		t.Fatalf("usage by-user len = %d, want 1", len(items))
+	}
+	row := items[0].(map[string]interface{})
+	if row["username"] != "s7use" || row["model_calls"] != float64(1) || row["input_tokens"] != float64(120) || row["output_tokens"] != float64(45) {
+		t.Fatalf("by-user row mismatch: %+v", row)
+	}
+	if err := env.db.QueryRow(ctx, `
+SELECT input_tokens, output_tokens, model_code
+FROM ai_audit_records WHERE session_id = $1 AND action = 'chat' ORDER BY occurred_at DESC LIMIT 1`, sidReal).
+		Scan(&auditIn, &auditOut, &auditModel); err != nil {
+		t.Fatalf("query real ai_audit_records: %v", err)
+	}
+	if auditIn != 120 || auditOut != 45 || auditModel != "qwen2.5:3b" {
+		t.Fatalf("real audit mismatch: in=%d out=%d model=%q", auditIn, auditOut, auditModel)
+	}
+
+	// 4. 上游响应省略 usage → 计第 2 次调用，但令牌不增加（记 0，不估算）
+	omitUsage = true
+	s7SendMessage(t, env, sidReal, "请分析最近的安全事件分布", cookies, csrf)
+
+	result = s5OK(t, env.get(t, "/api/v1/ai/usage/overview", usageCookies), "usage overview after no-usage call")
+	usage = s5Obj(t, result, "usage")
+	if s5Num(t, usage, "today_model_calls") != 2 || s5Num(t, usage, "today_input_tokens") != 120 || s5Num(t, usage, "today_output_tokens") != 45 {
+		t.Fatalf("omitted usage must increment calls to 2 without estimating tokens: %+v", usage)
 	}
 }
 
@@ -1041,10 +1153,26 @@ func TestStage7Evaluation(t *testing.T) {
 		t.Errorf("run total/score = %+v", run)
 	}
 
-	// 运行记录含 score
+	// 运行记录含 score、set_code、set_name
 	page := s7Page(t, env.get(t, "/api/v1/ai/evaluation-runs", cookies), "list eval runs")
 	if page.Data.Total < 1 || page.Data.Items[0]["score"] == nil {
 		t.Errorf("eval runs = %+v", page.Data)
+	}
+	firstRun := page.Data.Items[0]
+	if firstRun["set_code"] != code || firstRun["set_name"] != "T7评估集" {
+		t.Errorf("eval run set_code/set_name = %v / %v, want %s / T7评估集", firstRun["set_code"], firstRun["set_name"], code)
+	}
+	runID, _ := firstRun["id"].(string)
+	if runID == "" {
+		t.Fatalf("eval run id missing: %+v", firstRun)
+	}
+	detailResp := s5OK(t, env.get(t, "/api/v1/ai/evaluations/"+runID, cookies), "get eval run detail")
+	detailRun := s5Obj(t, detailResp, "run")
+	if detailRun["set_code"] != code || detailRun["set_name"] != "T7评估集" {
+		t.Errorf("eval run detail set_code/set_name = %v / %v, want %s / T7评估集", detailRun["set_code"], detailRun["set_name"], code)
+	}
+	if detailRun["details"] == nil {
+		t.Errorf("eval run detail missing details: %+v", detailRun)
 	}
 }
 

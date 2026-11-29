@@ -78,6 +78,7 @@ build_image jiuzhang-mirrorcap gateway/images/mirrorcap/Dockerfile gateway
 build_image jiuzhang-tproxyd gateway/images/tproxyd/Dockerfile gateway
 build_image jiuzhang-havipd gateway/images/havipd/Dockerfile gateway
 build_image jiuzhang-hasyncd gateway/images/hasyncd/Dockerfile gateway
+build_image jiuzhang-xdpguard gateway/images/xdpguard/Dockerfile gateway
 build_image jiuzhang-logrotator gateway/images/logrotator/Dockerfile gateway/images/logrotator
 build_image jiuzhang-containerops deployment/containerops/Dockerfile .
 build_image jiuzhang-pcapd gateway/images/pcapd/Dockerfile gateway
@@ -144,9 +145,9 @@ jq -e --arg version "$VERSION" --arg commit "$(git rev-parse HEAD)" --arg mode "
   (.compose_changes | type == "array") and (.host_components | type == "array") and
   .delivery_mode == $mode and .signed == $signed and .traceability.build_commit == $commit and
   .traceability.signature.key_id == "wdsp-release-ed25519-0db8c1fc0fe556fd" and
-  (.images | length) == 15 and all(.images[]; (.image | contains(":latest") | not)) and
-  ([.images[].image] | unique | length) == 15' "$ROOT_DIR/manifest.json" >/dev/null \
-  || die "manifest 的版本、提交、Web update-full 协议字段、签名状态或 15 个镜像清单不合格"
+  (.images | length) == 16 and all(.images[]; (.image | contains(":latest") | not)) and
+  ([.images[].image] | unique | length) == 16' "$ROOT_DIR/manifest.json" >/dev/null \
+  || die "manifest 的版本、提交、Web update-full 协议字段、签名状态或 16 个镜像清单不合格"
 # 验证 files_manifest_sha256 与 Go json.Marshal 紧凑序列化一致，且不含保留根文件 manifest.json/manifest.sig
 python3 - "$ROOT_DIR/manifest.json" <<'PY' || die "manifest.files_manifest_sha256 与 Go 紧凑 JSON 口径不一致"
 import hashlib, json, pathlib, re, sys
@@ -216,13 +217,23 @@ jq -e '(.services | has("pcapd") | not) and
   (.services.havipd.cap_drop == ["ALL"]) and
   (.services.havipd.cap_add | sort == (["NET_ADMIN", "NET_BROADCAST", "NET_RAW"] | sort)) and
   ((.services.havipd.security_opt // []) | index("no-new-privileges:true") != null) and
+  (.services.xdpguard.network_mode == "host") and
+  (.services.xdpguard.user == "0:0") and
+  (.services.xdpguard.read_only == true) and
+  (.services.xdpguard.cap_drop == ["ALL"]) and
+  (.services.xdpguard.cap_add | sort == (["BPF", "NET_ADMIN", "SETUID", "SETGID", "SETPCAP"] | sort)) and
+  ((.services.xdpguard.security_opt // []) | index("no-new-privileges:true") != null) and
+  (.services.xdpguard.ulimits.memlock.soft == -1 and .services.xdpguard.ulimits.memlock.hard == -1) and
+  (.services.xdpguard.environment.XDPGUARD_DROP_PRIVS == "1") and
+  (.services.xdpguard.environment.XDPGUARD_SOCKET == "/var/run/caddy/sidecars/xdpguard.sock") and
+  any(.services.xdpguard.volumes[]?; .source == "gateway-admin" and .target == "/var/run/caddy" and (.read_only // false) == false) and
   (.services.api.environment.REPORT_FONT_PATH == "/app/assets/fonts/NotoSansCJKsc-VF.ttf") and
   any(.services.api.volumes[]?; .source == "gateway-certs" and .target == "/app/runtime/certificates") and
   any(.services.gateway.volumes[]?; .source == "gateway-certs" and .target == "/etc/caddy/certs" and .read_only == true) and
   any(.services.api.volumes[]?; .source == "gateway-rules" and .target == "/app/runtime/rules" and (.read_only // false) == false) and
   any(.services.gateway.volumes[]?; .source == "gateway-rules" and .target == "/etc/caddy/rules" and .read_only == true) and
   any(.services.mirrorcap.volumes[]?; .source == "gateway-rules" and .target == "/etc/caddy/rules" and .read_only == true)' <<<"$COMPOSE_JSON" >/dev/null \
-  || die "交付 Compose 的低端口、REPORT_FONT_PATH、证书/规则卷下发、sidecar、mirrorcap、tproxyd、havipd 或默认关闭 hasyncd/PCAP 契约不合格"
+  || die "交付 Compose 的低端口、REPORT_FONT_PATH、证书/规则卷下发、sidecar、mirrorcap、tproxyd、havipd、xdpguard 或默认关闭 hasyncd/PCAP 契约不合格"
 COMPOSE_HASYNC_JSON="$(POSTGRES_PASSWORD=verify-only VALKEY_PASSWORD=verify-only JIUZHANG_MASTER_KEY=verify-only \
   docker compose -f "$ROOT_DIR/docker-compose.yml" --profile ha-sync --env-file /dev/null config --format json)" \
   || die "交付 Compose（ha-sync profile）无法渲染"
@@ -242,5 +253,5 @@ log_info "完整升级介质已校验: ${ARCHIVE}（${SIZE} 字节）"
 if [[ "$DEVELOPMENT" == true ]]; then
   log_warn "development 未签名产物只用于本地验证，不能用于正式升级"
 else
-  log_info "生产签名、别名摘要、15 镜像、交付 Compose、清单及扫描均通过；目标 Linux 升级/回滚与外部访问仍须单独验收"
+  log_info "生产签名、别名摘要、16 镜像、交付 Compose、清单及扫描均通过；目标 Linux 升级/回滚与外部访问仍须单独验收"
 fi

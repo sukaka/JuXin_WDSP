@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -142,4 +144,38 @@ func TestRequireAnyPermBigScreenIsolation(t *testing.T) {
 	if code := runReq(runtimeOverviewGate, "audits.read"); code != http.StatusForbidden {
 		t.Errorf("audits.read on runtime-overview = %d, want 403", code)
 	}
+}
+
+func TestResolveDeliveryRepoRoot(t *testing.T) {
+	t.Run("DELIVERY_REPO_ROOT env takes precedence", func(t *testing.T) {
+		t.Setenv("DELIVERY_REPO_ROOT", "  /custom/repo-root  ")
+		if got := resolveDeliveryRepoRoot(); got != "/custom/repo-root" {
+			t.Fatalf("resolveDeliveryRepoRoot() = %q, want /custom/repo-root", got)
+		}
+	})
+
+	t.Run("falls back to dot when compliance or docs dir exists in cwd", func(t *testing.T) {
+		t.Setenv("DELIVERY_REPO_ROOT", "")
+		if _, err := os.Stat("/app/compliance"); err == nil {
+			t.Skip("host has /app/compliance")
+		}
+		if _, err := os.Stat("/app/docs"); err == nil {
+			t.Skip("host has /app/docs")
+		}
+		tmp := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(tmp, "compliance"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+		if err := os.Chdir(tmp); err != nil {
+			t.Fatal(err)
+		}
+		if got := resolveDeliveryRepoRoot(); got != "." {
+			t.Fatalf("resolveDeliveryRepoRoot() = %q, want .", got)
+		}
+	})
 }

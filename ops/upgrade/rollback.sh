@@ -473,8 +473,16 @@ while (( SECONDS < end )); do
       tproxyd) timeout 8 docker exec "$id" /usr/local/bin/tproxyd --healthcheck || { ready=false; break; } ;;
       havipd) timeout 8 docker exec "$id" /usr/local/bin/havipd --healthcheck || { ready=false; break; } ;;
       hasyncd) timeout 8 docker exec "$id" /usr/local/bin/hasyncd --healthcheck || { ready=false; break; } ;;
+      xdpguard) timeout 8 docker exec "$id" /usr/local/bin/xdpguard --healthcheck || { ready=false; break; } ;;
       logrotator) timeout 8 docker exec "$id" kill -0 1 || { ready=false; break; } ;;
-      containerops) timeout 8 docker exec "$id" sh -ec 'test -S "${CONTAINEROPS_SOCKET:-/run/containerops/containerops.sock}"' || { ready=false; break; } ;;
+      containerops)
+        co_hc_test="$(timeout 5 docker inspect --format '{{json .Config.Healthcheck.Test}}' "$id" 2>/dev/null || true)"
+        if [[ "$co_hc_test" == *"--healthcheck"* ]]; then
+          timeout 8 docker exec "$id" /usr/local/bin/containeropsd --healthcheck || { ready=false; break; }
+        else
+          timeout 8 docker exec "$id" sh -ec 'test -S "${CONTAINEROPS_SOCKET:-/run/containerops/containerops.sock}"' || { ready=false; break; }
+        fi
+        ;;
       pcapd) timeout 8 docker exec "$id" kill -0 1 || { ready=false; break; } ;;
     esac
   done

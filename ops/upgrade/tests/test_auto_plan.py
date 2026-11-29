@@ -65,7 +65,7 @@ class AutoPlanTest(unittest.TestCase):
     def test_shared_module_metadata(self):
         self.write('gateway/dynamic_security/go.mod', 'module example')
         self.assertIn(
-            'auto 识别组件: api containerops gateway hasyncd havipd mirrorcap netmgrd pcapd tproxyd',
+            'auto 识别组件: api containerops gateway hasyncd havipd mirrorcap netmgrd pcapd tproxyd xdpguard',
             self.plan(),
         )
 
@@ -102,6 +102,15 @@ class AutoPlanTest(unittest.TestCase):
         self.git('clean', '-fdq')
         self.write('gateway/pcapcapture/cap.go', 'new')
         self.assertIn('auto 识别组件: pcapd', self.plan())
+        self.git('clean', '-fdq')
+        self.write('gateway/xdpguard/server.go', 'new')
+        self.assertIn('auto 识别组件: xdpguard', self.plan())
+        self.git('clean', '-fdq')
+        self.write('gateway/cmd/xdpguard/main.go', 'new')
+        self.assertIn('auto 识别组件: xdpguard', self.plan())
+        self.git('clean', '-fdq')
+        self.write('gateway/images/xdpguard/Dockerfile', 'FROM alpine')
+        self.assertIn('auto 识别组件: xdpguard', self.plan())
 
     def test_test_only_changes_do_not_trigger_image_build(self):
         self.write('server/internal/users/store_test.go', 'package users')

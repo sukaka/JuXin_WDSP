@@ -35,16 +35,30 @@
 
 ---
 
-## 4. 无特权容器环境行为（优雅回退）
+## 4. Docker Compose 容器化 Sidecar 部署（方案 A，默认交付形态）
 
-在默认 Docker Compose 无特权容器（无 `CAP_BPF`/`CAP_NET_ADMIN`、无宿主机物理网卡命名空间）或未部署 `jiuzhang-xdpguard.service` 的环境中：
+离线安装包与全量升级包默认包含 `jiuzhang-xdpguard` 容器化 Sidecar（`gateway/images/xdpguard/Dockerfile`）：
 
-- 管理后端探测 `/var/run/caddy/sidecars/xdpguard.sock` 会如实返回 `available=false`、`status="unavailable"`、`mode="fallback_userspace"`、`kernel_attached=false`，绝不伪造在线状态。
-- 若守护进程已启动但缺少内核权限，同步请求将触发 Fail-Open，如实返回 `status="degraded"`、`mode="fallback_userspace"`、`kernel_attached=false` 与真实内核错误信息，原有用户态访问控制/CC/WAF 持续正常工作。
+1. **最小特权边界与启动降权**：
+   - Compose 使用 `network_mode: host`、`read_only: true`、`cap_drop: [ALL]`、`cap_add: [BPF, NET_ADMIN, SETUID, SETGID, SETPCAP]`、`security_opt: [no-new-privileges:true]`、`ulimits.memlock: -1` 与共享卷 `gateway-admin:/var/run/caddy`。
+   - 进程以 `user: "0:0"` 启动并置 `XDPGUARD_DROP_PRIVS=1`，启动后立即按最小能力集降权至 `1000:1000` 并仅保留实际拥有的 `{CAP_BPF, CAP_NET_ADMIN}` ambient 能力集再 `exec` 自身。
+   - 若宿主机/Docker 环境缺少 `CAP_BPF`/`CAP_NET_ADMIN` 或默认 seccomp 拦截 `bpf()`，守护进程仍按 **Fail-Open** 降权至 `1000:1000` 运行并监听 `/var/run/caddy/sidecars/xdpguard.sock`（`0770` 目录、`0660` socket），以 `status="ok", mode="fallback_userspace"` 响应空转，同步开启时如实返回内核错误而不影响业务流量（严禁放开 `privileged` 或 `seccomp:unconfined`）。
+2. **默认安全空转与健康探针**：
+   - 未在控制台启用前默认 `enabled=false` 安全空转，不向任何网卡挂载 XDP；
+   - `HEALTHCHECK` 与 `check.sh`/`apply.sh` 执行 `/usr/local/bin/xdpguard --healthcheck`（先清空权限降权至 `1000:1000`，再经 Unix Socket 请求 `GET http://unix/healthz`，校验 `status` 为 `ok` 或 `degraded`）。
+3. **单网卡云主机与管理口隔离注意事项**：
+   - 多网口宿主机务必在 `.env` 配置 `XDPGUARD_EXCLUDE_INTERFACES=eno1,ens3f1`（排除 SSH/管理/心跳口）；
+   - **单网卡云主机（如仅有 `eth0`）**：开启前务必确认运维 IP 已加入 `protected_addresses` 或仅依赖全局黑名单，禁止把宽网段/自身管理 IP 加入黑名单；一旦发生异常，可通过控制台关闭开关触发自动卸载，或在宿主机执行 `ip link set dev <nic> xdp off` 秒级摘除。
 
 ---
 
-## 5. Systemd 部署步骤（生产裸机网关）
+## 5. 裸机与 Systemd 部署步骤
+
+### 5.1 裸机集成安装包（推荐）
+
+`ops/baremetal/build-binaries.sh`、`ops/baremetal/assemble.sh` 与 `ops/baremetal/package/install.sh` 已内置 `bin/xdpguard` 与 `jiuzhang-xdpguard.service`（`User=__USER__`、`UMask=0007`、`AmbientCapabilities=CAP_BPF CAP_NET_ADMIN`、`LimitMEMLOCK=infinity`），并在 `install.sh` 自动建立 `/var/run/caddy/sidecars -> <安装根>/data/run/caddy/sidecars` 兼容软链及 `/etc/tmpfiles.d/jiuzhang.conf` 持久化，安装后无需手工创建目录。
+
+### 5.2 独立手工 Systemd 部署（自定义环境）
 
 1. **构建并安装静态二进制**（支持 `amd64` / `arm64`，零 CGO）：
 

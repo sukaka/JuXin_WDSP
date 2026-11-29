@@ -80,8 +80,8 @@ usage() {
   arm64   ARM64
 
 包内：
-  images/             docker save 的 server/gateway/web/logrotator/netmgrd/mirrorcap/tproxyd/havipd/hasyncd/containerops/pcapd/postgres/valkey
-                      及 APM 数据面镜像 clickhouse/opentelemetry-collector-contrib（共 15 个）
+  images/             docker save 的 server/gateway/web/logrotator/netmgrd/mirrorcap/tproxyd/havipd/hasyncd/xdpguard/containerops/pcapd/postgres/valkey
+                      及 APM 数据面镜像 clickhouse/opentelemetry-collector-contrib（共 16 个）
   gateway-linux-<arch>.tar.gz  裸机网关包（caddy 二进制 + sha256sums + VERSION + rules +
                       blockpage + bootstrap + unit + 安装/验收脚本）
   gateway/            生产 compose gateway 服务挂载源（rules/bootstrap Caddyfile/blockpage）
@@ -122,7 +122,7 @@ usage() {
   ops/offline-package/build-all.sh -v 2.0.0
 
 前置条件:
-  - 本机已按目标架构构建 jiuzhang-server/gateway/web/logrotator/netmgrd/mirrorcap/tproxyd/havipd/hasyncd/pcapd/containerops:{version}
+  - 本机已按目标架构构建 jiuzhang-server/gateway/web/logrotator/netmgrd/mirrorcap/tproxyd/havipd/hasyncd/xdpguard/pcapd/containerops:{version}
     （docker buildx build --platform linux/{arch}；containerops 用 -f deployment/containerops/Dockerfile，上下文=仓库根）
   - 已生成 docs/SBOM.spdx.json / docs/SBOM.cyclonedx.json（可选但建议）
 
@@ -262,6 +262,7 @@ MIRRORCAP_IMAGE="jiuzhang-mirrorcap:$VERSION"
 TPROXYD_IMAGE="jiuzhang-tproxyd:$VERSION"
 HAVIPD_IMAGE="jiuzhang-havipd:$VERSION"
 HASYNCD_IMAGE="jiuzhang-hasyncd:$VERSION"
+XDPGUARD_IMAGE="jiuzhang-xdpguard:$VERSION"
 PCAPD_IMAGE="jiuzhang-pcapd:$VERSION"
 # 容器运维 sidecar（本地构建镜像；唯一挂载 docker.sock 的组件，构建上下文=仓库根，
 # Dockerfile 为 deployment/containerops/Dockerfile，基础镜像 digest 在其文件内锁定）
@@ -306,7 +307,7 @@ if [[ "$SKIP_IMAGES" != "true" ]]; then
       docker pull --platform "linux/${ARCH}" "$img" || die "拉取失败: $img"
     fi
   done
-  for img in "$SERVER_IMAGE" "$GATEWAY_IMAGE" "$WEB_IMAGE" "$LOGROTATOR_IMAGE" "$NETMGRD_IMAGE" "$MIRRORCAP_IMAGE" "$TPROXYD_IMAGE" "$HAVIPD_IMAGE" "$HASYNCD_IMAGE" "$PCAPD_IMAGE" "$CONTAINEROPS_IMAGE"; do
+  for img in "$SERVER_IMAGE" "$GATEWAY_IMAGE" "$WEB_IMAGE" "$LOGROTATOR_IMAGE" "$NETMGRD_IMAGE" "$MIRRORCAP_IMAGE" "$TPROXYD_IMAGE" "$HAVIPD_IMAGE" "$HASYNCD_IMAGE" "$XDPGUARD_IMAGE" "$PCAPD_IMAGE" "$CONTAINEROPS_IMAGE"; do
     docker image inspect "$img" >/dev/null 2>&1 \
       || die "镜像不存在: ${img}（请先用 docker buildx build --platform linux/${ARCH} 构建）"
   done
@@ -323,6 +324,7 @@ if [[ "$SKIP_IMAGES" != "true" ]]; then
   check_image_arch "$TPROXYD_IMAGE" "请构建 gateway/images/tproxyd/Dockerfile"
   check_image_arch "$HAVIPD_IMAGE" "请构建 gateway/images/havipd/Dockerfile"
   check_image_arch "$HASYNCD_IMAGE" "请构建 gateway/images/hasyncd/Dockerfile"
+  check_image_arch "$XDPGUARD_IMAGE" "请构建 gateway/images/xdpguard/Dockerfile"
   check_image_arch "$PCAPD_IMAGE" "请构建 gateway/images/pcapd/Dockerfile"
   check_image_arch "$CONTAINEROPS_IMAGE" "请用 docker buildx build --platform linux/${ARCH} -f deployment/containerops/Dockerfile -t ${CONTAINEROPS_IMAGE} . 重新构建"
 fi
@@ -379,6 +381,7 @@ if [[ "$SKIP_IMAGES" != "true" ]]; then
   save_image TPROXYD_IMAGE "$pkg_dir/images/jiuzhang-tproxyd.tar"
   save_image HAVIPD_IMAGE "$pkg_dir/images/jiuzhang-havipd.tar"
   save_image HASYNCD_IMAGE "$pkg_dir/images/jiuzhang-hasyncd.tar"
+  save_image XDPGUARD_IMAGE "$pkg_dir/images/jiuzhang-xdpguard.tar"
   save_image PCAPD_IMAGE "$pkg_dir/images/jiuzhang-pcapd.tar"
   save_image CONTAINEROPS_IMAGE "$pkg_dir/images/jiuzhang-containerops.tar"
   save_image POSTGRES_IMAGE "$pkg_dir/images/postgres.tar"
@@ -387,7 +390,7 @@ if [[ "$SKIP_IMAGES" != "true" ]]; then
   save_image OTEL_COLLECTOR_IMAGE "$pkg_dir/images/opentelemetry-collector-contrib.tar"
 fi
 if [[ "$RUNTIME_ONLY" != "true" || "$SKIP_IMAGES" == "true" ]]; then
-for img in "$SERVER_IMAGE" "$GATEWAY_IMAGE" "$WEB_IMAGE" "$LOGROTATOR_IMAGE" "$NETMGRD_IMAGE" "$MIRRORCAP_IMAGE" "$TPROXYD_IMAGE" "$HAVIPD_IMAGE" "$HASYNCD_IMAGE" "$PCAPD_IMAGE" "$CONTAINEROPS_IMAGE" "$POSTGRES_IMAGE" "$VALKEY_IMAGE" "$CLICKHOUSE_IMAGE" "$OTEL_COLLECTOR_IMAGE"; do
+for img in "$SERVER_IMAGE" "$GATEWAY_IMAGE" "$WEB_IMAGE" "$LOGROTATOR_IMAGE" "$NETMGRD_IMAGE" "$MIRRORCAP_IMAGE" "$TPROXYD_IMAGE" "$HAVIPD_IMAGE" "$HASYNCD_IMAGE" "$XDPGUARD_IMAGE" "$PCAPD_IMAGE" "$CONTAINEROPS_IMAGE" "$POSTGRES_IMAGE" "$VALKEY_IMAGE" "$CLICKHOUSE_IMAGE" "$OTEL_COLLECTOR_IMAGE"; do
   if [[ "$SKIP_IMAGES" != "true" ]]; then
     digest="$(docker image inspect --platform "linux/${ARCH}" "$img" --format '{{.Id}}' 2>/dev/null || docker image inspect "$img" --format '{{.Id}}')"
   else
@@ -611,7 +614,7 @@ services:
       GATEWAY_RULES_ROOT: /etc/caddy/rules
       WAF_RULEPACK_RETENTION: \${WAF_RULEPACK_RETENTION:-5}
       # 防护规则库元数据同步兜底目录（未启用版本化存储时兼容回退）
-      WAF_CRS_DIR: /etc/caddy/rules/crs/rules
+      WAF_CRS_DIR: /app/gateway/rules/crs/rules
       WAF_CRS_VERSION: 4.28.0
       # 产品线（由打包写入，安装时可被 .env 覆盖）
       PRODUCT_EDITION: \${PRODUCT_EDITION:-${PRODUCT}}
@@ -878,6 +881,34 @@ services:
     depends_on:
       gateway: {condition: service_started}
 
+  # 内核 XDP 加速与热路径同步 sidecar（xdpguard）：
+  # 默认随栈启动并空转（fallback_userspace）；启用策略后对物理业务网卡挂载 XDP。
+  # 以 root 启动后经 XDPGUARD_DROP_PRIVS=1 立即降权为 1000:1000 并仅保留 ambient {CAP_BPF, CAP_NET_ADMIN}。
+  xdpguard:
+    image: $XDPGUARD_IMAGE
+    container_name: jiuzhang-xdpguard
+    restart: unless-stopped
+    network_mode: host
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [BPF, NET_ADMIN, SETUID, SETGID, SETPCAP]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:size=8m,mode=1777"]
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    environment:
+      XDPGUARD_DROP_PRIVS: "1"
+      XDPGUARD_SOCKET: /var/run/caddy/sidecars/xdpguard.sock
+      XDPGUARD_ATTACH_MODE: \${XDPGUARD_ATTACH_MODE:-auto}
+      XDPGUARD_EXCLUDE_INTERFACES: \${XDPGUARD_EXCLUDE_INTERFACES:-}
+    volumes:
+      - gateway-admin:/var/run/caddy
+    depends_on:
+      gateway: {condition: service_started}
+
   # 高可用节点协同代理（hasyncd，可选，默认 profile 不启动，仅主备双机部署启用）：
   # 全程以非 root 1000:1000 + cap_drop: [ALL] 运行，不挂载 docker.sock；
   # 启用前需在宿主机准备 0600 共享 HMAC 密钥文件（至少 32 字节 hex），并通过 --profile ha-sync 启动。
@@ -953,7 +984,7 @@ services:
       DOCKER_HOST: unix:///var/run/docker.sock
       # 仅允许运维本 compose 项目内、且在白名单中的服务（双重校验，fail-closed）
       CONTAINEROPS_PROJECT: jiuzhang-${PRODUCT}
-      CONTAINEROPS_ALLOWED_SERVICES: api,web,gateway,postgres,valkey,logrotator,netmgrd,mirrorcap,tproxyd,havipd,hasyncd,pcapd
+      CONTAINEROPS_ALLOWED_SERVICES: api,web,gateway,postgres,valkey,logrotator,netmgrd,mirrorcap,tproxyd,havipd,hasyncd,xdpguard,pcapd
     volumes:
       # 全栈唯一 docker.sock 挂载点（安全底线；严禁复制到 api 或其他服务）
       - /var/run/docker.sock:/var/run/docker.sock

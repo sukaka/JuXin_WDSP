@@ -42,6 +42,7 @@ COMPONENT_IMAGE_PREFIX = {
     "tproxyd": "jiuzhang-tproxyd",
     "havipd": "jiuzhang-havipd",
     "hasyncd": "jiuzhang-hasyncd",
+    "xdpguard": "jiuzhang-xdpguard",
     "logrotator": "jiuzhang-logrotator",
     "containerops": "jiuzhang-containerops",
     "pcapd": "jiuzhang-pcapd",

@@ -406,11 +406,10 @@ chmod 600 "$JZ_ENV_FILE"
 log_info "已生成随机口令/主密钥，并写入产品线 PRODUCT_EDITION=${PKG_EDITION}（不回显口令）"
 pcap_configure
 fi
-if [[ -S /var/run/docker.sock && -f "$SCRIPT_DIR/prepare-containerops.sh" ]]; then
-  if [[ "$REUSE_ENV" != "true" ]] || ! grep -q '^CONTAINEROPS_DOCKER_GID=' "$JZ_ENV_FILE" 2>/dev/null; then
-    bash "$SCRIPT_DIR/prepare-containerops.sh" -e "$JZ_ENV_FILE"
-    chmod 600 "$JZ_ENV_FILE"
-  fi
+DOCKER_SOCK_PATH="${DOCKER_HOST_SOCKET:-/var/run/docker.sock}"
+if [[ -S "$DOCKER_SOCK_PATH" && -f "$SCRIPT_DIR/prepare-containerops.sh" ]]; then
+  bash "$SCRIPT_DIR/prepare-containerops.sh" -e "$JZ_ENV_FILE"
+  chmod 600 "$JZ_ENV_FILE"
 fi
 
 # ---------- 3. 采集宿主机指纹（离线授权绑定用） ----------

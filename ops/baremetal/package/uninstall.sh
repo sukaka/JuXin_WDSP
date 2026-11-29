@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 R="${INSTALL_ROOT:-${SCRIPT_DIR}}"
 R="${R%/}"
 RUN_USER="jiuzhang"
-UNIT_LIST="jiuzhang-logrotator jiuzhang-hasyncd jiuzhang-havipd jiuzhang-tproxyd jiuzhang-mirrorcap jiuzhang-netmgrd jiuzhang-web jiuzhang-api jiuzhang-gateway jiuzhang-valkey jiuzhang-postgres"
+UNIT_LIST="jiuzhang-logrotator jiuzhang-hasyncd jiuzhang-xdpguard jiuzhang-havipd jiuzhang-tproxyd jiuzhang-mirrorcap jiuzhang-netmgrd jiuzhang-web jiuzhang-api jiuzhang-gateway jiuzhang-valkey jiuzhang-postgres"
 
 PURGE=0
 ASSUME_YES=0
@@ -78,7 +78,7 @@ fi
 
 # ---------- 2. 删除单元与 tmpfiles 配置 ----------
 log_info "[2/4] 移除单元文件与 tmpfiles 配置"
-for unit in jiuzhang-postgres jiuzhang-valkey jiuzhang-gateway jiuzhang-api jiuzhang-web jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-hasyncd jiuzhang-logrotator; do
+for unit in jiuzhang-postgres jiuzhang-valkey jiuzhang-gateway jiuzhang-api jiuzhang-web jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-hasyncd jiuzhang-xdpguard jiuzhang-logrotator; do
   rm -f "/etc/systemd/system/${unit}.service"
 done
 rm -f /etc/tmpfiles.d/jiuzhang.conf /etc/modules-load.d/jiuzhang-transparent.conf
@@ -95,7 +95,8 @@ else
   LINKS="/etc/caddy/rules
 /etc/caddy/certs
 /srv/jiuzhang/blockpage.html
-/var/log/caddy"
+/var/log/caddy
+/var/run/caddy/sidecars"
 fi
 printf '%s\n' "${LINKS}" | while IFS= read -r link; do
   [[ -n "${link}" ]] || continue
@@ -114,7 +115,7 @@ printf '%s\n' "${LINKS}" | while IFS= read -r link; do
     log_info "  ${link} 非符号链接或不存在，跳过"
   fi
 done
-rmdir /etc/caddy /srv/jiuzhang 2>/dev/null || true
+rmdir /etc/caddy /srv/jiuzhang /var/run/caddy 2>/dev/null || true
 
 # ---------- 4. 数据处置 ----------
 if [[ "${PURGE}" == "1" ]]; then

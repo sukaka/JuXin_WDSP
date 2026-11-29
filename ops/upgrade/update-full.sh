@@ -245,6 +245,12 @@ PY
     sed -i 's/^GATEWAY_PUBLISH_SMOKE_ADDR=.*$/GATEWAY_PUBLISH_SMOKE_ADDR=host.docker.internal/' "$NEW_RELEASE/.env"
     log_info "已在新 release 副本中修正旧离线包的回环探针地址；原 env 未修改"
   fi
+  DOCKER_SOCK_PATH="${DOCKER_HOST_SOCKET:-/var/run/docker.sock}"
+  if [[ -S "$DOCKER_SOCK_PATH" && -f "$NEW_RELEASE/ops/install/prepare-containerops.sh" ]]; then
+    bash "$NEW_RELEASE/ops/install/prepare-containerops.sh" -e "$NEW_RELEASE/.env" \
+      || die "无法同步新 release .env 的 CONTAINEROPS_DOCKER_GID"
+    chmod 600 "$NEW_RELEASE/.env"
+  fi
   RUNTIME_REAL="$(realpath "$CURRENT_RELEASE/runtime")"
   [[ -d "$RUNTIME_REAL" ]] || die "原 runtime 真实目录不存在：$RUNTIME_REAL"
   ln -s "$RUNTIME_REAL" "$NEW_RELEASE/runtime"

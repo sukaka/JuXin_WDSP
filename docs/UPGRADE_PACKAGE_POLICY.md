@@ -64,7 +64,7 @@ WDSP_SIGNING_KEY=/path/to/ed25519-private.pem \
 ```
 
 - `--from` 缺省读取根目录 `VERSION.md` 的「当前已发布版本」；`--to` 必填且必须高于 `--from`。
-- `--components` 默认 `auto`，无需填写。支持全 9 个自研容器组件：`api`、`web`、`gateway`、`netmgrd`、`mirrorcap`、`tproxyd`、`logrotator`、`containerops`、`pcapd`（其中 `pcapd` 按 `request-pcap` profile 守卫：宿主机未运行 `pcapd` 时仅更新镜像标签，绝不擅自启动抓包）。显式清单仅作为已有基线经人工验证的兼容入口，不执行 Git 自动检测，不能证明变更已完整覆盖；日常发布不要使用。
+- `--components` 默认 `auto`，无需填写。支持全 12 个自研容器组件：`api`、`web`、`gateway`、`netmgrd`、`mirrorcap`、`tproxyd`、`havipd`、`hasyncd`、`xdpguard`、`logrotator`、`containerops`、`pcapd`（其中 `pcapd` 按 `request-pcap` profile 守卫、`hasyncd` 按 `ha-sync` profile 守卫：宿主机未运行时仅更新镜像标签，绝不擅自启动）。显式清单仅作为已有基线经人工验证的兼容入口，不执行 Git 自动检测，不能证明变更已完整覆盖；日常发布不要使用。
 - **精确 `from → to` 镜像层差量（`layer-delta`）**：
   - 指定 `--base-archive <基准离线包或历史升级包>`（或由构建脚本自动探测 `dist/` 下对应 `--from` 的基准归档，亦可本地联调用 `--base-from-docker`）后，构建脚本调用 `ops/upgrade/image-delta.py` 仅导出相对 `--from` 变化的新增层，未变的基础层（Alpine、Caddy、GeoIP、运行库等）仅以未压缩层摘要 `diff_id` 记录于 `manifest.json` 的 `images[].base_layers`。
   - 若基准归档经 `no-docs-tests-v1` 裁剪（完整离线包/`update-full`），构建脚本自动同步裁剪新镜像层，保证跨版本未变层 `diff_id` 精确匹配；若未复用任何层或节省不足 1 MiB，自动回退为完整组件镜像导出（`delivery_mode: "full"`）。
@@ -91,11 +91,14 @@ WDSP_SIGNING_KEY=/path/to/ed25519-private.pem \
 | `gateway/mirrorcap/` | `mirrorcap` + `pcapd` |
 | `gateway/cmd/mirrorcap/`、`gateway/images/mirrorcap/` | `mirrorcap` |
 | `gateway/tproxyd/`、`gateway/cmd/tproxyd/`、`gateway/images/tproxyd/` | `tproxyd` |
+| `gateway/havipd/`、`gateway/cmd/havipd/`、`gateway/images/havipd/` | `havipd` |
+| `gateway/hasyncd/`、`gateway/cmd/hasyncd/`、`gateway/images/hasyncd/` | `hasyncd` |
+| `gateway/xdpguard/`、`gateway/cmd/xdpguard/`、`gateway/images/xdpguard/` | `xdpguard` |
 | `gateway/pcapcapture/`、`gateway/cmd/pcapd/`、`gateway/images/pcapd/` | `pcapd` |
 | `gateway/images/logrotator/` | `logrotator` |
 | `gateway/dynamic_security/`、`gateway/pcapevidence/`、`gateway/go.mod`/`go.sum`、`gateway/modules/jiuzhang_guard/` 共享包 | 按 Dockerfile 实际 `COPY` 依赖图自动映射到受影响组件集合 |
 | `gateway/rules/` | `api` + `gateway` |
-| `gateway/` 其余（`gateway/havipd/` 为裸机专用跳过） | `gateway` |
+| `gateway/` 其余 | `gateway` |
 | `deployment/`（除 `containerops/Dockerfile`）、根 Compose、`ops/upgrade/upgrade-executor.sh`、`install-executor.sh`、`image-delta.py`、`wdsp-agent/`、`packaging/` | 拒绝自动打包：宿主机/Agent 变更不能靠应用镜像替换落地 |
 | `ops/` 其余、`docs/`、`test/`、`tools/`、`scripts/`、测试文件等 | 非应用运行时变更，提示跳过 |
 | 未命中任何映射的路径 | 报错并列出，需补充映射 |

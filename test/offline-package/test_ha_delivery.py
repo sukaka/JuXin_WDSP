@@ -174,7 +174,7 @@ class HaDeliveryTests(unittest.TestCase):
             pkg_root = unpacked / f"jiuzhang-wdsp-offline-{version}-amd64"
             manifest = json.loads((pkg_root / "manifest.json").read_text(encoding="utf-8"))
             images = manifest.get("images") or []
-            self.assertEqual(len(images), 15)
+            self.assertEqual(len(images), 16)
             image_refs = [item.get("image") for item in images]
             self.assertIn(f"jiuzhang-havipd:{version}", image_refs)
             self.assertIn(f"jiuzhang-hasyncd:{version}", image_refs)

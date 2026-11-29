@@ -116,6 +116,13 @@ if args[:1] == ["inspect"]:
         print(json.dumps({n: {} for n in target.get("networks", [])}))
     elif fmt == "{{json .Mounts}}":
         print(json.dumps(target.get("mounts", [])))
+    elif fmt == "{{json .Config.Healthcheck.Test}}":
+        hc = target.get("healthcheck_test")
+        if hc is None and target.get("image"):
+            img = image(target["image"])
+            if img is not None:
+                hc = img.get("healthcheck_test")
+        print(json.dumps(hc))
     else:
         image_id = target.get("image_id", target.get("image", ""))
         if fmt.endswith("{{.State.StartedAt}}"):

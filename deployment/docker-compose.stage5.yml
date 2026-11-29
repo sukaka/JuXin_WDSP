@@ -446,6 +446,46 @@ services:
       gateway:
         condition: service_started
 
+  # xdpguard 内核 XDP 加速与热路径同步 sidecar：
+  # 默认启用但未在策略启用前空转不挂载网卡（fallback_userspace）；
+  # 以 root 启动后经 XDPGUARD_DROP_PRIVS=1 立即降权至 1000:1000 并仅保留 ambient {CAP_BPF, CAP_NET_ADMIN}。
+  xdpguard:
+    image: jiuzhang-xdpguard:stage5
+    build:
+      context: ../gateway
+      dockerfile: images/xdpguard/Dockerfile
+    container_name: jiuzhang-stage5-xdpguard
+    restart: unless-stopped
+    network_mode: host
+    user: "0:0"
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - BPF
+      - NET_ADMIN
+      - SETUID
+      - SETGID
+      - SETPCAP
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    environment:
+      XDPGUARD_DROP_PRIVS: "1"
+      XDPGUARD_SOCKET: /var/run/caddy/sidecars/xdpguard.sock
+      XDPGUARD_ATTACH_MODE: ${XDPGUARD_ATTACH_MODE:-auto}
+      XDPGUARD_EXCLUDE_INTERFACES: ${XDPGUARD_EXCLUDE_INTERFACES:-}
+    volumes:
+      - stage5-gateway-admin:/var/run/caddy
+    depends_on:
+      gateway:
+        condition: service_started
+
   # hasyncd 高可用节点协同代理（可选，默认 profile 不启动，仅双机联调/主备部署启用）：
   # 非 root 1000:1000 + cap_drop ALL，不挂载 docker.sock；未配置 HASYNC_SECRET_FILE 时 fail-closed 拒绝启动。
   hasyncd:
@@ -530,7 +570,7 @@ services:
       DOCKER_HOST: unix:///var/run/docker.sock
       # 仅允许运维本 compose 项目内、且在白名单中的服务（双重校验，fail-closed）
       CONTAINEROPS_PROJECT: jiuzhang-stage5
-      CONTAINEROPS_ALLOWED_SERVICES: api,gateway,postgres,valkey,logrotator,netmgrd,mirrorcap,tproxyd,havipd,hasyncd,testorigin,ollama
+      CONTAINEROPS_ALLOWED_SERVICES: api,gateway,postgres,valkey,logrotator,netmgrd,mirrorcap,tproxyd,havipd,hasyncd,xdpguard,testorigin,ollama
     volumes:
       # 全栈唯一 docker.sock 挂载点（安全底线；严禁复制到 api 或其他服务）
       - /var/run/docker.sock:/var/run/docker.sock

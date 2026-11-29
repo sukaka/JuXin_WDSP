@@ -51,6 +51,7 @@
 | go.opentelemetry.io/otel/sdk | v1.44.0 | Apache-2.0 | TracerProvider / BatchSpanProcessor | [licenses/opentelemetry-go/](../licenses/opentelemetry-go/) |
 | go.opentelemetry.io/otel/sdk/metric | v1.44.0 | Apache-2.0 | MeterProvider + 周期导出 | [licenses/opentelemetry-go/](../licenses/opentelemetry-go/) |
 | golang.org/x/crypto | v0.54.0 | BSD-3-Clause | 密码学原语 | SBOM 收录，未单独归档 |
+| gopkg.in/yaml.v3 | v3.0.1 | MIT + Apache-2.0（双许可） | OpenAPI/Swagger/JSON Schema/Postman 规范导入 YAML 解析 | [licenses/yaml/](../licenses/yaml/) |
 | github.com/twmb/franz-go | v1.21.0 | BSD-3-Clause | API Observation Kafka 生产者/消费者客户端 | [licenses/franz-go/](../licenses/franz-go/) |
 
 ### 1.4 wdsp-agent 模块（wdsp-agent/go.mod）

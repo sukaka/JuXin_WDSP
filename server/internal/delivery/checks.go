@@ -16,6 +16,7 @@ import (
 	"github.com/jiuzhang-waf/server/internal/config"
 	"github.com/jiuzhang-waf/server/internal/runtimehealth"
 	"github.com/jiuzhang-waf/server/internal/settings"
+	"github.com/jiuzhang-waf/server/internal/wafrules"
 )
 
 // RunContext 检查执行上下文（依赖注入，单测可替换）。
@@ -29,6 +30,8 @@ type RunContext struct {
 	DataDir   string
 	RepoRoot  string
 	CachePing func(ctx context.Context) error
+	// ActiveCRSDir 返回当前生效的 CRS 规则目录、CRS 版本与规则包版本（可选）。
+	ActiveCRSDir func(ctx context.Context) (dir, version, rulePackVersion string)
 	// HTTPStatus 探测本机 HTTP 状态码（默认 httpGetStatus；测试可注入）。
 	HTTPStatus func(url string) (int, error)
 	// EnvGet 读环境变量（默认 os.Getenv；测试可注入）。
@@ -259,22 +262,55 @@ func checkConfigVersionExists(rc *RunContext) ItemResult {
 // checkWAFDetection CRS 规则目录存在且含规则文件。
 func checkWAFDetection(rc *RunContext) ItemResult {
 	c := findCheck("waf_detection")
-	dir := rc.Cfg.WAF.CRSDir
+	var configuredDir, crsVersion, rulePackVersion string
+	if rc.Cfg != nil {
+		configuredDir = rc.Cfg.WAF.CRSDir
+		crsVersion = rc.Cfg.WAF.CRSVersion
+	}
+	dir := ""
+	if rc.ActiveCRSDir != nil {
+		ctx := rc.Ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		d, v, rpv := rc.ActiveCRSDir(ctx)
+		if strings.TrimSpace(d) != "" {
+			dir = strings.TrimSpace(d)
+		}
+		if strings.TrimSpace(v) != "" {
+			crsVersion = strings.TrimSpace(v)
+		}
+		rulePackVersion = strings.TrimSpace(rpv)
+	}
+	if dir == "" {
+		dir = wafrules.ResolveCRSDir(configuredDir)
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return c.fail("CRS 规则目录不可读："+dir, nil)
+		details := map[string]interface{}{"crs_dir": dir, "crs_version": crsVersion}
+		if rulePackVersion != "" {
+			details["rule_pack_version"] = rulePackVersion
+		}
+		return c.fail("CRS 规则目录不可读："+dir, details)
 	}
 	confCount := 0
 	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".conf") {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".conf") {
 			confCount++
 		}
 	}
-	details := map[string]interface{}{"crs_dir": dir, "rule_files": confCount, "crs_version": rc.Cfg.WAF.CRSVersion}
+	details := map[string]interface{}{
+		"crs_dir":     dir,
+		"rule_files":  confCount,
+		"crs_version": crsVersion,
+	}
+	if rulePackVersion != "" {
+		details["rule_pack_version"] = rulePackVersion
+	}
 	if confCount == 0 {
 		return c.fail("CRS 目录无规则文件（*.conf）", details)
 	}
-	return c.pass(fmt.Sprintf("CRS %s 规则文件 %d 个", rc.Cfg.WAF.CRSVersion, confCount), details)
+	return c.pass(fmt.Sprintf("CRS %s 规则文件 %d 个", crsVersion, confCount), details)
 }
 
 // checkAccessControlAvailable 黑白名单/CC 策略数据表可查询。
@@ -380,40 +416,138 @@ func checkAuditChain(rc *RunContext) ItemResult {
 	return c.pass("审计哈希链完整", nil)
 }
 
-// checkThirdPartyNotices THIRD_PARTY_NOTICES.md 存在且非空。
-func checkThirdPartyNotices(rc *RunContext) ItemResult {
-	c := findCheck("third_party_notices")
-	return checkFileNonEmpty(c, filepath.Join(rc.RepoRoot, "THIRD_PARTY_NOTICES.md"))
-}
-
-// checkSBOMExists docs/SBOM.spdx.json 存在且为合法 JSON。
-func checkSBOMExists(rc *RunContext) ItemResult {
-	c := findCheck("sbom_exists")
-	p := filepath.Join(rc.RepoRoot, "docs", "SBOM.spdx.json")
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return c.fail("SBOM 文件不存在："+p, nil)
-	}
-	if len(b) == 0 || !json.Valid(b) {
-		return c.fail("SBOM 文件为空或非法 JSON", nil)
-	}
-	return c.pass("SBOM 文件存在且合法", map[string]interface{}{"path": p, "size": len(b)})
-}
-
-// checkDocsPresent 交付关键文档齐备。
-func checkDocsPresent(rc *RunContext) ItemResult {
-	c := findCheck("docs_present")
-	var missing []string
-	for _, doc := range requiredDocs {
-		info, err := os.Stat(filepath.Join(rc.RepoRoot, doc))
-		if err != nil || info.Size() == 0 {
-			missing = append(missing, doc)
+func hasSourceTree(repoRoot string) bool {
+	for _, sub := range []string{"scripts", "docs"} {
+		if info, err := os.Stat(filepath.Join(repoRoot, sub)); err == nil && info.IsDir() {
+			return true
 		}
 	}
-	if len(missing) > 0 {
-		return c.warn("缺少文档："+strings.Join(missing, "、"), map[string]interface{}{"missing": missing})
+	return false
+}
+
+func attestationPath(repoRoot string) string {
+	return filepath.Join(repoRoot, "compliance", "delivery-attestation.json")
+}
+
+// checkThirdPartyNotices THIRD_PARTY_NOTICES.md（源码态）或 compliance/THIRD_PARTY_NOTICES（运行态）存在且非空。
+func checkThirdPartyNotices(rc *RunContext) ItemResult {
+	c := findCheck("third_party_notices")
+	srcPath := filepath.Join(rc.RepoRoot, "THIRD_PARTY_NOTICES.md")
+	if info, err := os.Stat(srcPath); err == nil && !info.IsDir() {
+		return checkFileNonEmpty(c, srcPath)
 	}
-	return c.pass(fmt.Sprintf("关键文档 %d 项齐备", len(requiredDocs)), nil)
+	compPath := filepath.Join(rc.RepoRoot, "compliance", "THIRD_PARTY_NOTICES")
+	b, err := os.ReadFile(compPath)
+	if err != nil {
+		return c.fail("文件不存在："+compPath, nil)
+	}
+	if len(b) == 0 {
+		return c.fail("文件为空："+compPath, nil)
+	}
+	gotSHA := sha256Hex(b)
+	details := map[string]interface{}{"path": compPath, "size": len(b), "sha256": gotSHA, "mode": "runtime_compliance"}
+	attPath := attestationPath(rc.RepoRoot)
+	if _, statErr := os.Stat(attPath); statErr == nil {
+		att, attErr := LoadAttestation(attPath)
+		if attErr != nil {
+			return c.fail("合规证明解析失败："+attErr.Error(), map[string]interface{}{"path": compPath, "attestation": attPath})
+		}
+		if !att.ThirdPartyNotices.Present || att.ThirdPartyNotices.SHA256 == "" {
+			return c.fail("合规证明未记录第三方许可声明", map[string]interface{}{"path": compPath, "attestation": attPath})
+		}
+		if gotSHA != att.ThirdPartyNotices.SHA256 {
+			return c.fail("第三方许可声明文件 SHA-256 与合规证明不一致", map[string]interface{}{
+				"path":            compPath,
+				"expected_sha256": att.ThirdPartyNotices.SHA256,
+				"actual_sha256":   gotSHA,
+			})
+		}
+	}
+	return c.pass("文件存在且非空", details)
+}
+
+// checkSBOMExists docs/SBOM.spdx.json（源码态）或 compliance/SBOM.spdx.json（运行态）存在且为合法 JSON。
+func checkSBOMExists(rc *RunContext) ItemResult {
+	c := findCheck("sbom_exists")
+	srcPath := filepath.Join(rc.RepoRoot, "docs", "SBOM.spdx.json")
+	if _, err := os.Stat(srcPath); err == nil {
+		b, readErr := os.ReadFile(srcPath)
+		if readErr != nil {
+			return c.fail("SBOM 文件不存在："+srcPath, nil)
+		}
+		if len(b) == 0 || !json.Valid(b) {
+			return c.fail("SBOM 文件为空或非法 JSON", nil)
+		}
+		return c.pass("SBOM 文件存在且合法", map[string]interface{}{"path": srcPath, "size": len(b)})
+	}
+	compPath := filepath.Join(rc.RepoRoot, "compliance", "SBOM.spdx.json")
+	b, err := os.ReadFile(compPath)
+	if err != nil {
+		return c.fail("SBOM 文件不存在："+compPath, nil)
+	}
+	if len(b) == 0 || !json.Valid(b) {
+		return c.fail("SBOM 文件为空或非法 JSON", map[string]interface{}{"path": compPath})
+	}
+	gotSHA := sha256Hex(b)
+	details := map[string]interface{}{"path": compPath, "size": len(b), "sha256": gotSHA, "mode": "runtime_compliance"}
+	attPath := attestationPath(rc.RepoRoot)
+	if _, statErr := os.Stat(attPath); statErr == nil {
+		att, attErr := LoadAttestation(attPath)
+		if attErr != nil {
+			return c.fail("合规证明解析失败："+attErr.Error(), map[string]interface{}{"path": compPath, "attestation": attPath})
+		}
+		if !att.SBOM.Present || !att.SBOM.ValidJSON || att.SBOM.SHA256 == "" {
+			return c.fail("合规证明未记录有效 SBOM", map[string]interface{}{"path": compPath, "attestation": attPath})
+		}
+		if gotSHA != att.SBOM.SHA256 {
+			return c.fail("SBOM SHA-256 与合规证明不一致", map[string]interface{}{
+				"path":            compPath,
+				"expected_sha256": att.SBOM.SHA256,
+				"actual_sha256":   gotSHA,
+			})
+		}
+	}
+	return c.pass("SBOM 文件存在且合法", details)
+}
+
+// checkDocsPresent 交付关键文档齐备（源码态直接检查 docs/，运行态消费合规证明真实盘点结果）。
+func checkDocsPresent(rc *RunContext) ItemResult {
+	c := findCheck("docs_present")
+	if hasSourceTree(rc.RepoRoot) {
+		var missing []string
+		for _, doc := range requiredDocs {
+			info, err := os.Stat(filepath.Join(rc.RepoRoot, doc))
+			if err != nil || info.Size() == 0 {
+				missing = append(missing, doc)
+			}
+		}
+		if len(missing) > 0 {
+			return c.warn("缺少文档："+strings.Join(missing, "、"), map[string]interface{}{"missing": missing})
+		}
+		return c.pass(fmt.Sprintf("关键文档 %d 项齐备", len(requiredDocs)), nil)
+	}
+	attPath := attestationPath(rc.RepoRoot)
+	att, err := LoadAttestation(attPath)
+	if err != nil {
+		return c.warn("无源码文档目录且缺少有效合规证明（compliance/delivery-attestation.json）",
+			map[string]interface{}{"attestation": attPath})
+	}
+	details := map[string]interface{}{
+		"mode":           "runtime_attestation",
+		"present_count":  att.Docs.PresentCount,
+		"required_count": att.Docs.RequiredCount,
+	}
+	if len(att.Docs.Missing) > 0 {
+		details["missing"] = att.Docs.Missing
+	}
+	if att.Docs.RequiredCount <= 0 || len(att.Docs.Missing) > 0 || att.Docs.PresentCount < att.Docs.RequiredCount {
+		msg := "缺少文档：" + strings.Join(att.Docs.Missing, "、")
+		if len(att.Docs.Missing) == 0 {
+			msg = fmt.Sprintf("关键文档盘点不完整（%d/%d）", att.Docs.PresentCount, att.Docs.RequiredCount)
+		}
+		return c.warn(msg, details)
+	}
+	return c.pass(fmt.Sprintf("关键文档 %d 项齐备（构建期合规证明）", att.Docs.RequiredCount), details)
 }
 
 // checkVulnerabilityScan 漏洞扫描闭环（§十六「高危漏洞扫描」）：
@@ -421,51 +555,100 @@ func checkDocsPresent(rc *RunContext) ItemResult {
 //  2. 扫描输入齐备：docs/SBOM.spdx.json 存在且为合法 JSON；
 //  3. 无未修复高危：docs/VULN_KNOWN_HIGH.md 登记表中无未修复条目（约定："- [ ]" 行 = 未修复）；
 //     登记表缺失或超过 90 天未更新 → WARNING（扫描结论不可信，须重新扫描建档）。
+//
+// 生产运行态（无源码 scripts/ 与 docs/ 时）通过 compliance/delivery-attestation.json 与 compliance/SBOM.spdx.json 执行同等严格校验。
 func checkVulnerabilityScan(rc *RunContext) ItemResult {
 	c := findCheck("vulnerability_scan")
-	var broken []string
-	for _, s := range []string{"generate-sbom.sh", "license-audit.sh"} {
-		p := filepath.Join(rc.RepoRoot, "scripts", s)
-		info, err := os.Stat(p)
-		if err != nil || info.Size() == 0 {
-			broken = append(broken, s+"(缺失)")
-			continue
+	if hasSourceTree(rc.RepoRoot) {
+		var broken []string
+		for _, s := range []string{"generate-sbom.sh", "license-audit.sh"} {
+			p := filepath.Join(rc.RepoRoot, "scripts", s)
+			info, err := os.Stat(p)
+			if err != nil || info.Size() == 0 {
+				broken = append(broken, s+"(缺失)")
+				continue
+			}
+			if info.Mode()&0o111 == 0 {
+				broken = append(broken, s+"(不可执行)")
+			}
 		}
-		if info.Mode()&0o111 == 0 {
-			broken = append(broken, s+"(不可执行)")
+		if len(broken) > 0 {
+			return c.fail("漏洞扫描能力不可用："+strings.Join(broken, "、"),
+				map[string]interface{}{"broken_scripts": broken})
 		}
+		sbom := filepath.Join(rc.RepoRoot, "docs", "SBOM.spdx.json")
+		if b, err := os.ReadFile(sbom); err != nil || len(b) == 0 || !json.Valid(b) {
+			return c.fail("SBOM 缺失或非法，漏洞扫描输入不齐备："+sbom, nil)
+		}
+		reg := filepath.Join(rc.RepoRoot, "docs", "VULN_KNOWN_HIGH.md")
+		info, err := os.Stat(reg)
+		if err != nil {
+			return c.warn("无高危漏洞发现登记表（docs/VULN_KNOWN_HIGH.md），交付前须执行漏洞扫描并建档登记结果", nil)
+		}
+		b, err := os.ReadFile(reg)
+		if err != nil {
+			return c.failErr("读取高危漏洞登记表失败", err)
+		}
+		updatedAt, unresolved := ParseVulnRegister(b, info.ModTime())
+		details := map[string]interface{}{"register": reg, "unresolved_findings": unresolved}
+		if !updatedAt.IsZero() {
+			details["register_updated_at"] = updatedAt.UTC().Format(time.RFC3339)
+		}
+		if unresolved > 0 {
+			return c.fail(fmt.Sprintf("存在 %d 条未修复高危漏洞发现，须修复并复扫后方可交付", unresolved), details)
+		}
+		if age := rc.now().Sub(updatedAt); age > 90*24*time.Hour {
+			return c.warn(fmt.Sprintf("高危漏洞登记表已 %.0f 天未更新，交付前须重新扫描并刷新登记", age.Hours()/24), details)
+		}
+		return c.pass("扫描能力齐备，高危漏洞登记无未修复发现", details)
 	}
-	if len(broken) > 0 {
-		return c.fail("漏洞扫描能力不可用："+strings.Join(broken, "、"),
-			map[string]interface{}{"broken_scripts": broken})
-	}
-	sbom := filepath.Join(rc.RepoRoot, "docs", "SBOM.spdx.json")
-	if b, err := os.ReadFile(sbom); err != nil || len(b) == 0 || !json.Valid(b) {
-		return c.fail("SBOM 缺失或非法，漏洞扫描输入不齐备："+sbom, nil)
-	}
-	reg := filepath.Join(rc.RepoRoot, "docs", "VULN_KNOWN_HIGH.md")
-	info, err := os.Stat(reg)
+
+	attPath := attestationPath(rc.RepoRoot)
+	att, err := LoadAttestation(attPath)
 	if err != nil {
-		return c.warn("无高危漏洞发现登记表（docs/VULN_KNOWN_HIGH.md），交付前须执行漏洞扫描并建档登记结果", nil)
+		return c.fail("缺少或无法解析交付合规证明（compliance/delivery-attestation.json）："+err.Error(),
+			map[string]interface{}{"attestation": attPath, "mode": "runtime_attestation"})
 	}
-	b, err := os.ReadFile(reg)
+	if !att.VulnScan.ScriptsOK {
+		return c.fail("构建期漏洞扫描脚本不可用："+strings.Join(att.VulnScan.BrokenScripts, "、"),
+			map[string]interface{}{"broken_scripts": att.VulnScan.BrokenScripts, "mode": "runtime_attestation"})
+	}
+	sbomPath := filepath.Join(rc.RepoRoot, "compliance", "SBOM.spdx.json")
+	sbomBytes, err := os.ReadFile(sbomPath)
+	if err != nil || len(sbomBytes) == 0 || !json.Valid(sbomBytes) {
+		return c.fail("SBOM 缺失或非法，漏洞扫描输入不齐备："+sbomPath,
+			map[string]interface{}{"path": sbomPath, "mode": "runtime_attestation"})
+	}
+	gotSHA := sha256Hex(sbomBytes)
+	if !att.SBOM.Present || !att.SBOM.ValidJSON || att.SBOM.SHA256 == "" || gotSHA != att.SBOM.SHA256 {
+		return c.fail("运行期 SBOM SHA-256 与构建期合规证明不一致", map[string]interface{}{
+			"path":            sbomPath,
+			"expected_sha256": att.SBOM.SHA256,
+			"actual_sha256":   gotSHA,
+			"mode":            "runtime_attestation",
+		})
+	}
+	if !att.VulnScan.RegisterPresent {
+		return c.warn("无高危漏洞发现登记表（docs/VULN_KNOWN_HIGH.md），交付前须执行漏洞扫描并建档登记结果",
+			map[string]interface{}{"mode": "runtime_attestation"})
+	}
+	details := map[string]interface{}{
+		"mode":                "runtime_attestation",
+		"sbom_sha256":         gotSHA,
+		"unresolved_findings": att.VulnScan.UnresolvedHighCount,
+		"register_updated_at": att.VulnScan.RegisterUpdatedAt,
+	}
+	if att.VulnScan.UnresolvedHighCount > 0 {
+		return c.fail(fmt.Sprintf("存在 %d 条未修复高危漏洞发现，须修复并复扫后方可交付", att.VulnScan.UnresolvedHighCount), details)
+	}
+	updatedAt, err := time.Parse(time.RFC3339, att.VulnScan.RegisterUpdatedAt)
 	if err != nil {
-		return c.failErr("读取高危漏洞登记表失败", err)
+		return c.warn("合规证明缺少有效高危漏洞扫描日期，交付前须重新扫描并刷新登记", details)
 	}
-	unresolved := 0
-	for _, line := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "- [ ]") {
-			unresolved++
-		}
-	}
-	details := map[string]interface{}{"register": reg, "unresolved_findings": unresolved}
-	if unresolved > 0 {
-		return c.fail(fmt.Sprintf("存在 %d 条未修复高危漏洞发现，须修复并复扫后方可交付", unresolved), details)
-	}
-	if age := rc.now().Sub(info.ModTime()); age > 90*24*time.Hour {
+	if age := rc.now().Sub(updatedAt); age > 90*24*time.Hour {
 		return c.warn(fmt.Sprintf("高危漏洞登记表已 %.0f 天未更新，交付前须重新扫描并刷新登记", age.Hours()/24), details)
 	}
-	return c.pass("扫描能力齐备，高危漏洞登记无未修复发现", details)
+	return c.pass("构建期扫描能力与 SBOM 校验通过，高危漏洞登记无未修复发现", details)
 }
 
 // checkNoDefaultPassword 初始管理员口令环境变量不应在交付环境中长期注入（初始口令仅首次使用）。
@@ -525,15 +708,27 @@ func checkNoPlaceholderSecrets(rc *RunContext) ItemResult {
 	return c.pass("关键口令均已设置且非占位值", nil)
 }
 
-// checkTestReports docs/STAGE*_TEST_REPORT.md 至少存在一份。
+// checkTestReports docs/STAGE*_TEST_REPORT.md（源码态）或合规证明中的阶段报告清单至少存在一份。
 func checkTestReports(rc *RunContext) ItemResult {
 	c := findCheck("test_reports")
-	matches, err := filepath.Glob(filepath.Join(rc.RepoRoot, "docs", "STAGE*_TEST_REPORT.md"))
-	if err != nil || len(matches) == 0 {
-		return c.warn("未找到阶段测试报告（docs/STAGE*_TEST_REPORT.md）", nil)
+	if hasSourceTree(rc.RepoRoot) {
+		matches, err := filepath.Glob(filepath.Join(rc.RepoRoot, "docs", "STAGE*_TEST_REPORT.md"))
+		if err != nil || len(matches) == 0 {
+			return c.warn("未找到阶段测试报告（docs/STAGE*_TEST_REPORT.md）", nil)
+		}
+		return c.pass(fmt.Sprintf("阶段测试报告 %d 份", len(matches)),
+			map[string]interface{}{"reports": filepathBase(matches)})
 	}
-	return c.pass(fmt.Sprintf("阶段测试报告 %d 份", len(matches)),
-		map[string]interface{}{"reports": filepathBase(matches)})
+	attPath := attestationPath(rc.RepoRoot)
+	att, err := LoadAttestation(attPath)
+	if err != nil {
+		return c.warn("未找到阶段测试报告且缺少有效合规证明", map[string]interface{}{"attestation": attPath})
+	}
+	if att.TestReports.Count == 0 || len(att.TestReports.Reports) == 0 {
+		return c.warn("未找到阶段测试报告（docs/STAGE*_TEST_REPORT.md）", map[string]interface{}{"mode": "runtime_attestation"})
+	}
+	return c.pass(fmt.Sprintf("阶段测试报告 %d 份（构建期合规证明）", att.TestReports.Count),
+		map[string]interface{}{"reports": att.TestReports.Reports, "mode": "runtime_attestation"})
 }
 
 // ---------- 辅助 ----------

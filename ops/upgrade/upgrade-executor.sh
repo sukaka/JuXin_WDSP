@@ -359,11 +359,20 @@ probe_service() {
     hasyncd)
       timeout 8 docker exec "$container_id" /usr/local/bin/hasyncd --healthcheck
       ;;
+    xdpguard)
+      timeout 8 docker exec "$container_id" /usr/local/bin/xdpguard --healthcheck
+      ;;
     logrotator)
       timeout 8 docker exec "$container_id" kill -0 1
       ;;
     containerops)
-      timeout 8 docker exec "$container_id" sh -ec 'test -S "${CONTAINEROPS_SOCKET:-/run/containerops/containerops.sock}"'
+      local co_hc_test=""
+      co_hc_test="$(timeout 5 docker inspect --format '{{json .Config.Healthcheck.Test}}' "$container_id" 2>/dev/null || true)"
+      if [[ "$co_hc_test" == *"--healthcheck"* ]]; then
+        timeout 8 docker exec "$container_id" /usr/local/bin/containeropsd --healthcheck
+      else
+        timeout 8 docker exec "$container_id" sh -ec 'test -S "${CONTAINEROPS_SOCKET:-/run/containerops/containerops.sock}"'
+      fi
       ;;
     pcapd)
       timeout 8 docker exec "$container_id" kill -0 1
@@ -1217,7 +1226,7 @@ resolve_image_delta_helper() {
 }
 
 # 功能升级包（package_type=upgrade，build-upgrade-pack.sh 产物）：
-#   支持全 11 个自研容器组件（api/web/gateway/netmgrd/mirrorcap/tproxyd/havipd/hasyncd/logrotator/containerops/pcapd）
+#   支持全 12 个自研容器组件（api/web/gateway/netmgrd/mirrorcap/tproxyd/havipd/hasyncd/xdpguard/logrotator/containerops/pcapd）
 #   以及完整组件镜像（full）与镜像层差量（layer-delta）两种交付形态：
 #   逐组件验签、校验文件清单、差量基础层预检/重建并 docker load → 启动契约检查 → 统一 retag → compose up -d；
 #   pcapd（request-pcap）与 hasyncd（ha-sync）均按各自 profile 守卫：原主机未运行时仅更新镜像标签，绝不擅自启动。
@@ -1243,7 +1252,7 @@ process_upgrade_pack() {
     def allowed_comp:
       . == "api" or . == "web" or . == "gateway" or . == "netmgrd" or
       . == "mirrorcap" or . == "tproxyd" or . == "havipd" or . == "hasyncd" or
-      . == "logrotator" or . == "containerops" or . == "pcapd";
+      . == "xdpguard" or . == "logrotator" or . == "containerops" or . == "pcapd";
     .components as $comps | .images as $imgs | .files as $files |
     (.format_version == 1 or .format_version == "1") and
     .product == "wdsp" and .package_type == "upgrade" and
@@ -1312,7 +1321,7 @@ process_upgrade_pack() {
   # 组件白名单（双重防御；jq 协议校验已约束）
   for service in "${SERVICES[@]}"; do
     case "$service" in
-      api|web|gateway|netmgrd|mirrorcap|tproxyd|havipd|hasyncd|logrotator|containerops|pcapd) ;;
+      api|web|gateway|netmgrd|mirrorcap|tproxyd|havipd|hasyncd|xdpguard|logrotator|containerops|pcapd) ;;
       *) CURRENT_MESSAGE="拒绝未知组件: $service"; return 1 ;;
     esac
   done
@@ -1389,6 +1398,7 @@ allowed_caps = {
     "netmgrd": {"NET_RAW", "NET_ADMIN"},
     "havipd": {"NET_ADMIN", "NET_RAW", "NET_BROADCAST"},
     "hasyncd": set(),
+    "xdpguard": {"BPF", "NET_ADMIN", "SETUID", "SETGID", "SETPCAP"},
     "mirrorcap": {"NET_RAW", "NET_ADMIN", "SETUID", "SETGID", "SETPCAP"},
     "tproxyd": set(),
     "logrotator": set(),
@@ -2416,18 +2426,35 @@ PY
     return 1
   fi
 
-  # 原子拷贝原 .env（权限 0600，修正历史回环 GATEWAY_PUBLISH_SMOKE_ADDR）并软链 runtime
+  # 原子拷贝原 .env（权限 0600，修正历史回环 GATEWAY_PUBLISH_SMOKE_ADDR 并同步 CONTAINEROPS_DOCKER_GID）并软链 runtime
   local env_err=""
   if ! env_err="$(python3 - "$ENV_FILE" "$new_release/.env" <<'PY' 2>&1
-import os, pathlib, re, sys, tempfile
+import os, pathlib, re, stat, sys, tempfile
 src, dst = sys.argv[1:]
 content = pathlib.Path(src).read_text(encoding="utf-8")
+docker_sock = os.environ.get("DOCKER_HOST_SOCKET") or "/var/run/docker.sock"
+docker_gid = None
+try:
+    st = os.stat(docker_sock)
+    if stat.S_ISSOCK(st.st_mode):
+        docker_gid = str(st.st_gid)
+except OSError:
+    docker_gid = None
 lines = []
+gid_written = False
 for line in content.splitlines(keepends=True):
     if re.match(r"^GATEWAY_PUBLISH_SMOKE_ADDR=(127\.0\.0\.1|localhost)(:[0-9]+)?\r?\n?$", line):
         lines.append("GATEWAY_PUBLISH_SMOKE_ADDR=host.docker.internal\n")
+    elif docker_gid is not None and re.match(r"^CONTAINEROPS_DOCKER_GID=.*$", line.rstrip("\r\n")):
+        if not gid_written:
+            lines.append(f"CONTAINEROPS_DOCKER_GID={docker_gid}\n")
+            gid_written = True
     else:
         lines.append(line)
+if docker_gid is not None and not gid_written:
+    if lines and not lines[-1].endswith(("\n", "\r")):
+        lines[-1] = lines[-1] + "\n"
+    lines.append(f"CONTAINEROPS_DOCKER_GID={docker_gid}\n")
 parent = os.path.dirname(dst)
 fd, tmp = tempfile.mkstemp(prefix=".env.tmp.", dir=parent)
 try:

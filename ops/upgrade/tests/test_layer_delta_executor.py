@@ -493,6 +493,22 @@ fi
             cfg = json.loads(tf.extractfile(man["Config"]).read())
             self.assertEqual(cfg["rootfs"]["diff_ids"], target_dids["havipd"])
 
+    def test_xdpguard_layer_delta_upgrade_succeeds(self):
+        pkg_path, base_tars, base_dids, target_dids = self._build_real_signed_delta_pack(components=("xdpguard",))
+        out, log, loaded_tar = self._run_executor_upgrade(
+            pkg_path,
+            base_tars,
+            {"xdpguard": base_dids["xdpguard"]},
+            compose_services=("api", "web", "gateway", "netmgrd", "xdpguard"),
+        )
+        self.assertIn("RESULT=0", out, out + "\n" + log)
+        self.assertIn("COMPOSE up -d --no-deps --force-recreate xdpguard", log)
+        with tarfile.open(loaded_tar, "r") as tf:
+            man = json.loads(tf.extractfile("manifest.json").read())[0]
+            self.assertEqual(man["RepoTags"], ["jiuzhang-xdpguard:1.11.2"])
+            cfg = json.loads(tf.extractfile(man["Config"]).read())
+            self.assertEqual(cfg["rootfs"]["diff_ids"], target_dids["xdpguard"])
+
     def test_readiness_probes_cover_all_five_new_sidecar_services(self):
         script = (
             r'''
@@ -503,8 +519,8 @@ API_URL=http://127.0.0.1:18081
 CURRENT_MESSAGE=""
 PCAPD_SKIP_START=false
 HASYNCD_SKIP_START=false
-SERVICES=(mirrorcap tproxyd havipd hasyncd logrotator containerops pcapd)
-STABLE_IMAGES=(image-mirrorcap image-tproxyd image-havipd image-hasyncd image-logrotator image-containerops image-pcapd)
+SERVICES=(mirrorcap tproxyd havipd hasyncd xdpguard logrotator containerops pcapd)
+STABLE_IMAGES=(image-mirrorcap image-tproxyd image-havipd image-hasyncd image-xdpguard image-logrotator image-containerops image-pcapd)
 sleep() { SECONDS=$((SECONDS + $1)); }
 timeout() { shift; "$@"; }
 compose() {
@@ -519,6 +535,10 @@ docker() {
   fi
   if [[ "$1" == "inspect" ]]; then
     local cid="${@: -1}"
+    if [[ "$*" == *"Config.Healthcheck.Test"* ]]; then
+      printf '%s\n' "${CO_HC_TEST:-null}"
+      return
+    fi
     printf 'running|healthy|sha256:%s|0|start\n' "${cid#cid-}"
     return
   fi
@@ -550,9 +570,27 @@ if wait_selected_services; then printf 'RESULT=0\n'; else printf 'RESULT=1 MSG=%
         self.assertIn("cid-tproxyd /usr/local/bin/tproxyd --healthcheck", text)
         self.assertIn("cid-havipd /usr/local/bin/havipd --healthcheck", text)
         self.assertIn("cid-hasyncd /usr/local/bin/hasyncd --healthcheck", text)
+        self.assertIn("cid-xdpguard /usr/local/bin/xdpguard --healthcheck", text)
         self.assertIn("cid-logrotator kill -0 1", text)
         self.assertIn("cid-containerops sh -ec test -S", text)
         self.assertIn("cid-pcapd kill -0 1", text)
+
+        probes_hc = self.dir / "probes-hc.log"
+        proc_hc = subprocess.run(
+            ["bash", "-c", script],
+            env=dict(
+                os.environ,
+                PROBES=str(probes_hc),
+                CO_HC_TEST='["CMD","/usr/local/bin/containeropsd","--healthcheck"]',
+            ),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc_hc.returncode, 0, proc_hc.stderr)
+        self.assertIn("RESULT=0", proc_hc.stdout, proc_hc.stdout)
+        text_hc = probes_hc.read_text(encoding="utf-8")
+        self.assertIn("cid-containerops /usr/local/bin/containeropsd --healthcheck", text_hc)
 
 
 if __name__ == "__main__":

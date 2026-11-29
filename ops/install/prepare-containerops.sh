@@ -22,7 +22,9 @@ source "$SCRIPT_DIR/../lib/common.sh"
 ENV_FILE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -e|--env-file) ENV_FILE="$2"; shift 2 ;;
+    -e|--env-file)
+      [[ $# -ge 2 && -n "${2:-}" ]] || { log_err "$1 必须指定非空文件路径"; exit 2; }
+      ENV_FILE="$2"; shift 2 ;;
     -h|--help)
       cat <<'EOF'
 用法: prepare-containerops.sh [-e ENV_FILE]
@@ -46,26 +48,46 @@ SOCK="${DOCKER_HOST_SOCKET:-/var/run/docker.sock}"
 DOCKER_GID="$(stat -c '%g' "$SOCK" 2>/dev/null || stat -f '%g' "$SOCK" 2>/dev/null || true)"
 [[ "$DOCKER_GID" =~ ^[0-9]+$ ]] || die "无法解析 $SOCK 的属组 gid（stat 输出异常）"
 
+# SELinux Enforcing 且 Docker 启用 selinux 时的诊断提示（不改动宿主 SELinux 状态）
+if command -v getenforce >/dev/null 2>&1 && [[ "$(getenforce 2>/dev/null || true)" == "Enforcing" ]]; then
+  if command -v docker >/dev/null 2>&1 && docker info --format '{{json .SecurityOptions}}' 2>/dev/null | grep -qi 'selinux'; then
+    log_warn "检测到宿主机 SELinux 处于 Enforcing 且 Docker 启用了 selinux；若 containerops 访问 $SOCK 仍报 permission denied，请核对 container_runtime_t 标签或容器安全标签策略"
+  fi
+fi
+
 if [[ -z "$ENV_FILE" ]]; then
   printf 'CONTAINEROPS_DOCKER_GID=%s\n' "$DOCKER_GID"
   exit 0
 fi
 
-# 写入 env 文件：存在该行则替换，否则追加。不读取/不回显其他键值，避免泄露口令。
-touch "$ENV_FILE" || die "无法写入 env 文件: $ENV_FILE"
-if grep -q '^CONTAINEROPS_DOCKER_GID=' "$ENV_FILE"; then
-  tmp="$(mktemp "${TMPDIR:-/tmp}/jzenv.XXXXXX")"
-  trap 'rm -f "$tmp"' EXIT
-  # 仅替换目标行，其余行逐字节保留
+# 拒绝符号链接，同目录 mktemp + chmod 600 + mv -f 原子写入（无权限竞争窗口）
+[[ ! -L "$ENV_FILE" ]] || die "env 文件不能为符号链接: $ENV_FILE"
+env_dir="$(dirname "$ENV_FILE")"
+[[ -d "$env_dir" ]] || mkdir -p "$env_dir" || die "无法创建 env 目录: $env_dir"
+tmp="$(mktemp "$env_dir/.jzenv.XXXXXX")" || die "无法创建临时 env 文件: $env_dir"
+trap 'rm -f "$tmp"' EXIT
+chmod 600 "$tmp" || die "无法设置临时 env 文件权限: $tmp"
+
+replaced=false
+if [[ -f "$ENV_FILE" ]]; then
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
-      CONTAINEROPS_DOCKER_GID=*) printf 'CONTAINEROPS_DOCKER_GID=%s\n' "$DOCKER_GID" ;;
-      *) printf '%s\n' "$line" ;;
+      CONTAINEROPS_DOCKER_GID=*)
+        if [[ "$replaced" == false ]]; then
+          printf 'CONTAINEROPS_DOCKER_GID=%s\n' "$DOCKER_GID"
+          replaced=true
+        fi
+        ;;
+      *)
+        printf '%s\n' "$line"
+        ;;
     esac
-  done < "$ENV_FILE" > "$tmp"
-  cat "$tmp" > "$ENV_FILE" || die "回写 env 文件失败: $ENV_FILE"
-  rm -f "$tmp"; trap - EXIT
-else
-  printf 'CONTAINEROPS_DOCKER_GID=%s\n' "$DOCKER_GID" >> "$ENV_FILE" || die "写入 env 文件失败: $ENV_FILE"
+  done < "$ENV_FILE" > "$tmp" || die "生成临时 env 文件失败: $tmp"
 fi
+if [[ "$replaced" == false ]]; then
+  printf 'CONTAINEROPS_DOCKER_GID=%s\n' "$DOCKER_GID" >> "$tmp" || die "写入临时 env 文件失败: $tmp"
+fi
+chmod 600 "$tmp" || die "无法设置临时 env 文件权限: $tmp"
+mv -f "$tmp" "$ENV_FILE" || die "原子替换 env 文件失败: $ENV_FILE"
+trap - EXIT
 log_info "已写入 $ENV_FILE: CONTAINEROPS_DOCKER_GID=$DOCKER_GID"

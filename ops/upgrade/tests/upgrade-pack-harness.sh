@@ -377,7 +377,7 @@ CHECKER="$CHECKER_SRC/artifactcheck"
 # ---------- 3. 测试夹具：预造小假镜像 tar（<组件>-<arch>.tar.gz） ----------
 FIX="$TMP_ROOT/images-in"
 mkdir -p "$FIX"
-for c in web gateway netmgrd havipd hasyncd; do
+for c in web gateway netmgrd havipd hasyncd xdpguard; do
   d="$TMP_ROOT/imgsrc/$c"
   mkdir -p "$d"
   printf 'fake image payload for %s\n' "$c" > "$d/payload.txt"
@@ -570,11 +570,11 @@ then
   else
     fail "判定式拒绝合法 layer-delta manifest"
   fi
-  # 正例：havipd 与 hasyncd 应通过构建器 + 执行器判定式并产出 compose 片段
+  # 正例：havipd、hasyncd 与 xdpguard 应通过构建器 + 执行器判定式并产出 compose 片段
   DIST_HA="$TMP_ROOT/dist-ha"
   PKG_HA="$DIST_HA/jiuzhang-wdsp-upgrade-1.3.0-$HOST_ARCH.tar.gz"
   if env -u WDSP_SIGNING_KEY bash "$BUILDER" --from 1.2.0 --to 1.3.0 --arch "$HOST_ARCH" \
-      --components "havipd hasyncd" --skip-build --images-dir "$FIX" \
+      --components "havipd hasyncd xdpguard" --skip-build --images-dir "$FIX" \
       --unsigned --output-dir "$DIST_HA" >/dev/null 2>&1; then
     EX_HA="$TMP_ROOT/extract-ha"
     mkdir -p "$EX_HA"
@@ -585,13 +585,15 @@ then
        && grep -q 'image: jiuzhang-havipd:1.3.0' "$HA_FRAG" \
        && grep -q 'NET_BROADCAST' "$HA_FRAG" \
        && grep -q 'image: jiuzhang-hasyncd:1.3.0' "$HA_FRAG" \
-       && grep -q 'profiles: \["ha-sync"\]' "$HA_FRAG"; then
-      pass "havipd + hasyncd 构建、compose 片段与执行器判定式全部通过"
+       && grep -q 'profiles: \["ha-sync"\]' "$HA_FRAG" \
+       && grep -q 'image: jiuzhang-xdpguard:1.3.0' "$HA_FRAG" \
+       && grep -q 'XDPGUARD_DROP_PRIVS: "1"' "$HA_FRAG"; then
+      pass "havipd + hasyncd + xdpguard 构建、compose 片段与执行器判定式全部通过"
     else
-      fail "havipd + hasyncd 判定式或 compose 片段校验失败"
+      fail "havipd + hasyncd + xdpguard 判定式或 compose 片段校验失败"
     fi
   else
-    fail "havipd + hasyncd 升级包构建失败"
+    fail "havipd + hasyncd + xdpguard 升级包构建失败"
   fi
   if jq -e --arg from "1.2.0" --arg to "1.2.0" -f "$PRED_JQ" "$MANIFEST" >/dev/null 2>&1; then
     fail "判定式拒绝 version_to 与任务不一致"

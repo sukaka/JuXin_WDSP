@@ -1,0 +1,37 @@
+# 九章 WDSP 内核 XDP 加速与热路径同步 sidecar xdpguard（裸机）
+# __ROOT__/__USER__/__NODE_NAME__ 由 install.sh 渲染替换后安装到 /etc/systemd/system/
+[Unit]
+Description=JiuZhang WDSP xdpguard (kernel XDP fast-drop sidecar, baremetal)
+After=network-online.target jiuzhang-gateway.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Group=__USER__
+UMask=0007
+EnvironmentFile=__ROOT__/env
+ExecStart=__ROOT__/bin/xdpguard
+# 非 root 运行，仅授予 eBPF/XDP 加载与网卡挂载所需的最小内核能力
+AmbientCapabilities=CAP_BPF CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=__ROOT__/data/run/caddy/sidecars
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+LimitMEMLOCK=infinity
+MemoryMax=256M
+TasksMax=32
+LimitNOFILE=4096
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

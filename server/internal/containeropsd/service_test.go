@@ -3,11 +3,15 @@
 package containeropsd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -651,5 +655,56 @@ func TestRunRefusesNonSocketOccupant(t *testing.T) {
 	svc := newTestService(t, dc, dir, "proj", "web")
 	if err := svc.Run(context.Background()); err == nil {
 		t.Fatal("socket 路径被普通文件占用时应拒绝启动")
+	}
+}
+
+func TestWriteErrorEngineUnreachableLogsWarningAndPreservesContract(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	_, dc := newFakeEngine(t)
+	dir := shortTempDir(t)
+	cfg := Config{
+		SocketPath:      filepath.Join(dir, "containerops.sock"),
+		DockerHost:      "unix:///var/run/docker.sock",
+		Project:         "proj",
+		AllowedServices: map[string]bool{"web": true},
+	}
+	svc, err := NewService(cfg, dc, logger)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	svc.writeError(rec, &EngineUnreachable{
+		Err: fmt.Errorf("dial unix /var/run/docker.sock: %w", errors.New("permission denied")),
+	})
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", rec.Code)
+	}
+	bodyStr := strings.TrimSpace(rec.Body.String())
+	if bodyStr != `{"error":{"code":"UNAVAILABLE","message":"Docker Engine 不可用"}}` {
+		t.Fatalf("503 JSON body leaked or changed contract: %s", bodyStr)
+	}
+	if strings.Contains(bodyStr, "/var/run/docker.sock") || strings.Contains(bodyStr, "permission denied") {
+		t.Fatalf("503 body leaked host path or raw error: %s", bodyStr)
+	}
+
+	var logEntry map[string]interface{}
+	if err := json.Unmarshal(logBuf.Bytes(), &logEntry); err != nil {
+		t.Fatalf("expected structured JSON warn log, got %q (%v)", logBuf.String(), err)
+	}
+	if logEntry["level"] != "WARN" {
+		t.Fatalf("level = %v, want WARN", logEntry["level"])
+	}
+	if logEntry["cause"] != "permission_denied" {
+		t.Fatalf("cause = %v, want permission_denied", logEntry["cause"])
+	}
+	if !strings.Contains(fmt.Sprint(logEntry["error"]), "permission denied") {
+		t.Fatalf("expected underlying error details in log, got %v", logEntry["error"])
+	}
+	hint := fmt.Sprint(logEntry["hint"])
+	if !strings.Contains(hint, "CONTAINEROPS_DOCKER_GID") || !strings.Contains(hint, "SELinux") {
+		t.Fatalf("expected CONTAINEROPS_DOCKER_GID and SELinux hint in log, got %q", hint)
 	}
 }

@@ -43,12 +43,18 @@ RUN if [ "$WDSP_LICENSE_TEST_KEYS" = "1" ]; then \
     else \
       CGO_ENABLED=0 GOAMD64=v1 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/jiuzhang-api ./cmd/api; \
     fi
+# 构建期合规证明工具（运行于 $BUILDPLATFORM，不得加 GOOS=$TARGETOS GOARCH=$TARGETARCH）
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/deliveryattest ./cmd/deliveryattest
+COPY THIRD_PARTY_NOTICES.md /build/compliance-src/THIRD_PARTY_NOTICES.md
+COPY docs/SBOM.spdx.json docs/VULN_KNOWN_HIGH.md docs/PRODUCT_REQUIREMENTS.md docs/ARCHITECTURE.md docs/DATABASE_DESIGN.md docs/API_DESIGN.md docs/SECURITY_DESIGN.md docs/DEPLOYMENT.md docs/TEST_PLAN.md docs/OPEN_SOURCE_COMPLIANCE.md docs/STAGE*_TEST_REPORT.md /build/compliance-src/docs/
+COPY scripts/generate-sbom.sh scripts/license-audit.sh /build/compliance-src/scripts/
+RUN /out/deliveryattest --root /build/compliance-src --out /out/delivery-attestation.json
 
 # 运行阶段不加 --platform：buildx 默认即为目标平台
 FROM alpine:3.24${ALPINE_IMAGE_DIGEST:+@$ALPINE_IMAGE_DIGEST}
 
 RUN addgroup -g 1000 -S jiuzhang && adduser -u 1000 -S -G jiuzhang jiuzhang \
-    && mkdir -p /app/migrations /app/runtime/certificates /app/runtime/rules && chown -R jiuzhang:jiuzhang /app
+    && mkdir -p /app/compliance /app/migrations /app/runtime/certificates /app/runtime/rules && chown -R jiuzhang:jiuzhang /app
 
 # 极少变动的大体积离线资产前置（报告 PDF 字体与离线 GeoIP 库），
 # 保证跨版本层 diff_id 稳定，供 Web 差量升级包（layer-delta）直接复用。
@@ -63,6 +69,9 @@ COPY --chown=jiuzhang:jiuzhang server/assets/geoip/ip2region_v4.xdb web/public/a
 # 旧编排仅升级镜像时可直接回退读取镜像内 /app/gateway/rules）
 COPY --chown=jiuzhang:jiuzhang gateway/rules/ /app/gateway/rules/
 COPY --chown=jiuzhang:jiuzhang server/migrations/ /app/migrations/
+COPY --chown=jiuzhang:jiuzhang THIRD_PARTY_NOTICES.md /app/compliance/THIRD_PARTY_NOTICES
+COPY --chown=jiuzhang:jiuzhang docs/SBOM.spdx.json /app/compliance/SBOM.spdx.json
+COPY --from=builder --chown=jiuzhang:jiuzhang /out/delivery-attestation.json /app/compliance/delivery-attestation.json
 # 高频变动的后端二进制置顶层，差量升级仅需传输变动层
 COPY --from=builder /out/jiuzhang-api /usr/local/bin/jiuzhang-api
 

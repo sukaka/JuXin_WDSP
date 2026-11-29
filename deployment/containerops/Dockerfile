@@ -68,9 +68,9 @@ WORKDIR /app
 ENV CONTAINEROPS_SOCKET=/run/containerops/containerops.sock
 ENV DOCKER_HOST=unix:///var/run/docker.sock
 
-# 进程存活 + socket 文件存在性探活（不发明协议探测，协议契约见 docs/CONTAINER_OPS_DESIGN.md）
+# 真实探活：校验 CONTAINEROPS_SOCKET 为有效 Unix Socket 且可建连，并探测 Docker Engine /_ping
 HEALTHCHECK --interval=15s --timeout=5s --retries=3 \
-    CMD [ -S "$CONTAINEROPS_SOCKET" ] || exit 1
+    CMD ["/usr/local/bin/containeropsd", "--healthcheck"]
 
 # 不声明 EXPOSE：本组件不提供任何 TCP 端口
 ENTRYPOINT ["/usr/local/bin/containeropsd"]

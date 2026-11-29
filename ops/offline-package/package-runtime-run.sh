@@ -93,6 +93,7 @@ fi
 [[ -f "$REPO_ROOT/gateway/images/tproxyd/Dockerfile" ]] || die '缺少 tproxyd Dockerfile'
 [[ -f "$REPO_ROOT/gateway/images/havipd/Dockerfile" ]] || die '缺少 havipd Dockerfile'
 [[ -f "$REPO_ROOT/gateway/images/hasyncd/Dockerfile" ]] || die '缺少 hasyncd Dockerfile'
+[[ -f "$REPO_ROOT/gateway/images/xdpguard/Dockerfile" ]] || die '缺少 xdpguard Dockerfile'
 [[ -f "$REPO_ROOT/gateway/images/pcapd/Dockerfile" ]] || die '缺少 pcapd Dockerfile'
 [[ -f "$REPO_ROOT/gateway/images/logrotator/Dockerfile" ]] || die '缺少 logrotator Dockerfile'
 [[ -f "$REPO_ROOT/deployment/containerops/Dockerfile" ]] || die '缺少 containerops Dockerfile'
@@ -326,7 +327,7 @@ verify_delivery() {
   jq -e --arg version "$VERSION" --arg delivery_mode "$expected_delivery_mode" \
     --argjson expected_signed "$expected_signed" \
     '.edition == "wdsp" and .version == $version and .arch == "amd64" and
-     .delivery_mode == $delivery_mode and .signed == $expected_signed and (.images | length) == 15 and
+     .delivery_mode == $delivery_mode and .signed == $expected_signed and (.images | length) == 16 and
      any(.files[]; .path == "agents/wdsp-agent")' "$payload_dir/manifest.json" >/dev/null \
     || die '基础离线包 manifest 的版本、架构、交付模式、签名、镜像或 Agent 清单不完整'
 
@@ -342,7 +343,7 @@ verify_delivery() {
   jq -e '
     (.services | has("hasyncd") | not) and
     (.services.api.environment.REPORT_FONT_PATH == "/app/assets/fonts/NotoSansCJKsc-VF.ttf") and
-    .services.gateway as $gateway | .services.netmgrd as $netmgrd | .services.mirrorcap as $mirrorcap | .services.tproxyd as $tproxyd | .services.havipd as $havipd |
+    .services.gateway as $gateway | .services.netmgrd as $netmgrd | .services.mirrorcap as $mirrorcap | .services.tproxyd as $tproxyd | .services.havipd as $havipd | .services.xdpguard as $xdpguard |
     ($gateway.user == "0:0") and
     ($gateway.entrypoint == ["/usr/local/bin/wdsp-gateway-bind"]) and
     ($gateway.environment.HOME == "/var/lib/caddy") and
@@ -368,9 +369,18 @@ verify_delivery() {
     ($havipd.read_only == true) and
     ($havipd.cap_drop == ["ALL"]) and
     (($havipd.cap_add | sort) == (["NET_ADMIN", "NET_BROADCAST", "NET_RAW"] | sort)) and
-    (($havipd.security_opt // []) | index("no-new-privileges:true") != null)
+    (($havipd.security_opt // []) | index("no-new-privileges:true") != null) and
+    ($xdpguard.network_mode == "host") and
+    ($xdpguard.user == "0:0") and
+    ($xdpguard.read_only == true) and
+    ($xdpguard.cap_drop == ["ALL"]) and
+    (($xdpguard.cap_add | sort) == (["BPF", "NET_ADMIN", "SETUID", "SETGID", "SETPCAP"] | sort)) and
+    (($xdpguard.security_opt // []) | index("no-new-privileges:true") != null) and
+    ($xdpguard.ulimits.memlock.soft == -1 and $xdpguard.ulimits.memlock.hard == -1) and
+    ($xdpguard.environment.XDPGUARD_DROP_PRIVS == "1") and
+    ($xdpguard.environment.XDPGUARD_SOCKET == "/var/run/caddy/sidecars/xdpguard.sock")
   ' <<<"$compose_json" >/dev/null \
-    || die '最终 .run 的 gateway 低端口入口、最小 capability、netmgrd、mirrorcap、tproxyd 或 havipd 约束不符合交付基线'
+    || die '最终 .run 的 gateway 低端口入口、最小 capability、netmgrd、mirrorcap、tproxyd、havipd 或 xdpguard 约束不符合交付基线'
   compose_hasync_json="$(
     POSTGRES_PASSWORD=verify-only VALKEY_PASSWORD=verify-only JIUZHANG_MASTER_KEY=verify-only \
       docker compose -f "$payload_dir/docker-compose.yml" --profile ha-sync --env-file /dev/null config --format json
@@ -384,7 +394,7 @@ verify_delivery() {
     (($hasyncd.security_opt // []) | index("no-new-privileges:true") != null)
   ' <<<"$compose_hasync_json" >/dev/null \
     || die '最终 .run 的 hasyncd 安全约束不符合交付基线'
-  required_images=(jiuzhang-server jiuzhang-web jiuzhang-gateway jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-hasyncd jiuzhang-logrotator jiuzhang-containerops jiuzhang-pcapd postgres valkey clickhouse opentelemetry-collector-contrib)
+  required_images=(jiuzhang-server jiuzhang-web jiuzhang-gateway jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-hasyncd jiuzhang-xdpguard jiuzhang-logrotator jiuzhang-containerops jiuzhang-pcapd postgres valkey clickhouse opentelemetry-collector-contrib)
   for image_name in "${required_images[@]}"; do
     grep -q "/images/${image_name}\.tar$" "$archive_listing" \
       || die "基础离线包缺少运行镜像：$image_name"
@@ -392,7 +402,7 @@ verify_delivery() {
   if grep -Eq '(^|/)(test|tests|__tests__|docs)(/|$)' "$archive_listing"; then
     die '基础离线包混入测试目录或产品文档目录'
   fi
-  log_info "最终验收通过：${verification_scope}、哈希、15 个运行镜像（含默认空转的 mirrorcap/tproxyd/havipd 与默认不启动的 hasyncd/pcapd）、Agent、${#packaged_rpms[@]} 个 RPM、内容扫描均有效"
+  log_info "最终验收通过：${verification_scope}、哈希、16 个运行镜像（含默认空转的 mirrorcap/tproxyd/havipd/xdpguard 与默认不启动的 hasyncd/pcapd）、Agent、${#packaged_rpms[@]} 个 RPM、内容扫描均有效"
   log_warn 'RPM 依赖闭包仍须在干净的目标 x86-64 测试机完成离线安装验收'
 }
 
@@ -435,6 +445,7 @@ build_image 'jiuzhang-mirrorcap' 'gateway/images/mirrorcap/Dockerfile' 'gateway'
 build_image 'jiuzhang-tproxyd' 'gateway/images/tproxyd/Dockerfile' 'gateway'
 build_image 'jiuzhang-havipd' 'gateway/images/havipd/Dockerfile' 'gateway'
 build_image 'jiuzhang-hasyncd' 'gateway/images/hasyncd/Dockerfile' 'gateway'
+build_image 'jiuzhang-xdpguard' 'gateway/images/xdpguard/Dockerfile' 'gateway'
 build_image 'jiuzhang-pcapd' 'gateway/images/pcapd/Dockerfile' 'gateway'
 build_image 'jiuzhang-logrotator' 'gateway/images/logrotator/Dockerfile' 'gateway/images/logrotator'
 build_image 'jiuzhang-containerops' 'deployment/containerops/Dockerfile' '.'

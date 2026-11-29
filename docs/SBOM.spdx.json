@@ -5,7 +5,7 @@
   "name": "jiuzhang-waf-sbom",
   "documentNamespace": "https://jiuzhang.example/sbom/jiuzhang-waf-sbom",
   "creationInfo": {
-    "created": "2026-11-26T23:12:21+08:00",
+    "created": "2026-11-29T17:08:02+08:00",
     "creators": [
       "Tool: scripts/generate-sbom.sh"
     ]

@@ -964,6 +964,9 @@ if [[ "$FULL_UPGRADE" == true ]]; then
   if jq -e '.services.havipd.image | strings' <<<"$TARGET_COMPOSE_JSON" >/dev/null 2>&1; then
     SERVICES+=(havipd)
   fi
+  if jq -e '.services.xdpguard.image | strings' <<<"$TARGET_COMPOSE_JSON" >/dev/null 2>&1; then
+    SERVICES+=(xdpguard)
+  fi
   if jq -e '.services.hasyncd.image | strings' <<<"$OLD_COMPOSE_JSON" >/dev/null 2>&1; then
     SERVICES+=(hasyncd)
   fi
@@ -971,7 +974,7 @@ if [[ "$FULL_UPGRADE" == true ]]; then
     SERVICES+=(pcapd)
   fi
 else
-  for service in "${candidates[@]}" mirrorcap tproxyd havipd hasyncd; do
+  for service in "${candidates[@]}" mirrorcap tproxyd havipd xdpguard hasyncd; do
     jq -e --arg s "$service" '.services[$s].image' <<<"$OLD_COMPOSE_JSON" >/dev/null 2>&1 || continue
     jq -e --arg s "$service" '.services[$s].image' <<<"$TARGET_COMPOSE_JSON" >/dev/null 2>&1 || continue
     SERVICES+=("$service")
@@ -1181,7 +1184,7 @@ ensure_colocated_clickhouse_wdsp_schema() {
 }
 ensure_colocated_clickhouse_wdsp_schema
 wait_selected_services() {
-  local deadline=$((SECONDS + TIMEOUT)) service id snapshot state health image restarts started extra ready expected gw_sock_dir
+  local deadline=$((SECONDS + TIMEOUT)) service id snapshot state health image restarts started extra ready expected gw_sock_dir co_hc_test
   local -a snapshots=()
   local id2 snap2 state2 health2 image2 restarts2 started2 extra2
   while (( SECONDS < deadline )); do
@@ -1215,8 +1218,16 @@ wait_selected_services() {
         tproxyd) timeout 8 docker exec "$id" /usr/local/bin/tproxyd --healthcheck || { ready=false; break; } ;;
         havipd) timeout 8 docker exec "$id" /usr/local/bin/havipd --healthcheck || { ready=false; break; } ;;
         hasyncd) timeout 8 docker exec "$id" /usr/local/bin/hasyncd --healthcheck || { ready=false; break; } ;;
+        xdpguard) timeout 8 docker exec "$id" /usr/local/bin/xdpguard --healthcheck || { ready=false; break; } ;;
         logrotator) timeout 8 docker exec "$id" kill -0 1 || { ready=false; break; } ;;
-        containerops) timeout 8 docker exec "$id" sh -ec 'test -S "${CONTAINEROPS_SOCKET:-/run/containerops/containerops.sock}"' || { ready=false; break; } ;;
+        containerops)
+          co_hc_test="$(timeout 5 docker inspect --format '{{json .Config.Healthcheck.Test}}' "$id" 2>/dev/null || true)"
+          if [[ "$co_hc_test" == *"--healthcheck"* ]]; then
+            timeout 8 docker exec "$id" /usr/local/bin/containeropsd --healthcheck || { ready=false; break; }
+          else
+            timeout 8 docker exec "$id" sh -ec 'test -S "${CONTAINEROPS_SOCKET:-/run/containerops/containerops.sock}"' || { ready=false; break; }
+          fi
+          ;;
         pcapd) timeout 8 docker exec "$id" kill -0 1 || { ready=false; break; } ;;
       esac
       snapshots+=("$id|$image|$restarts|$started")
@@ -1248,7 +1259,7 @@ wait_selected_services || apply_die COMPOSE_RECREATE_FAILED "组件镜像、运�
 log_info "步骤 5/5：完整健康检查及 hostctl 单元更新"
 emit_progress "VERIFY_HEALTH_SWITCH" 7 8 85 "正在执行全栈健康检查与宿主控制单元更新" "运行 check.sh 核验服务与数据面，更新 hostctl 单元"
 if [[ -x "$SCRIPT_DIR/../healthcheck/check.sh" ]]; then
-  "$SCRIPT_DIR/../healthcheck/check.sh" -c "$TARGET_COMPOSE_FILE" -e "$JZ_ENV_FILE" --api-url "$JZ_API_BASE" --strict-clickhouse-network \
+  "$SCRIPT_DIR/../healthcheck/check.sh" -c "$TARGET_COMPOSE_FILE" -e "$JZ_ENV_FILE" --api-url "$JZ_API_BASE" --strict-clickhouse-network --strict-containerops \
     || apply_die COMPOSE_RECREATE_FAILED "升级后健康检查失败"
 fi
 bash "$TARGET_INSTALL_ROOT/ops/install/install-hostctl.sh" --install-root "$TARGET_INSTALL_ROOT" --strict \

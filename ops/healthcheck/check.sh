@@ -20,6 +20,7 @@ usage() {
       --gateway-url URL      显式覆盖网关探测地址；缺省读取 Caddy Admin 实际 listeners
       --strict-clickhouse-network
                              同机 APM ClickHouse 运行时，强制要求 api 已接入其数据面网络（升级后校验用）
+      --strict-containerops  强制要求 containerops 镜像支持并 PASS --healthcheck（升级后校验用）
   -h, --help                显示帮助
 
 退出码: 0=全部健康 1=存在异常 2=用法错误
@@ -28,6 +29,7 @@ EOF
 
 GATEWAY_URL="${JZ_GATEWAY_URL:-}"
 STRICT_CLICKHOUSE_NETWORK=false
+STRICT_CONTAINEROPS=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -c|--compose-file) JZ_COMPOSE_FILE="$2"; shift 2 ;;
@@ -35,6 +37,7 @@ while [[ $# -gt 0 ]]; do
     --api-url)         JZ_API_BASE="$2"; API_URL_EXPLICIT=true; shift 2 ;;
     --gateway-url)     GATEWAY_URL="$2"; shift 2 ;;
     --strict-clickhouse-network) STRICT_CLICKHOUSE_NETWORK=true; shift ;;
+    --strict-containerops) STRICT_CONTAINEROPS=true; shift ;;
     -h|--help)         usage; exit 0 ;;
     *) log_err "未知参数: $1"; usage; exit 2 ;;
   esac
@@ -390,7 +393,7 @@ probe_sidecar_healthcheck() {
 }
 
 probe_containerops_socket() {
-  local cid=""
+  local cid="" hc_test=""
   [[ -n "$compose_declared_services" ]] || return 0
   printf '%s\n' "$compose_declared_services" | grep -Fxq "containerops" || return 0
   if [[ -f "$JZ_ENV_FILE" ]]; then
@@ -402,8 +405,25 @@ probe_containerops_socket() {
     report "containerops" FAIL "Compose 已声明 containerops 但未找到运行容器"
     return 0
   fi
-  if run_with_timeout 8 docker exec "$cid" sh -ec 'test -S "${CONTAINEROPS_SOCKET:-/run/containerops/containerops.sock}"' >/dev/null 2>&1; then
-    report "containerops" OK "容器 ${cid}（Unix Socket 就绪）"
+  hc_test="$(run_with_timeout 5 docker inspect --format '{{json .Config.Healthcheck.Test}}' "$cid" 2>/dev/null || true)"
+  if [[ "$hc_test" == *"--healthcheck"* ]]; then
+    if run_with_timeout 8 docker exec "$cid" /usr/local/bin/containeropsd --healthcheck >/dev/null 2>&1; then
+      report "containerops" OK "容器 ${cid}（--healthcheck 通过）"
+    elif [[ "$STRICT_CONTAINEROPS" == "true" ]]; then
+      report "containerops" FAIL "containerops --healthcheck 失败（容器 ${cid}，请核对 CONTAINEROPS_DOCKER_GID 与 docker.sock 权限）"
+    else
+      log_warn "containerops --healthcheck 失败（容器 ${cid}，请核对 CONTAINEROPS_DOCKER_GID 与 docker.sock 权限）；非严格模式暂放行以便升级修复"
+      report "containerops" OK "容器 ${cid}（--healthcheck 失败；已告警，非严格模式暂放行）"
+    fi
+    return 0
+  fi
+
+  # 旧版镜像不具备 --healthcheck 参数解析，切勿调用以免二次启动清理在线 socket
+  if [[ "$STRICT_CONTAINEROPS" == "true" ]]; then
+    report "containerops" FAIL "containerops 容器镜像不支持 --healthcheck（容器 ${cid}），无法验证 Docker Engine 可达性"
+  elif run_with_timeout 8 docker exec "$cid" sh -ec 'test -S "${CONTAINEROPS_SOCKET:-/run/containerops/containerops.sock}"' >/dev/null 2>&1; then
+    log_warn "运行中的 containerops 为旧版镜像（不支持 --healthcheck），仅通过 Unix Socket 存在性检查；升级后将启用真实 Docker Engine 探针"
+    report "containerops" OK "容器 ${cid}（旧版仅 Unix Socket 就绪；已告警，非严格模式暂放行）"
   else
     report "containerops" FAIL "containerops Unix Socket 未就绪（容器 ${cid}）"
   fi
@@ -413,6 +433,7 @@ probe_sidecar_healthcheck netmgrd /usr/local/bin/netmgrd
 probe_sidecar_healthcheck mirrorcap /usr/local/bin/mirrorcap
 probe_sidecar_healthcheck tproxyd /usr/local/bin/tproxyd
 probe_sidecar_healthcheck havipd /usr/local/bin/havipd
+probe_sidecar_healthcheck xdpguard /usr/local/bin/xdpguard
 probe_containerops_socket
 
 if [[ "$FAILED" -eq 0 ]]; then

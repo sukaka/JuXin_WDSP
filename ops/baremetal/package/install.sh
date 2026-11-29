@@ -26,7 +26,7 @@ ENV_FILE="${R}/env"
 PG_LD="${R}/bin/pg/syslib:${R}/bin/pg/lib/postgresql/16/lib"
 PG_OSSL="${R}/bin/pg/syslib/ossl-modules"
 PG_BIN="${R}/bin/pg/lib/postgresql/16/bin"
-UNIT_LIST="jiuzhang-postgres jiuzhang-valkey jiuzhang-gateway jiuzhang-api jiuzhang-web jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-logrotator"
+UNIT_LIST="jiuzhang-postgres jiuzhang-valkey jiuzhang-gateway jiuzhang-api jiuzhang-web jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-xdpguard jiuzhang-logrotator"
 OPTIONAL_UNIT_LIST="jiuzhang-hasyncd"
 LINK_LIST_FILE="${R}/data/runtime/host-compat-links.list"
 
@@ -111,7 +111,7 @@ fi
 log_info "==> [3/16] 部署文件到 ${R}"
 if [[ "${PKG_DIR}" != "${R}" ]]; then
   mkdir -p "${R}"
-  for item in bin web console gateway migrations assets geoip ops systemd tmpfiles.d \
+  for item in bin web console gateway migrations assets geoip compliance ops systemd tmpfiles.d \
               env.template install.sh uninstall.sh backup.sh restore.sh README.md; do
     [[ -e "${PKG_DIR}/${item}" ]] || die "安装包不完整：缺少 ${item}"
     rm -rf "${R}/${item}"
@@ -128,11 +128,11 @@ cp -a "${R}/restore.sh" "${R}/ops/restore.sh"
 chmod 755 "${R}/ops/backup.sh" "${R}/ops/restore.sh"
 # 防误改：包内容属主统一 root（data/certificates/backups 稍后单独属主）
 chown -R root:root "${R}/bin" "${R}/web" "${R}/console" "${R}/gateway" \
-  "${R}/migrations" "${R}/assets" "${R}/geoip" "${R}/ops" "${R}/systemd" "${R}/tmpfiles.d"
+  "${R}/migrations" "${R}/assets" "${R}/geoip" "${R}/compliance" "${R}/ops" "${R}/systemd" "${R}/tmpfiles.d"
 # 权限归一：构建机可能带 0700/0600 私有位，服务账户（jiuzhang）需要读/执行；
 # 统一为 root 可写、全员可读执行（data/env/certificates 另设严格权限，不受此影响）
 chmod -R u=rwX,go=rX "${R}/bin" "${R}/web" "${R}/console" "${R}/gateway" \
-  "${R}/migrations" "${R}/assets" "${R}/geoip" "${R}/ops" "${R}/systemd" "${R}/tmpfiles.d"
+  "${R}/migrations" "${R}/assets" "${R}/geoip" "${R}/compliance" "${R}/ops" "${R}/systemd" "${R}/tmpfiles.d"
 
 # ---------- 4. 渲染 env ----------
 log_info "==> [4/16] 运行环境文件 ${ENV_FILE}"
@@ -484,7 +484,7 @@ ensure_link() {
   ln -s "${target}" "${link}"
   log_info "  ${link} -> ${target}"
 }
-mkdir -p /etc/caddy /srv/jiuzhang
+mkdir -p /etc/caddy /srv/jiuzhang /var/run/caddy
 # 升级迁移：旧版裸机安装将 /etc/caddy/rules 指向 ${R}/gateway/rules；安全切换为版本化目录 ${R}/data/rules
 if [[ -L /etc/caddy/rules && "$(readlink /etc/caddy/rules)" == "${R}/gateway/rules" ]]; then
   ln -s "${R}/data/rules" /etc/caddy/.rules.migrate.$$
@@ -495,8 +495,9 @@ ensure_link /etc/caddy/rules "${R}/data/rules"
 ensure_link /etc/caddy/certs "${R}/data/runtime/certificates"
 ensure_link /srv/jiuzhang/blockpage.html "${R}/gateway/blockpage.html"
 ensure_link /var/log/caddy "${R}/data/logs/caddy"
+ensure_link /var/run/caddy/sidecars "${R}/data/run/caddy/sidecars"
 # 登记链接清单（uninstall.sh 仅移除仍指向安装根的链接）
-printf '%s\n' /etc/caddy/rules /etc/caddy/certs /srv/jiuzhang/blockpage.html /var/log/caddy \
+printf '%s\n' /etc/caddy/rules /etc/caddy/certs /srv/jiuzhang/blockpage.html /var/log/caddy /var/run/caddy/sidecars \
   > "${LINK_LIST_FILE}"
 chown "${RUN_USER}:${RUN_USER}" "${LINK_LIST_FILE}"
 chmod 0644 "${LINK_LIST_FILE}"
@@ -509,7 +510,8 @@ for unit in ${UNIT_LIST} ${OPTIONAL_UNIT_LIST}; do
       "${R}/systemd/${unit}.service" > "/etc/systemd/system/${unit}.service"
   chmod 644 "/etc/systemd/system/${unit}.service"
 done
-cp "${R}/tmpfiles.d/jiuzhang.conf" /etc/tmpfiles.d/jiuzhang.conf
+sed -e "s|__ROOT__|${R}|g" -e "s|__USER__|${RUN_USER}|g" \
+    "${R}/tmpfiles.d/jiuzhang.conf" > /etc/tmpfiles.d/jiuzhang.conf
 chmod 644 /etc/tmpfiles.d/jiuzhang.conf
 if [[ -d /etc/modules-load.d ]]; then
   cat > /etc/modules-load.d/jiuzhang-transparent.conf <<'EOF'

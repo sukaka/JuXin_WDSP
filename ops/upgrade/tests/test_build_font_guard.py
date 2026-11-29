@@ -707,7 +707,7 @@ class PackagingScriptFontGuardTests(unittest.TestCase):
         bin_dir = repo / "dist/jiuzhang-wdsp-baremetal-linux-amd64/bin"
         (bin_dir / "pg/lib/postgresql/16/bin").mkdir(parents=True)
         (bin_dir / "valkey").mkdir(parents=True)
-        for name in ("caddy", "jiuzhang-api", "netmgrd", "mirrorcap", "tproxyd", "havipd", "hasyncd", "logrotator.sh"):
+        for name in ("caddy", "jiuzhang-api", "netmgrd", "mirrorcap", "tproxyd", "havipd", "hasyncd", "xdpguard", "logrotator.sh"):
             (bin_dir / name).write_bytes(b"stub")
         pg_bin = bin_dir / "pg/lib/postgresql/16/bin/postgres"
         pg_bin.write_bytes(b"stub")

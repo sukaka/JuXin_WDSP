@@ -1,11 +1,15 @@
 package delivery
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jiuzhang-waf/server/internal/config"
 )
 
 // ---------- 整体结果判定 ----------
@@ -346,4 +350,231 @@ func TestCheckNoDefaultPasswordAllThreeAdminEnvs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCheckWAFDetection(t *testing.T) {
+	t.Run("ActiveCRSDir provider takes precedence and records rule_pack_version", func(t *testing.T) {
+		activeDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(activeDir, "REQUEST-901-INITIALIZATION.conf"), []byte("SecAction\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(activeDir, "README.txt"), []byte("ignore\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		svc := NewService(nil, &RunContext{
+			Cfg: &config.Config{WAF: config.WAFConfig{CRSDir: "/nonexistent/crs", CRSVersion: "4.28.0"}},
+		})
+		svc.SetActiveCRSDirProvider(func(context.Context) (string, string, string) {
+			return activeDir, "4.28.1", "pack-20261129"
+		})
+		got := checkWAFDetection(svc.rc)
+		if got.Result != ResultPass {
+			t.Fatalf("result=%s(%s), want PASS", got.Result, got.Message)
+		}
+		if got.Details["crs_dir"] != activeDir {
+			t.Errorf("crs_dir=%v, want %s", got.Details["crs_dir"], activeDir)
+		}
+		if got.Details["rule_files"] != 1 {
+			t.Errorf("rule_files=%v, want 1", got.Details["rule_files"])
+		}
+		if got.Details["crs_version"] != "4.28.1" {
+			t.Errorf("crs_version=%v, want 4.28.1", got.Details["crs_version"])
+		}
+		if got.Details["rule_pack_version"] != "pack-20261129" {
+			t.Errorf("rule_pack_version=%v, want pack-20261129", got.Details["rule_pack_version"])
+		}
+	})
+
+	t.Run("explicit empty dir fails", func(t *testing.T) {
+		emptyDir := t.TempDir()
+		got := checkWAFDetection(&RunContext{
+			Cfg: &config.Config{WAF: config.WAFConfig{CRSDir: emptyDir, CRSVersion: "4.28.0"}},
+		})
+		if got.Result != ResultFail {
+			t.Fatalf("result=%s(%s), want FAIL", got.Result, got.Message)
+		}
+	})
+
+	t.Run("explicit missing dir fails", func(t *testing.T) {
+		missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+		got := checkWAFDetection(&RunContext{
+			Cfg: &config.Config{WAF: config.WAFConfig{CRSDir: missingDir, CRSVersion: "4.28.0"}},
+		})
+		if got.Result != ResultFail {
+			t.Fatalf("result=%s(%s), want FAIL", got.Result, got.Message)
+		}
+	})
+
+	t.Run("gateway default path resolves to repo gateway/rules/crs/rules", func(t *testing.T) {
+		origWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(origWD) })
+		repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(repoRoot); err != nil {
+			t.Fatal(err)
+		}
+		got := checkWAFDetection(&RunContext{
+			Cfg: &config.Config{WAF: config.WAFConfig{CRSDir: "/etc/caddy/rules/crs/rules", CRSVersion: "4.28.0"}},
+		})
+		if got.Result != ResultPass {
+			t.Fatalf("result=%s(%s), want PASS", got.Result, got.Message)
+		}
+	})
+}
+
+func setupRuntimeComplianceRoot(t *testing.T, now time.Time) (string, *DeliveryAttestation) {
+	t.Helper()
+	srcRoot := setupFullComplianceRoot(t)
+	att, err := BuildAttestation(srcRoot, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtRoot := t.TempDir()
+	compDir := filepath.Join(rtRoot, "compliance")
+	if err := os.MkdirAll(compDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	notices, err := os.ReadFile(filepath.Join(srcRoot, "THIRD_PARTY_NOTICES.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(compDir, "THIRD_PARTY_NOTICES"), notices, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sbom, err := os.ReadFile(filepath.Join(srcRoot, "docs", "SBOM.spdx.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(compDir, "SBOM.spdx.json"), sbom, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	attBytes, err := json.MarshalIndent(att, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(compDir, "delivery-attestation.json"), attBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return rtRoot, att
+}
+
+func TestRuntimeComplianceMode(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+
+	t.Run("all runtime compliance checks PASS", func(t *testing.T) {
+		rtRoot, _ := setupRuntimeComplianceRoot(t, now)
+		rc := &RunContext{RepoRoot: rtRoot, Now: now}
+		for _, fn := range []func(*RunContext) ItemResult{
+			checkThirdPartyNotices,
+			checkSBOMExists,
+			checkDocsPresent,
+			checkVulnerabilityScan,
+			checkTestReports,
+		} {
+			got := fn(rc)
+			if got.Result != ResultPass {
+				t.Errorf("%s: result=%s(%s), want PASS", got.Key, got.Result, got.Message)
+			}
+		}
+	})
+
+	t.Run("tampered SBOM SHA256 fails sbom_exists and vulnerability_scan", func(t *testing.T) {
+		rtRoot, _ := setupRuntimeComplianceRoot(t, now)
+		if err := os.WriteFile(filepath.Join(rtRoot, "compliance", "SBOM.spdx.json"), []byte(`{"spdxVersion":"SPDX-2.3","tampered":true}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rc := &RunContext{RepoRoot: rtRoot, Now: now}
+		if got := checkSBOMExists(rc); got.Result != ResultFail {
+			t.Errorf("sbom_exists=%s(%s), want FAIL", got.Result, got.Message)
+		}
+		if got := checkVulnerabilityScan(rc); got.Result != ResultFail {
+			t.Errorf("vulnerability_scan=%s(%s), want FAIL", got.Result, got.Message)
+		}
+	})
+
+	t.Run("tampered THIRD_PARTY_NOTICES SHA256 fails third_party_notices", func(t *testing.T) {
+		rtRoot, _ := setupRuntimeComplianceRoot(t, now)
+		if err := os.WriteFile(filepath.Join(rtRoot, "compliance", "THIRD_PARTY_NOTICES"), []byte("tampered notices\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rc := &RunContext{RepoRoot: rtRoot, Now: now}
+		if got := checkThirdPartyNotices(rc); got.Result != ResultFail {
+			t.Errorf("third_party_notices=%s(%s), want FAIL", got.Result, got.Message)
+		}
+	})
+
+	t.Run("missing or corrupt attestation fails vulnerability_scan", func(t *testing.T) {
+		rtRoot, _ := setupRuntimeComplianceRoot(t, now)
+		attPath := filepath.Join(rtRoot, "compliance", "delivery-attestation.json")
+		if err := os.WriteFile(attPath, []byte("{corrupt"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rc := &RunContext{RepoRoot: rtRoot, Now: now}
+		if got := checkVulnerabilityScan(rc); got.Result != ResultFail {
+			t.Errorf("vulnerability_scan=%s(%s), want FAIL", got.Result, got.Message)
+		}
+		if err := os.Remove(attPath); err != nil {
+			t.Fatal(err)
+		}
+		if got := checkVulnerabilityScan(rc); got.Result != ResultFail {
+			t.Errorf("vulnerability_scan=%s(%s), want FAIL", got.Result, got.Message)
+		}
+	})
+
+	t.Run("ScriptsOK false or UnresolvedHighCount > 0 fails vulnerability_scan", func(t *testing.T) {
+		rtRoot, att := setupRuntimeComplianceRoot(t, now)
+		att.VulnScan.ScriptsOK = false
+		att.VulnScan.BrokenScripts = []string{"license-audit.sh(不可执行)"}
+		b, _ := json.Marshal(att)
+		if err := os.WriteFile(filepath.Join(rtRoot, "compliance", "delivery-attestation.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := checkVulnerabilityScan(&RunContext{RepoRoot: rtRoot, Now: now}); got.Result != ResultFail {
+			t.Errorf("ScriptsOK=false: result=%s(%s), want FAIL", got.Result, got.Message)
+		}
+
+		att.VulnScan.ScriptsOK = true
+		att.VulnScan.BrokenScripts = nil
+		att.VulnScan.UnresolvedHighCount = 2
+		b, _ = json.Marshal(att)
+		if err := os.WriteFile(filepath.Join(rtRoot, "compliance", "delivery-attestation.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := checkVulnerabilityScan(&RunContext{RepoRoot: rtRoot, Now: now}); got.Result != ResultFail {
+			t.Errorf("UnresolvedHighCount=2: result=%s(%s), want FAIL", got.Result, got.Message)
+		}
+	})
+
+	t.Run("stale register > 90 days warns via rc.Now real-time clock", func(t *testing.T) {
+		rtRoot, _ := setupRuntimeComplianceRoot(t, now)
+		future := now.Add(100 * 24 * time.Hour)
+		got := checkVulnerabilityScan(&RunContext{RepoRoot: rtRoot, Now: future})
+		if got.Result != ResultWarning {
+			t.Errorf("result=%s(%s), want WARNING", got.Result, got.Message)
+		}
+	})
+
+	t.Run("missing docs and zero reports still WARN honestly", func(t *testing.T) {
+		rtRoot, att := setupRuntimeComplianceRoot(t, now)
+		att.Docs.PresentCount = len(requiredDocs) - 1
+		att.Docs.Missing = []string{"docs/TEST_PLAN.md"}
+		att.TestReports.Count = 0
+		att.TestReports.Reports = nil
+		b, _ := json.Marshal(att)
+		if err := os.WriteFile(filepath.Join(rtRoot, "compliance", "delivery-attestation.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rc := &RunContext{RepoRoot: rtRoot, Now: now}
+		if got := checkDocsPresent(rc); got.Result != ResultWarning {
+			t.Errorf("docs_present=%s(%s), want WARNING", got.Result, got.Message)
+		}
+		if got := checkTestReports(rc); got.Result != ResultWarning {
+			t.Errorf("test_reports=%s(%s), want WARNING", got.Result, got.Message)
+		}
+	})
 }

@@ -86,13 +86,25 @@ func errf(status int, code, format string, args ...interface{}) *apiError {
 }
 
 // writeError 输出结构化错误并返回（供 handler 直接 return）。
-func writeError(w http.ResponseWriter, err error) {
+func (s *Service) writeError(w http.ResponseWriter, err error) {
 	var ae *apiError
 	if !errors.As(err, &ae) {
 		// Engine 错误归类映射
 		var unreachable *EngineUnreachable
 		switch {
 		case errors.As(err, &unreachable):
+			if s != nil && s.logger != nil {
+				cause := classifyUnreachableCause(unreachable.Err)
+				detail := ""
+				if unreachable.Err != nil {
+					detail = unreachable.Err.Error()
+				}
+				s.logger.Warn("Docker Engine 不可达",
+					"cause", cause,
+					"error", detail,
+					"hint", "请核对宿主机 /var/run/docker.sock 属组与 CONTAINEROPS_DOCKER_GID，以及 SELinux 标签",
+				)
+			}
 			ae = errf(http.StatusServiceUnavailable, "UNAVAILABLE", "Docker Engine 不可用")
 		case IsNotFound(err):
 			ae = errf(http.StatusNotFound, "CONTAINER_NOT_FOUND", "目标容器不存在")
@@ -139,7 +151,7 @@ func (s *Service) Handler() http.Handler {
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.logger.Error("containeropsd handler panic", "path", r.URL.Path, "panic", rec)
-				writeError(w, errf(http.StatusInternalServerError, "INTERNAL_ERROR", "内部错误"))
+				s.writeError(w, errf(http.StatusInternalServerError, "INTERNAL_ERROR", "内部错误"))
 			}
 		}()
 		mux.ServeHTTP(w, r)
@@ -241,12 +253,12 @@ type containerView struct {
 // handleListContainers GET /v1/containers
 func (s *Service) handleListContainers(w http.ResponseWriter, r *http.Request) {
 	if err := s.requireConfigured(); err != nil {
-		writeError(w, err)
+		s.writeError(w, err)
 		return
 	}
 	list, err := s.docker.ListContainers(r.Context(), s.cfg.Project)
 	if err != nil {
-		writeError(w, err)
+		s.writeError(w, err)
 		return
 	}
 	views := make([]containerView, 0, len(list))
@@ -287,7 +299,7 @@ func (s *Service) handleListContainers(w http.ResponseWriter, r *http.Request) {
 // handleLogs GET /v1/containers/{service}/logs?tail=N&since=UNIX_SECONDS
 func (s *Service) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if err := s.requireConfigured(); err != nil {
-		writeError(w, err)
+		s.writeError(w, err)
 		return
 	}
 	service := r.PathValue("service")
@@ -295,7 +307,7 @@ func (s *Service) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("tail"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 0 {
-			writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT", "tail 必须为非负整数"))
+			s.writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT", "tail 必须为非负整数"))
 			return
 		}
 		tail = clampTail(n)
@@ -304,25 +316,25 @@ func (s *Service) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("since"); raw != "" {
 		n, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || n < 0 {
-			writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT", "since 必须为非负 Unix 秒"))
+			s.writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT", "since 必须为非负 Unix 秒"))
 			return
 		}
 		since = n
 	}
 	inspect, err := s.resolveInspect(r.Context(), service)
 	if err != nil {
-		writeError(w, err)
+		s.writeError(w, err)
 		return
 	}
 	stream, err := s.docker.ContainerLogs(r.Context(), inspect.ID, tail, since)
 	if err != nil {
-		writeError(w, err)
+		s.writeError(w, err)
 		return
 	}
 	defer func() { _ = stream.Close() }()
 	lines, truncated, nextSince, err := ParseLogStream(stream, inspect.TTY(), MaxLogBytes)
 	if err != nil {
-		writeError(w, errf(http.StatusBadGateway, "DOCKER_ERROR", "读取日志失败: %v", err))
+		s.writeError(w, errf(http.StatusBadGateway, "DOCKER_ERROR", "读取日志失败: %v", err))
 		return
 	}
 	if nextSince == 0 {
@@ -345,31 +357,31 @@ type actionRequest struct {
 // handleSubmitAction POST /v1/containers/{service}/actions
 func (s *Service) handleSubmitAction(w http.ResponseWriter, r *http.Request) {
 	if err := s.requireConfigured(); err != nil {
-		writeError(w, err)
+		s.writeError(w, err)
 		return
 	}
 	service := r.PathValue("service")
 	var req actionRequest
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT", "请求体必须为合法 JSON"))
+		s.writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT", "请求体必须为合法 JSON"))
 		return
 	}
 	switch req.Action {
 	case ActionStart, ActionStop, ActionRestart, ActionUpdate:
 	default:
-		writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT",
+		s.writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT",
 			"不支持的动作 %q（允许 start|stop|restart|update）", req.Action))
 		return
 	}
 	// API 自停保护：api 服务只允许 restart（设计文档第 7 节）
 	if service == apiSelfService && req.Action != ActionRestart {
-		writeError(w, errf(http.StatusForbidden, "ACTION_NOT_ALLOWED",
+		s.writeError(w, errf(http.StatusForbidden, "ACTION_NOT_ALLOWED",
 			"服务 %q 仅允许 restart（API 自停保护），版本更新请走升级执行器通道", service))
 		return
 	}
 	if req.DelaySeconds < 0 {
-		writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT", "delay_seconds 不能为负"))
+		s.writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT", "delay_seconds 不能为负"))
 		return
 	}
 	if req.DelaySeconds > s.maxDelaySec {
@@ -377,18 +389,18 @@ func (s *Service) handleSubmitAction(w http.ResponseWriter, r *http.Request) {
 	}
 	// 受理前先行解析（fail-fast 404/403）；执行时仍会重新解析
 	if _, err := s.resolveContainer(r.Context(), service); err != nil {
-		writeError(w, err)
+		s.writeError(w, err)
 		return
 	}
 	job, err := s.jobs.create(service, req.Action)
 	if err != nil {
 		if errors.Is(err, errJobQueueFull) || errors.Is(err, errJobStoreFull) {
 			w.Header().Set("Retry-After", "1")
-			writeError(w, errf(http.StatusTooManyRequests, "JOB_QUEUE_FULL", "活动任务数已达上限，请稍后重试"))
+			s.writeError(w, errf(http.StatusTooManyRequests, "JOB_QUEUE_FULL", "活动任务数已达上限，请稍后重试"))
 			return
 		}
 		s.logger.Error("创建运维任务失败", "service", service, "action", req.Action, "error", err)
-		writeError(w, errf(http.StatusInternalServerError, "INTERNAL_ERROR", "创建任务失败"))
+		s.writeError(w, errf(http.StatusInternalServerError, "INTERNAL_ERROR", "创建任务失败"))
 		return
 	}
 	s.workersOnce.Do(s.startJobWorkers)
@@ -408,17 +420,17 @@ func (s *Service) handleSubmitAction(w http.ResponseWriter, r *http.Request) {
 // handleGetAction GET /v1/actions/{job_id}
 func (s *Service) handleGetAction(w http.ResponseWriter, r *http.Request) {
 	if err := s.requireConfigured(); err != nil {
-		writeError(w, err)
+		s.writeError(w, err)
 		return
 	}
 	jobID := r.PathValue("job_id")
 	if !ValidJobID(jobID) {
-		writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT", "任务 ID 格式不合法"))
+		s.writeError(w, errf(http.StatusBadRequest, "INVALID_ARGUMENT", "任务 ID 格式不合法"))
 		return
 	}
 	job, ok := s.jobs.get(jobID)
 	if !ok {
-		writeError(w, errf(http.StatusNotFound, "JOB_NOT_FOUND", "任务不存在"))
+		s.writeError(w, errf(http.StatusNotFound, "JOB_NOT_FOUND", "任务不存在"))
 		return
 	}
 	writeJSON(w, http.StatusOK, job)

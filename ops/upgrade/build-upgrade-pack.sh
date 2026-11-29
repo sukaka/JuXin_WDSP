@@ -5,7 +5,7 @@
 # 涉及的变更组件镜像。Bug 修复也使用本脚本；全新安装/跨
 # 主版本/基础设施变更请用 ops/offline-package/build.sh（规则见 docs/UPGRADE_PACKAGE_POLICY.md）。
 #
-# 组件 → 镜像 → Dockerfile（构建上下文）→ compose 服务 映射（共 11 个自研容器组件）：
+# 组件 → 镜像 → Dockerfile（构建上下文）→ compose 服务 映射（共 12 个自研容器组件）：
 #   api          → jiuzhang-server:<to>       → server/Dockerfile                      （上下文=仓库根）                    → api
 #   web          → jiuzhang-web:<to>          → web/Dockerfile                         （上下文=web/）                       → web
 #   gateway      → jiuzhang-gateway:<to>      → gateway/Dockerfile                     （上下文=gateway/）                   → gateway
@@ -14,6 +14,7 @@
 #   tproxyd      → jiuzhang-tproxyd:<to>      → gateway/images/tproxyd/Dockerfile      （上下文=gateway/）                   → tproxyd
 #   havipd       → jiuzhang-havipd:<to>       → gateway/images/havipd/Dockerfile       （上下文=gateway/）                   → havipd
 #   hasyncd      → jiuzhang-hasyncd:<to>      → gateway/images/hasyncd/Dockerfile      （上下文=gateway/）                   → hasyncd
+#   xdpguard     → jiuzhang-xdpguard:<to>     → gateway/images/xdpguard/Dockerfile     （上下文=gateway/）                   → xdpguard
 #   logrotator   → jiuzhang-logrotator:<to>   → gateway/images/logrotator/Dockerfile   （上下文=gateway/images/logrotator/） → logrotator
 #   containerops → jiuzhang-containerops:<to> → deployment/containerops/Dockerfile     （上下文=仓库根）                    → containerops
 #   pcapd        → jiuzhang-pcapd:<to>        → gateway/images/pcapd/Dockerfile        （上下文=gateway/）                   → pcapd
@@ -23,7 +24,7 @@
 #   基准引用：wdsp-v<--from> tag（git rev-parse --verify；tag 缺失报错并提示先
 #   git fetch --tags——本脚本只读仓库，绝不自行 fetch 或任何 git 写操作）。
 #   变更清单：git diff --name-only wdsp-v<from>..HEAD + 工作区未提交改动（含未跟踪，
-#   存在时打印警告，正式包建议先提交再构建）。支持全 11 组件精确路径映射并自动跳过
+#   存在时打印警告，正式包建议先提交再构建）。支持全 12 组件精确路径映射并自动跳过
 #   纯测试/文档/构建工具路径；宿主机编排与执行器自身变更（deployment/、docker-compose*.yml、
 #   upgrade-executor.sh、install-executor.sh、image-delta.py、wdsp-agent/、packaging/）
 #   仍 fail-closed 拒绝打包。
@@ -74,7 +75,7 @@ usage() {
       --arch ARCH         目标架构 amd64|arm64（缺省取宿主机架构；x86_64/aarch64 自动归一）
       --components LIST   默认 auto 自动识别；可显式传空格或逗号分隔的组件清单；
                           白名单: api web gateway netmgrd mirrorcap tproxyd
-                          havipd hasyncd logrotator containerops pcapd；
+                          havipd hasyncd xdpguard logrotator containerops pcapd；
                           或 "auto"：以 wdsp-v<--from> tag 为基准自动识别变更组件
                           （与显式清单互斥；tag 缺失时报错并提示先 git fetch --tags；
                           路径→组件映射见脚本头注释）
@@ -205,8 +206,8 @@ for _c in $_raw_items; do
     continue
   fi
   case "$_c" in
-    api|web|gateway|netmgrd|mirrorcap|tproxyd|havipd|hasyncd|logrotator|containerops|pcapd) ;;
-    *) printf '未知组件: %s（白名单: api web gateway netmgrd mirrorcap tproxyd havipd hasyncd logrotator containerops pcapd，或 auto 自动识别）\n' "$_c" >&2; exit 2 ;;
+    api|web|gateway|netmgrd|mirrorcap|tproxyd|havipd|hasyncd|xdpguard|logrotator|containerops|pcapd) ;;
+    *) printf '未知组件: %s（白名单: api web gateway netmgrd mirrorcap tproxyd havipd hasyncd xdpguard logrotator containerops pcapd，或 auto 自动识别）\n' "$_c" >&2; exit 2 ;;
   esac
   COMPONENTS+=("$_c")
 done
@@ -247,6 +248,7 @@ component_image() { # 组件 → 镜像名:目标版本
     tproxyd) printf 'jiuzhang-tproxyd:%s\n' "$TO_VERSION" ;;
     havipd) printf 'jiuzhang-havipd:%s\n' "$TO_VERSION" ;;
     hasyncd) printf 'jiuzhang-hasyncd:%s\n' "$TO_VERSION" ;;
+    xdpguard) printf 'jiuzhang-xdpguard:%s\n' "$TO_VERSION" ;;
     logrotator) printf 'jiuzhang-logrotator:%s\n' "$TO_VERSION" ;;
     containerops) printf 'jiuzhang-containerops:%s\n' "$TO_VERSION" ;;
     pcapd) printf 'jiuzhang-pcapd:%s\n' "$TO_VERSION" ;;
@@ -262,6 +264,7 @@ component_dockerfile() {
     tproxyd) printf 'gateway/images/tproxyd/Dockerfile\n' ;;
     havipd) printf 'gateway/images/havipd/Dockerfile\n' ;;
     hasyncd) printf 'gateway/images/hasyncd/Dockerfile\n' ;;
+    xdpguard) printf 'gateway/images/xdpguard/Dockerfile\n' ;;
     logrotator) printf 'gateway/images/logrotator/Dockerfile\n' ;;
     containerops) printf 'deployment/containerops/Dockerfile\n' ;;
     pcapd) printf 'gateway/images/pcapd/Dockerfile\n' ;;
@@ -272,7 +275,7 @@ component_context() {
     api|containerops) printf '.\n' ;;
     web) printf 'web\n' ;;
     logrotator) printf 'gateway/images/logrotator\n' ;;
-    gateway|netmgrd|mirrorcap|tproxyd|havipd|hasyncd|pcapd) printf 'gateway\n' ;;
+    gateway|netmgrd|mirrorcap|tproxyd|havipd|hasyncd|xdpguard|pcapd) printf 'gateway\n' ;;
   esac
 }
 
@@ -349,7 +352,7 @@ PY
 
   # 路径 → 组件映射（顺序敏感；测试文件先跳过，细粒度组件路径先于 server/、gateway/ 兜底）
   auto_api=() auto_containerops=() auto_gateway=() auto_hasyncd=() auto_havipd=() auto_logrotator=() auto_mirrorcap=()
-  auto_netmgrd=() auto_pcapd=() auto_tproxyd=() auto_web=()
+  auto_netmgrd=() auto_pcapd=() auto_tproxyd=() auto_web=() auto_xdpguard=()
   auto_ignored=() auto_unmatched=() auto_host=()
   for _p in "${changed_all[@]}"; do
     case "$_p" in
@@ -362,20 +365,20 @@ PY
       gateway/dynamic_security/go.mod|gateway/dynamic_security/go.sum)
         auto_api+=("$_p"); auto_containerops+=("$_p"); auto_gateway+=("$_p")
         auto_hasyncd+=("$_p"); auto_havipd+=("$_p")
-        auto_mirrorcap+=("$_p"); auto_netmgrd+=("$_p"); auto_pcapd+=("$_p"); auto_tproxyd+=("$_p") ;;
+        auto_mirrorcap+=("$_p"); auto_netmgrd+=("$_p"); auto_pcapd+=("$_p"); auto_tproxyd+=("$_p"); auto_xdpguard+=("$_p") ;;
       gateway/dynamic_security/*)
         auto_api+=("$_p"); auto_containerops+=("$_p"); auto_gateway+=("$_p")
         auto_mirrorcap+=("$_p"); auto_pcapd+=("$_p") ;;
       gateway/pcapevidence/go.mod|gateway/pcapevidence/go.sum)
         auto_api+=("$_p"); auto_containerops+=("$_p"); auto_gateway+=("$_p")
         auto_hasyncd+=("$_p"); auto_havipd+=("$_p")
-        auto_mirrorcap+=("$_p"); auto_netmgrd+=("$_p"); auto_pcapd+=("$_p"); auto_tproxyd+=("$_p") ;;
+        auto_mirrorcap+=("$_p"); auto_netmgrd+=("$_p"); auto_pcapd+=("$_p"); auto_tproxyd+=("$_p"); auto_xdpguard+=("$_p") ;;
       gateway/pcapevidence/*)
         auto_api+=("$_p"); auto_containerops+=("$_p"); auto_pcapd+=("$_p") ;;
       gateway/modules/jiuzhang_guard/go.mod|gateway/modules/jiuzhang_guard/go.sum|gateway/.dockerignore)
         auto_gateway+=("$_p"); auto_hasyncd+=("$_p"); auto_havipd+=("$_p")
         auto_mirrorcap+=("$_p"); auto_netmgrd+=("$_p")
-        auto_pcapd+=("$_p"); auto_tproxyd+=("$_p") ;;
+        auto_pcapd+=("$_p"); auto_tproxyd+=("$_p"); auto_xdpguard+=("$_p") ;;
       gateway/modules/jiuzhang_guard/apievents/*)
         auto_gateway+=("$_p"); auto_mirrorcap+=("$_p"); auto_pcapd+=("$_p") ;;
       gateway/modules/jiuzhang_guard/netif/*)
@@ -386,13 +389,14 @@ PY
       gateway/tproxyd/*|gateway/cmd/tproxyd/*|gateway/images/tproxyd/*) auto_tproxyd+=("$_p") ;;
       gateway/havipd/*|gateway/cmd/havipd/*|gateway/images/havipd/*) auto_havipd+=("$_p") ;;
       gateway/hasyncd/*|gateway/cmd/hasyncd/*|gateway/images/hasyncd/*) auto_hasyncd+=("$_p") ;;
+      gateway/xdpguard/*|gateway/cmd/xdpguard/*|gateway/images/xdpguard/*) auto_xdpguard+=("$_p") ;;
       gateway/pcapcapture/*|gateway/cmd/pcapd/*|gateway/images/pcapd/*) auto_pcapd+=("$_p") ;;
       gateway/images/logrotator/*) auto_logrotator+=("$_p") ;;
       gateway/rules/*) auto_api+=("$_p"); auto_gateway+=("$_p") ;;
       gateway/go.mod|gateway/go.sum)
         auto_gateway+=("$_p"); auto_hasyncd+=("$_p"); auto_havipd+=("$_p")
         auto_mirrorcap+=("$_p"); auto_netmgrd+=("$_p")
-        auto_pcapd+=("$_p"); auto_tproxyd+=("$_p") ;;
+        auto_pcapd+=("$_p"); auto_tproxyd+=("$_p"); auto_xdpguard+=("$_p") ;;
       .dockerignore) auto_api+=("$_p"); auto_containerops+=("$_p") ;;
       gateway/*) auto_gateway+=("$_p") ;;
       ops/*/tests/*|ops/healthcheck/*_test.py|docs/*|test/*|tools/*|scripts/*|licenses/*|diagram/*|output/*|dist/*|.github/*|.agent/*|*.md|.gitignore) auto_ignored+=("$_p") ;;
@@ -440,6 +444,7 @@ PY
   ((${#auto_pcapd[@]} > 0))        && auto_take pcapd "${auto_pcapd[@]}"
   ((${#auto_tproxyd[@]} > 0))      && auto_take tproxyd "${auto_tproxyd[@]}"
   ((${#auto_web[@]} > 0))          && auto_take web "${auto_web[@]}"
+  ((${#auto_xdpguard[@]} > 0))     && auto_take xdpguard "${auto_xdpguard[@]}"
   ((${#AUTO_DETECTED[@]} > 0)) \
     || die "auto 未识别出需要构建的镜像组件（变更均为 ops/deployment/docs/测试等非镜像路径）；如需发版请显式使用 --components"
   COMPONENTS=("${AUTO_DETECTED[@]}")
@@ -661,21 +666,23 @@ if [[ -f "$SCRIPT_DIR/image-delta.py" ]]; then
   install -m 0755 "$SCRIPT_DIR/image-delta.py" "$package_dir/installer/image-delta.py"
 fi
 
-# 新组件 compose 片段：当升级包包含可首次引入的 sidecar 组件（netmgrd / havipd / hasyncd）时，
+# 新组件 compose 片段：当升级包包含可首次引入的 sidecar 组件（netmgrd / havipd / hasyncd / xdpguard）时，
 # 产出 compose/upgrade-services.yml；若宿主旧 compose 缺失该服务，执行器在安全校验通过后
 # 并入 <HOST_STATE_DIR>/compose-overrides.d/ 并创建服务；若宿主已具备该服务则忽略此片段。
 has_netmgrd=false
 has_havipd=false
 has_hasyncd=false
+has_xdpguard=false
 for comp in "${COMPONENTS[@]}"; do
   case "$comp" in
-    netmgrd) has_netmgrd=true ;;
-    havipd)  has_havipd=true ;;
-    hasyncd) has_hasyncd=true ;;
+    netmgrd)  has_netmgrd=true ;;
+    havipd)   has_havipd=true ;;
+    hasyncd)  has_hasyncd=true ;;
+    xdpguard) has_xdpguard=true ;;
   esac
 done
 has_compose_fragment=false
-if [[ "$has_netmgrd" == "true" || "$has_havipd" == "true" || "$has_hasyncd" == "true" ]]; then
+if [[ "$has_netmgrd" == "true" || "$has_havipd" == "true" || "$has_hasyncd" == "true" || "$has_xdpguard" == "true" ]]; then
   has_compose_fragment=true
   mkdir -p "$package_dir/compose"
   {
@@ -766,6 +773,34 @@ EOF
     depends_on:
       gateway: {condition: service_started}
     networks: [jiuzhang-internal]
+EOF
+    fi
+    if [[ "$has_xdpguard" == "true" ]]; then
+      cat <<EOF
+  xdpguard:
+    image: jiuzhang-xdpguard:${TO_VERSION}
+    container_name: jiuzhang-xdpguard
+    restart: unless-stopped
+    network_mode: host
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [BPF, NET_ADMIN, SETUID, SETGID, SETPCAP]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:size=8m,mode=1777"]
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    environment:
+      XDPGUARD_DROP_PRIVS: "1"
+      XDPGUARD_SOCKET: /var/run/caddy/sidecars/xdpguard.sock
+      XDPGUARD_ATTACH_MODE: \${XDPGUARD_ATTACH_MODE:-auto}
+      XDPGUARD_EXCLUDE_INTERFACES: \${XDPGUARD_EXCLUDE_INTERFACES:-}
+    volumes:
+      - gateway-admin:/var/run/caddy
+    depends_on:
+      gateway: {condition: service_started}
 EOF
     fi
     cat <<EOF

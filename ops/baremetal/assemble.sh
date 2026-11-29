@@ -6,7 +6,7 @@
 # 【不删除 bin/】），最后打 tar.gz 并生成 .sha256 旁车。
 #
 # 用法：bash ops/baremetal/assemble.sh
-# 前置：bin/ 下已具备 caddy / jiuzhang-api / netmgrd / mirrorcap / tproxyd / havipd / hasyncd / logrotator.sh / pg/ / valkey/
+# 前置：bin/ 下已具备 caddy / jiuzhang-api / netmgrd / mirrorcap / tproxyd / havipd / hasyncd / xdpguard / logrotator.sh / pg/ / valkey/
 # 兼容 macOS /bin/bash 3.2。
 set -euo pipefail
 
@@ -33,7 +33,7 @@ runtime_copy() {
 
 # ---------- 0. 前置检查：bin/ 半成品必须已就绪（保留，不删） ----------
 log_info "==> [0/6] 前置检查（bin/ 半成品）"
-for f in caddy jiuzhang-api netmgrd mirrorcap tproxyd havipd hasyncd logrotator.sh; do
+for f in caddy jiuzhang-api netmgrd mirrorcap tproxyd havipd hasyncd xdpguard logrotator.sh; do
   [[ -f "${DIST_DIR}/bin/${f}" ]] || die "缺少 ${DIST_DIR}/bin/${f}——请先执行 ops/baremetal/build-binaries.sh"
 done
 [[ -x "${DIST_DIR}/bin/pg/lib/postgresql/16/bin/postgres" ]] || die "缺少 bin/pg 运行库——请先执行 ops/baremetal/build-runtimes.sh"
@@ -59,7 +59,7 @@ log_info "==> [1/6] 构建管理前端（web/，npm ci + npm run build）"
 
 # ---------- 2. 清理非 bin 旧内容（绝不触碰 bin/） ----------
 log_info "==> [2/6] 刷新包目录（保留 bin/）"
-for item in web console gateway migrations assets geoip ops systemd tmpfiles.d \
+for item in web console gateway migrations assets geoip compliance ops systemd tmpfiles.d \
             env.template install.sh uninstall.sh backup.sh restore.sh README.md; do
   rm -rf "${DIST_DIR:?}/${item}"
 done
@@ -93,6 +93,20 @@ grep -q 'source "$SCRIPT_DIR/lib/common.sh"' "${DIST_DIR}/ops/console-cert.sh" \
 cp "${REPO_ROOT}/ops/lib/fingerprint.sh" "${DIST_DIR}/ops/fingerprint.sh"
 cp "${REPO_ROOT}/ops/lib/pg-tune.sh" "${DIST_DIR}/ops/pg-tune.sh"
 cp "${REPO_ROOT}/ops/lib/common.sh" "${DIST_DIR}/ops/lib/common.sh"
+
+# 合规运行态资产（THIRD_PARTY_NOTICES、SBOM.spdx.json 与构建期 delivery-attestation.json）
+mkdir -p "${DIST_DIR}/compliance"
+[[ -s "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" ]] || die "缺少 ${REPO_ROOT}/THIRD_PARTY_NOTICES.md"
+[[ -s "${REPO_ROOT}/docs/SBOM.spdx.json" ]] || die "缺少 ${REPO_ROOT}/docs/SBOM.spdx.json"
+cp "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" "${DIST_DIR}/compliance/THIRD_PARTY_NOTICES"
+cp "${REPO_ROOT}/docs/SBOM.spdx.json" "${DIST_DIR}/compliance/SBOM.spdx.json"
+if [[ -n "${DELIVERYATTEST_BIN:-}" ]]; then
+  [[ -x "${DELIVERYATTEST_BIN}" ]] || die "DELIVERYATTEST_BIN 不可执行：${DELIVERYATTEST_BIN}"
+  "${DELIVERYATTEST_BIN}" --root "${REPO_ROOT}" --out "${DIST_DIR}/compliance/delivery-attestation.json"
+else
+  command -v go >/dev/null 2>&1 || die "缺少 go（或设置 DELIVERYATTEST_BIN）以生成 compliance/delivery-attestation.json"
+  (cd "${REPO_ROOT}/server" && go run ./cmd/deliveryattest --root "${REPO_ROOT}" --out "${DIST_DIR}/compliance/delivery-attestation.json")
+fi
 
 # ---------- 4. 拷贝静态包源（模板/单元/脚本/README） ----------
 log_info "==> [4/6] 汇集包源（ops/baremetal/package/）"

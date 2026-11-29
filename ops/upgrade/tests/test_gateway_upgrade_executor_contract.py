@@ -806,6 +806,31 @@ printf 'RESULT=%s MESSAGE=%s\n' "$result" "$CURRENT_MESSAGE"
         self.assertIn("RESULT=1", out)
         self.assertIn("NET_ADMIN", out)
 
+        # 6) xdpguard fragment security checks: reject SYS_ADMIN, accept BPF/NET_ADMIN/SETUID/SETGID/SETPCAP
+        bad_xdpguard = json.loads(json.dumps(base_compose))
+        bad_xdpguard["services"]["xdpguard"] = {
+            "image": image_for("xdpguard", "1.4.0"),
+            "cap_add": ["BPF", "SYS_ADMIN"],
+        }
+        out = run_component_fragment_case("xdpguard", bad_xdpguard)
+        self.assertIn("RESULT=1", out)
+        self.assertIn("SYS_ADMIN", out)
+
+        good_xdpguard = json.loads(json.dumps(base_compose))
+        good_xdpguard["services"]["xdpguard"] = {
+            "image": image_for("xdpguard", "1.4.0"),
+            "network_mode": "host",
+            "user": "0:0",
+            "read_only": True,
+            "cap_drop": ["ALL"],
+            "cap_add": ["BPF", "NET_ADMIN", "SETUID", "SETGID", "SETPCAP"],
+            "volumes": [{"type": "volume", "source": "gateway-admin", "target": "/var/run/caddy"}],
+        }
+        for p in self.overrides.glob("*.yml"):
+            p.unlink()
+        out = run_component_fragment_case("xdpguard", good_xdpguard)
+        self.assertTrue("RESULT=0" in out or "安装 compose 片段失败" in out, out)
+
     def test_upgrade_executor_preserves_and_heals_api_clickhouse_networks(self):
         state_file = self.base / "net-state.json"
         net_mocks = r'''

@@ -25,6 +25,14 @@ func NewService(store *Store, rc *RunContext) *Service {
 	return &Service{store: store, rc: rc}
 }
 
+// SetActiveCRSDirProvider 注入当前生效 CRS 规则目录提供者（来自 rulepacks.Service.ActiveRulesInfo）。
+func (s *Service) SetActiveCRSDirProvider(fn func(ctx context.Context) (dir, version, rulePackVersion string)) *Service {
+	if s != nil && s.rc != nil {
+		s.rc.ActiveCRSDir = fn
+	}
+	return s
+}
+
 // Run 执行全部交付检查项并落库，返回检查记录与明细。
 func (s *Service) Run(ctx context.Context, requestedBy uuid.UUID) (*CheckRun, []ItemResult, error) {
 	run, err := s.store.CreateRun(ctx, &requestedBy)

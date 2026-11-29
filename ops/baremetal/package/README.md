@@ -3,8 +3,8 @@
 九章 WEB 应用智能防护系统 V2.0（WDSP 产品线）的免 Docker 裸机交付包。
 面向 openEuler x86_64（含兆芯 KX/KH、海光 C86 等 x86-64 兼容信创平台）等
 不便或不允许运行 Docker 的生产环境：全部组件（PostgreSQL 16、Valkey 8、
-Caddy 网关/控制台、管理后端 API、netmgrd、mirrorcap、tproxyd、logrotator）随包携带，
-由 systemd 托管，单一运行账户 `jiuzhang`（netmgrd 例外，以 root 运行）。
+Caddy 网关/控制台、管理后端 API、netmgrd、mirrorcap、tproxyd、havipd、hasyncd、xdpguard、logrotator）随包携带，
+由 systemd 托管，单一运行账户 `jiuzhang`（netmgrd 与 havipd 例外，以 root 运行）。
 
 - 默认安装根：`/opt/jiuzhang-wdsp`（下文记作 `$R`，可用 `INSTALL_ROOT` 覆盖）
 - 包内布局 = 安装后布局；目标机仅需 glibc 系统环境 + systemd + curl/openssl/iproute2
@@ -12,17 +12,18 @@ Caddy 网关/控制台、管理后端 API、netmgrd、mirrorcap、tproxyd、logr
 ## 目录结构
 
 ```
-bin/                   caddy / jiuzhang-api / netmgrd / mirrorcap / tproxyd / logrotator.sh / pg/ / valkey/
+bin/                   caddy / jiuzhang-api / netmgrd / mirrorcap / tproxyd / havipd / hasyncd / xdpguard / logrotator.sh / pg/ / valkey/
 web/                   管理前端 SPA（web/dist 构建产物）
 console/               控制台 Caddyfile 模板（双栈 / 仅 HTTP）
 gateway/               Caddyfile.bootstrap.template、blockpage.html、rules/（CRS 等规则）
 migrations/            数据库迁移（api 启动时自动执行）
 assets/fonts/          报表字体（NotoSansCJKsc）
 geoip/                 GeoIP 离线库（ip2region_v4.xdb、city-ipv6.mmdb、country.mmdb，支持放官方 DB-IP Lite .mmdb）
+compliance/            运行态合规声明与构建期证明（THIRD_PARTY_NOTICES、SBOM.spdx.json、delivery-attestation.json）
 env.template           运行环境模板（install.sh 渲染为 $R/env）
 ops/                   console-cert.sh / fingerprint.sh / backup.sh / restore.sh / lib/common.sh
-systemd/               9 个单元模板（install.sh 渲染安装）
-tmpfiles.d/jiuzhang.conf   Coraza 持久化目录声明（/tmp/coraza）
+systemd/               12 个单元模板（install.sh 渲染安装，含可选 jiuzhang-hasyncd）
+tmpfiles.d/jiuzhang.conf   Coraza 持久化目录与 /run/caddy/sidecars 兼容软链声明
 install.sh uninstall.sh backup.sh restore.sh README.md
 ```
 
@@ -38,7 +39,7 @@ $R/data/caddy-console/        控制台 Caddy XDG 目录（与网关隔离）
 $R/data/runtime/              api 数据（geoip/ license/ certificates/ configs/ backups/ hostctl/ rulepack-archives/ …）
 $R/data/rules/                离线 WAF 规则包版本化存储（releases/builtin-<ver> + 相对软链 current；api/hasyncd 读写，gateway/mirrorcap 只读）
 $R/data/logs/caddy/           全部网关日志（caddy/access/coraza-audit/guard-events/api-runtime-events/…）
-$R/data/run/caddy/            admin.sock 与 sidecars/（network.json ↔ netmgrd、mirrorcap.json ↔ mirrorcap、tproxyd.json ↔ tproxyd）
+$R/data/run/caddy/            admin.sock 与 sidecars/（network.json ↔ netmgrd、mirrorcap.json ↔ mirrorcap、tproxyd.json ↔ tproxyd、ha-vip.json ↔ havipd、xdpguard.sock ↔ xdpguard）
 $R/backups/                   backup.sh 产物
 ```
 
@@ -46,7 +47,7 @@ $R/backups/                   backup.sh 产物
 
 ```bash
 ops/baremetal/build-runtimes.sh   # 产出 bin/pg、bin/valkey（仅需在有更新时执行）
-ops/baremetal/build-binaries.sh   # 产出 bin/caddy、jiuzhang-api、netmgrd、mirrorcap、tproxyd、logrotator.sh
+ops/baremetal/build-binaries.sh   # 产出 bin/caddy、jiuzhang-api、netmgrd、mirrorcap、tproxyd、havipd、hasyncd、xdpguard、logrotator.sh
 ops/baremetal/assemble.sh         # 构建前端并组装 dist/jiuzhang-wdsp-baremetal-linux-amd64/
                                   # + tar.gz + .sha256（不删 bin/，可重复执行）
 ```
@@ -71,7 +72,7 @@ sudo bash install.sh
 创建 `jiuzhang` 账户 → 部署文件 → 生成随机口令写入 `$R/env` → initdb +
 createdb（jiuzhang_waf）→ 渲染 valkey.conf → 生成控制台自签证书 →
 写宿主机指纹与 GeoIP → 渲染 Caddy 配置 → 建宿主兼容符号链接 →
-安装 9 个 systemd 单元 → 按序启动 → 健康等待（各 60s 上限）→ firewalld 放行。
+安装 12 个 systemd 单元 → 按序启动 11 个默认单元 → 健康等待（各 60s 上限）→ firewalld 放行。
 
 安装完成后：
 
@@ -122,7 +123,7 @@ sudo systemctl start jiuzhang-api
 
 ```bash
 systemctl status jiuzhang-postgres jiuzhang-valkey jiuzhang-gateway \
-  jiuzhang-api jiuzhang-web jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-logrotator
+  jiuzhang-api jiuzhang-web jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-xdpguard jiuzhang-logrotator
 journalctl -u jiuzhang-api --since '1 hour ago'        # 单服务日志
 journalctl -u 'jiuzhang-*' -f                          # 全部组件日志
 ```
@@ -157,6 +158,7 @@ journalctl -u 'jiuzhang-*' -f                          # 全部组件日志
   /etc/caddy/certs              -> $R/data/runtime/certificates
   /srv/jiuzhang/blockpage.html  -> $R/gateway/blockpage.html
   /var/log/caddy                -> $R/data/logs/caddy
+  /var/run/caddy/sidecars       -> $R/data/run/caddy/sidecars
   ```
 - 切勿对网关 Caddy 去掉 `--resume` 启动（会清空站点发布配置）；
   切勿把 console/Caddyfile 交给网关单元使用（二者 XDG 目录与 autosave 完全隔离）

@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -19,6 +23,23 @@ func main() {
 	// Tighten default file mode creation mask so the Unix socket never opens world-accessible.
 	syscall.Umask(0o007)
 
+	if hasHealthcheckFlag(os.Args[1:]) {
+		if err := maybeDropHealthcheckPrivileges(); err != nil {
+			fmt.Fprintf(os.Stderr, "xdpguard healthcheck privilege drop error: %v\n", err)
+			os.Exit(1)
+		}
+		if err := runHealthcheck(os.Args[1:], os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "xdpguard healthcheck failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if err := maybeDropPrivileges(); err != nil {
+		fmt.Fprintf(os.Stderr, "xdpguard privilege drop error: %v\n", err)
+		os.Exit(1)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -28,10 +49,93 @@ func main() {
 	}
 }
 
+func hasHealthcheckFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--healthcheck" || arg == "-healthcheck" || arg == "--healthcheck=true" || arg == "--healthcheck=1" {
+			return true
+		}
+	}
+	return false
+}
+
+func runHealthcheck(args []string, logOut io.Writer) error {
+	fs := flag.NewFlagSet("xdpguard", flag.ContinueOnError)
+	fs.SetOutput(logOut)
+
+	hc := fs.Bool("healthcheck", false, "Probe running xdpguard Unix socket /healthz endpoint and exit")
+	socketPath := fs.String("socket", envOrDefault("XDPGUARD_SOCKET", xdpguard.DefaultSocketPath), "Unix Domain Socket path (zero TCP ports)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected positional arguments: %v", fs.Args())
+	}
+	if !*hc {
+		return errors.New("--healthcheck flag is required")
+	}
+	return probeHealthz(strings.TrimSpace(*socketPath))
+}
+
+func probeHealthz(socketPath string) error {
+	if err := xdpguard.ValidateSocketPath(socketPath); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(socketPath)
+	if err != nil {
+		return fmt.Errorf("stat socket %q: %w", socketPath, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("socket path %q must not be a symlink", socketPath)
+	}
+	if fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("socket path %q is not a Unix socket", socketPath)
+	}
+
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, "unix", socketPath)
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/healthz", nil)
+	if err != nil {
+		return fmt.Errorf("build healthz request: %w", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("GET /healthz on %q: %w", socketPath, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected /healthz status %d", resp.StatusCode)
+	}
+
+	var hz xdpguard.HealthzResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&hz); err != nil {
+		return fmt.Errorf("decode /healthz JSON: %w", err)
+	}
+	if hz.Status != xdpguard.StatusOK && hz.Status != xdpguard.StatusDegraded {
+		return fmt.Errorf("unhealthy /healthz status %q (mode=%q error=%q)", hz.Status, hz.Mode, hz.Error)
+	}
+	return nil
+}
+
 func run(ctx context.Context, args []string, logOut io.Writer) error {
 	fs := flag.NewFlagSet("xdpguard", flag.ContinueOnError)
 	fs.SetOutput(logOut)
 
+	_ = fs.Bool("healthcheck", false, "Probe running xdpguard Unix socket /healthz endpoint and exit")
 	socketPath := fs.String("socket", envOrDefault("XDPGUARD_SOCKET", xdpguard.DefaultSocketPath), "Unix Domain Socket path (zero TCP ports)")
 	interfacesRaw := fs.String("interfaces", os.Getenv("XDPGUARD_INTERFACES"), "Optional comma-separated default physical interfaces")
 	excludeRaw := fs.String("exclude-interfaces", os.Getenv("XDPGUARD_EXCLUDE_INTERFACES"), "Comma-separated management interfaces strictly excluded from XDP")

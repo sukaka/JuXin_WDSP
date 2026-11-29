@@ -989,7 +989,7 @@ func newWithVendorKeys(cfg *config.Config, db *pgxpool.Pool, c *cache.Client, ve
 	deliverySvc := delivery.NewService(deliveryStore, &delivery.RunContext{
 		DB: db, Health: healthStore, Audits: auditSvc, Settings: settingsSvc, Cfg: cfg,
 		DataDir:  cfg.Gateway.DataDir,
-		RepoRoot: "/app",
+		RepoRoot: resolveDeliveryRepoRoot(),
 		CachePing: func(ctx context.Context) error {
 			return c.Redis().Ping(ctx).Err()
 		},
@@ -1202,6 +1202,10 @@ func newWithVendorKeys(cfg *config.Config, db *pgxpool.Pool, c *cache.Client, ve
 		}
 	})
 	ruleHandler.SetActiveSourceProvider(func(ctx context.Context) (string, string, string) {
+		info := rulePackSvc.ActiveRulesInfo(ctx)
+		return info.CRSRulesDir, info.CRSVersion, info.RulePackVersion
+	})
+	deliverySvc.SetActiveCRSDirProvider(func(ctx context.Context) (string, string, string) {
 		info := rulePackSvc.ActiveRulesInfo(ctx)
 		return info.CRSRulesDir, info.CRSVersion, info.RulePackVersion
 	})
@@ -3370,6 +3374,23 @@ func initEncryption(cfg *config.Config) (*encryption.Service, error) {
 	}
 	slog.Warn("JIUZHANG_MASTER_KEY not set, using a temporary in-memory master key (dev only, encrypted data will not survive restart)")
 	return encryption.NewFromString(key)
+}
+
+func resolveDeliveryRepoRoot() string {
+	if v := strings.TrimSpace(os.Getenv("DELIVERY_REPO_ROOT")); v != "" {
+		return v
+	}
+	for _, marker := range []string{"/app/compliance", "/app/docs"} {
+		if info, err := os.Stat(marker); err == nil && info.IsDir() {
+			return "/app"
+		}
+	}
+	for _, marker := range []string{"compliance", "docs"} {
+		if info, err := os.Stat(marker); err == nil && info.IsDir() {
+			return "."
+		}
+	}
+	return "/app"
 }
 
 var _ = os.Getenv

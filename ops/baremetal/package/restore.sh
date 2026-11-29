@@ -25,8 +25,8 @@ PG_OSSL="${R}/bin/pg/syslib/ossl-modules"
 PG_BIN="${R}/bin/pg/lib/postgresql/16/bin"
 RUN_USER="jiuzhang"
 SKIP_SYSTEMD="${JZ_SKIP_SYSTEMD:-0}"
-UNIT_START_ORDER="jiuzhang-postgres jiuzhang-valkey jiuzhang-gateway jiuzhang-api jiuzhang-web jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-logrotator"
-UNIT_STOP_ORDER="jiuzhang-web jiuzhang-api jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-hasyncd jiuzhang-logrotator jiuzhang-gateway jiuzhang-valkey"
+UNIT_START_ORDER="jiuzhang-postgres jiuzhang-valkey jiuzhang-gateway jiuzhang-api jiuzhang-web jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-xdpguard jiuzhang-logrotator"
+UNIT_STOP_ORDER="jiuzhang-web jiuzhang-api jiuzhang-netmgrd jiuzhang-mirrorcap jiuzhang-tproxyd jiuzhang-havipd jiuzhang-xdpguard jiuzhang-hasyncd jiuzhang-logrotator jiuzhang-gateway jiuzhang-valkey"
 
 ARCHIVE=""
 ASSUME_YES=0
