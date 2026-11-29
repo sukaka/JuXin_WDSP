@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [1.23.0] - 2026-11-29
+
+### 新增
+
+- **Web 全量编排升级（`update-full`）一期闭环、大包分片断点续传与执行器安全自更新**：
+  - **统一全量签名包与宿主机执行器 v2**：修复 `ops/lib/signing.sh` 在 Linux GNU `base64` 下的 76 列折行问题与 `ops/offline-package/build.sh` 的紧凑 JSON `files_manifest_sha256` 序列化，为 `update-full` 归档内嵌单行 `manifest.sig`、`package_type: "update-full"`、`version_from: "*"`、`min_executor_protocol: 2` 及 `build-update-full.sh` 构建后自检（同时保持 CLI/裸机离线安装与外部旁车完全兼容）；
+  - **零特权逃逸与 WAL 2PC 崩溃恢复**：`ops/upgrade/upgrade-executor.sh` 升级为 `protocol_version: 2`，增加 `O_NOFOLLOW` 拷贝至 root `0700` 防 TOCTOU 竞争、解包前独立 Ed25519 + 1:1 文件双射验签、`--write-capabilities`、`--recover` 开机 WAL 恢复、`progress/<job_id>.json` 8 阶段实时进度上报与 `COMMITTING` 提交屏障（先原子 `fsync` 写入 `results/<job_id>.json` 再清理事务日志）；`ops/upgrade/apply.sh` 新增 `--existing-backup-id` 独立查 PG `backup_jobs` 与宿主机备份文件哈希复核、延后卷/权限迁移至 `SWITCHING`、Compose 安全底线校验与全服务探针；`ops/upgrade/rollback.sh` 新增 `--skip-executor-reinstall`、白名单状态加载与 overrides/profiles 还原；`ops/upgrade/install-executor.sh` 新增 `--no-start-service` 新 inode 原子自更新、`jiuzhang-upgrade-capabilities.timer`（2m）与 `jiuzhang-upgrade-recovery.service`；同步更新 `ops/healthcheck/check.sh`、`ops/install/lifecycle.py`、`docs/UPGRADE_PACKAGE_POLICY.md` 与 `docs/DEPLOYMENT.md`；
+  - **Go 管理后端与大包分片续传（零数据库迁移）**：新增 `/api/v1/upgrades/capabilities` 与 `/api/v1/upgrades/packages/uploads*` 断点续传接口（挂载在授权白名单前缀下，支持 `WriteAt` 零翻倍写盘、稀疏文件磁盘预留、过期清理与单遍流式验签），`update-full` 禁止上传即自动执行；新增 `executor_capability`/`host_disk_space`/`hostctl_ready`/`ha_full_upgrade_unsupported` 4 项预检与 11 项失败/告警码，支持 60m+心跳宽限超时、修复 `job.BackupJobID` 内存回填与 `ROLLED_BACK` 失败原因保留、防止对已回滚或预切换失败作业重复触发破坏性 DB 还原、开机同步清扫孤儿作业，Phase 1 对 HA 集群执行 fail-closed 保护；同步加固 `web/Caddyfile.docker` 与 `web/Caddyfile.docker.http-only` 的 `/api/v1/upgrades/*` 流式反代超时；
+  - **React 管理端 `/system-upgrade` 全量升级体验与中文排障指引**：新增 `UpgradeUploadModal`、`UpgradePackageInspectCard`、`UpgradeFailureGuidePanel`、`upgradeFailureGuide.ts` 与 `upgradeManifest.ts`，支持大包速率/ETA/取消/断点续传、增量 vs 全量风险披露、老执行器一次性引导与 HA 引导一键复制命令、维护窗口勾选确认门禁、7 步宿主机阶段进度时间轴、`/index.html` (`no-store`) 就绪探测后重载、`EXECUTOR_SELF_UPDATE_WARNING` 非致命告警暂停跳转与全套中文化排障指引。
+- **交付卫生加固**：补充根/网关/前端 `.dockerignore` 并加固 `ops/offline-package/`、`ops/upgrade/` 与 `ops/baremetal/assemble.sh` 构建产物卫生检查（新增 `test/offline-package/test_delivery_hygiene.py`）。
+
+### 验证与边界
+
+- **Layer 1 自动化与跨层联调（全部 PASS）**：`cd server && go vet ./internal/upgrades/... ./cmd/api/... ./internal/app/...`、`go test -race -count=1 ./internal/upgrades/...`（0 races）、`go test -count=1 ./cmd/api/... ./internal/app/...`、`go build ./cmd/api`；`cd web && npm run typecheck`、`eslint --max-warnings 0`、`vitest run`（22 文件 / 200 用例）、`npm run build`；9 个运维脚本 `bash -n`、`bash ops/upgrade/tests/upgrade-pack-harness.sh`（69/69 PASS）、Python 回归测试 60/60 OK（含 `test_web_update_full.py` 17 项、安全/迁移/生命周期/交付卫生测试）以及跨层 Host ↔ Go 端到端联调冒烟全部通过。
+- **Layer 2 目标 Linux/amd64 真机验收（打 tag 时状态）**：按 `docs/tasks/UPGRADE_INCIDENT_2026-11-17.md`，真实 Linux/amd64 实包升级、故障注入回滚、非 root 权限核验与外部客户端访问在打 tag 时记录为 `NOT_RUN`，将于构建 `1.23.0` 正式 `update-full` 介质后在目标机执行验收。
+
 ## [1.22.0] - 2026-11-28
 
 ### 新增
