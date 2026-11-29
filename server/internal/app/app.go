@@ -161,7 +161,8 @@ type App struct {
 	reportWorker    *reports.Handler
 	backupWorker    *backups.Worker
 	netdiagWorker   *netdiag.Worker
-	upgradeSvc      *upgrades.Service
+	upgradeSvc         *upgrades.Service
+	upgradePackagesDir string
 	healthCollector *runtimehealth.Collector
 	// 阶段7 增量：AI 自动降噪后台工人（仅 AI 模块启用时启动）
 	noiseWorker *ainoise.Worker
@@ -968,13 +969,16 @@ func newWithVendorKeys(cfg *config.Config, db *pgxpool.Pool, c *cache.Client, ve
 	if v, err := strconv.ParseInt(os.Getenv("UPGRADE_PACKAGE_MAX_BYTES"), 10, 64); err == nil {
 		upgradeMaxBytes = v
 	}
+	upgradeExecutorDir := os.Getenv("UPGRADE_EXECUTOR_DIR")
+	if upgradeExecutorDir == "" {
+		upgradeExecutorDir = filepath.Join(cfg.Gateway.DataDir, "upgrade-executor")
+	}
 	upgradeHandler.SetUploadDir(upgradePackagesDir, upgradeMaxBytes)
+	upgradeHandler.SetExecutorDir(upgradeExecutorDir)
 	prechecker.SetPackagesDir(upgradePackagesDir)
+	prechecker.SetExecutorDir(upgradeExecutorDir)
+	prechecker.SetHostctlDir(cfg.SystemOps.HostctlDir)
 	if upgradeSvc != nil {
-		upgradeExecutorDir := os.Getenv("UPGRADE_EXECUTOR_DIR")
-		if upgradeExecutorDir == "" {
-			upgradeExecutorDir = filepath.Join(cfg.Gateway.DataDir, "upgrade-executor")
-		}
 		upgradeSvc.SetExecutorDirs(upgradePackagesDir, upgradeExecutorDir)
 		// 定时升级到点 promote 的审计入口（系统动作，操作人取任务创建人）
 		upgradeSvc.SetAuditFunc(func(ctx context.Context, in audits.RecordInput) error {
@@ -1263,6 +1267,7 @@ func newWithVendorKeys(cfg *config.Config, db *pgxpool.Pool, c *cache.Client, ve
 	a.backupWorker = backupWorker
 	a.netdiagWorker = netdiagWorker
 	a.upgradeSvc = upgradeSvc
+	a.upgradePackagesDir = upgradePackagesDir
 	// AI 自动降噪后台工人仅随 AI 模块启用（空转判断在 ticker 内按设置执行）
 	if cfg.AI.Enabled {
 		a.noiseWorker = noiseWorker
@@ -2199,6 +2204,44 @@ func newWithVendorKeys(cfg *config.Config, db *pgxpool.Pool, c *cache.Client, ve
 	netStore := netconfig.NewStore(db)
 	ifaceStore := nodeinterfaces.NewStore(db)
 	haStore := hagroups.NewStore(db)
+	// Phase 1 全量编排升级（update-full）HA 拓扑探测：任一已启用 HA 主备组或已启用同步的远端备节点均触发 fail-closed。
+	upgradeHADetector := func(ctx context.Context) (bool, string, error) {
+		groups, err := haStore.List(ctx)
+		if err != nil {
+			return false, "", fmt.Errorf("查询 HA 主备组失败: %w", err)
+		}
+		enabledGroups := make([]string, 0)
+		for _, g := range groups {
+			if strings.EqualFold(strings.TrimSpace(g.State), "ENABLED") {
+				enabledGroups = append(enabledGroups, g.Name)
+			}
+		}
+		if len(enabledGroups) > 0 {
+			return true, fmt.Sprintf("已启用 %d 个 HA 主备组（%s）", len(enabledGroups), strings.Join(enabledGroups, ", ")), nil
+		}
+		nodes, err := apiNodeStore.ListNodes(ctx)
+		if err != nil {
+			return false, "", fmt.Errorf("查询集群网关节点失败: %w", err)
+		}
+		localName := strings.TrimSpace(cfg.WAF.GatewayNodeName)
+		remotePeers := make([]string, 0)
+		for _, n := range nodes {
+			if localName != "" && strings.EqualFold(strings.TrimSpace(n.NodeName), localName) {
+				continue
+			}
+			if n.SyncEnabled && strings.TrimSpace(n.SyncAgentAddr) != "" {
+				remotePeers = append(remotePeers, n.NodeName)
+			}
+		}
+		if len(remotePeers) > 0 {
+			return true, fmt.Sprintf("存在 %d 台已启用同步的远端备节点（%s）", len(remotePeers), strings.Join(remotePeers, ", ")), nil
+		}
+		return false, "", nil
+	}
+	prechecker.SetHADetector(upgradeHADetector)
+	if upgradeSvc != nil {
+		upgradeSvc.SetHADetector(upgradeHADetector)
+	}
 	haHandler := hagroups.NewHandler(haStore, haNodeLister{apiNodeStore}, encSvc, auditSvc)
 	haHandler.SetSidecarDir(cfg.WAF.SidecarDir)
 	haHandler.SetLocalNodeName(cfg.WAF.GatewayNodeName)
@@ -2938,6 +2981,9 @@ func (a *App) StartStage6Workers(ctx context.Context) {
 	if a.upgradeSvc != nil {
 		go a.upgradeSvc.RunResultReconciler(ctx)
 		go a.upgradeSvc.RunScheduler(ctx)
+	}
+	if a.upgradePackagesDir != "" {
+		go upgrades.RunUploadStagingSweeper(ctx, a.upgradePackagesDir)
 	}
 	if a.healthCollector != nil {
 		go a.healthCollector.Run(ctx, 30*time.Second)

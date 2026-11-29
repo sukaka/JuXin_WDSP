@@ -22,6 +22,7 @@ type Package struct {
 	FileHash    string          `json:"file_hash"`
 	FileSize    int64           `json:"file_size"`
 	Manifest    json.RawMessage `json:"manifest"`
+	PackageType string          `json:"package_type,omitempty"`
 	Status      string          `json:"status"`
 	UploadedBy  *uuid.UUID      `json:"uploaded_by"`
 	UploadedAt  time.Time       `json:"uploaded_at"`
@@ -29,21 +30,24 @@ type Package struct {
 
 // Job 升级任务。
 type Job struct {
-	ID             uuid.UUID       `json:"id"`
-	PackageID      *uuid.UUID      `json:"package_id"`
-	Status         string          `json:"status"`
-	ClusterMode    string          `json:"cluster_mode"`
-	Precheck       json.RawMessage `json:"precheck"`
-	BackupJobID    *uuid.UUID      `json:"backup_job_id"`
-	RequestedBy    *uuid.UUID      `json:"requested_by"`
-	RequestedAt    time.Time       `json:"requested_at"`
-	ScheduledAt    *time.Time      `json:"scheduled_at"`
-	StartedAt      *time.Time      `json:"started_at"`
-	FinishedAt     *time.Time      `json:"finished_at"`
-	FailureCode    string          `json:"failure_code"`
-	FailureMessage string          `json:"failure_message"`
-	RequestID      string          `json:"request_id"`
-	NodeExecutions []NodeExecution `json:"node_executions,omitempty"`
+	ID               uuid.UUID         `json:"id"`
+	PackageID        *uuid.UUID        `json:"package_id"`
+	PackageType      string            `json:"package_type,omitempty"`
+	Status           string            `json:"status"`
+	ClusterMode      string            `json:"cluster_mode"`
+	Precheck         json.RawMessage   `json:"precheck"`
+	BackupJobID      *uuid.UUID        `json:"backup_job_id"`
+	RequestedBy      *uuid.UUID        `json:"requested_by"`
+	RequestedAt      time.Time         `json:"requested_at"`
+	ScheduledAt      *time.Time        `json:"scheduled_at"`
+	StartedAt        *time.Time        `json:"started_at"`
+	FinishedAt       *time.Time        `json:"finished_at"`
+	ExecutorDeadline *time.Time        `json:"-"`
+	FailureCode      string            `json:"failure_code"`
+	FailureMessage   string            `json:"failure_message"`
+	RequestID        string            `json:"request_id"`
+	NodeExecutions   []NodeExecution   `json:"node_executions,omitempty"`
+	Warnings         []ExecutorWarning `json:"warnings,omitempty"`
 }
 
 // NodeExecution 记录 HA 集群滚动升级下逐节点的执行明细（对应迁移 000237 upgrade_node_executions）。
@@ -95,6 +99,7 @@ func scanPackage(row pgx.Row) (*Package, error) {
 		}
 		return nil, err
 	}
+	p.PackageType = ManifestPackageType(p.Manifest)
 	return &p, nil
 }
 
@@ -162,15 +167,37 @@ func (s *Store) ListPackages(ctx context.Context, status string, page, pageSize 
 			&p.FileSize, &p.Manifest, &p.Status, &p.UploadedBy, &p.UploadedAt); err != nil {
 			return nil, 0, err
 		}
+		p.PackageType = ManifestPackageType(p.Manifest)
 		out = append(out, p)
 	}
 	return out, total, rows.Err()
 }
 
+// GetPackagesByIDs 批量查询升级包（供任务列表高效装配 package_type）。
+func (s *Store) GetPackagesByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]Package, error) {
+	out := make(map[uuid.UUID]Package)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT `+packageColumns+` FROM upgrade_packages WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		p, err := scanPackage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[p.ID] = *p
+	}
+	return out, rows.Err()
+}
+
 // ---------- 升级任务 ----------
 
 const jobColumns = `id, package_id, status, cluster_mode, precheck, backup_job_id, requested_by, requested_at,
-scheduled_at, started_at, finished_at, failure_code, failure_message, request_id`
+scheduled_at, started_at, finished_at, executor_deadline, failure_code, failure_message, request_id`
 
 // upgradeJobLockKey 串行化活动升级任务的检查与创建，避免两个请求同时通过预检。
 const upgradeJobLockKey int64 = 0x4a5a574146555047
@@ -178,7 +205,7 @@ const upgradeJobLockKey int64 = 0x4a5a574146555047
 func scanJob(row pgx.Row) (*Job, error) {
 	var j Job
 	err := row.Scan(&j.ID, &j.PackageID, &j.Status, &j.ClusterMode, &j.Precheck, &j.BackupJobID,
-		&j.RequestedBy, &j.RequestedAt, &j.ScheduledAt, &j.StartedAt, &j.FinishedAt,
+		&j.RequestedBy, &j.RequestedAt, &j.ScheduledAt, &j.StartedAt, &j.FinishedAt, &j.ExecutorDeadline,
 		&j.FailureCode, &j.FailureMessage, &j.RequestID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -407,13 +434,28 @@ WHERE id = $1`, id, StatusFailed, code, failMsg(err))
 	return dbErr
 }
 
+// MarkRolledBack 标记已回滚终态，并保留导致回滚的失败码与失败说明（供前端展示排障指引）。
+func (s *Store) MarkRolledBack(ctx context.Context, id uuid.UUID, code string, err error) error {
+	_, dbErr := s.db.Exec(ctx, `
+UPDATE upgrade_jobs SET status = $2, failure_code = $3, failure_message = $4, finished_at = now()
+WHERE id = $1`, id, StatusRolledBack, code, failMsg(err))
+	return dbErr
+}
+
 // MarkFinished 标记终态成功/已回滚。
+// 仅 SUCCESS 清空失败字段；ROLLED_BACK 保留已有 failure_code/failure_message 便于追溯回滚原因。
 func (s *Store) MarkFinished(ctx context.Context, id uuid.UUID, status string) error {
 	if status != StatusSuccess && status != StatusRolledBack {
 		return fmt.Errorf("%w: %s", ErrInvalidStatus, status)
 	}
-	_, err := s.db.Exec(ctx, `
+	if status == StatusSuccess {
+		_, err := s.db.Exec(ctx, `
 UPDATE upgrade_jobs SET status = $2, finished_at = now(), failure_code = '', failure_message = ''
+WHERE id = $1`, id, status)
+		return err
+	}
+	_, err := s.db.Exec(ctx, `
+UPDATE upgrade_jobs SET status = $2, finished_at = now()
 WHERE id = $1`, id, status)
 	return err
 }
@@ -451,6 +493,26 @@ func (s *Store) ListExpiredApplyingJobs(ctx context.Context, cutoff time.Time, w
 	rows, err := s.db.Query(ctx, `SELECT `+jobColumns+` FROM upgrade_jobs
 WHERE status = $1 AND COALESCE(executor_deadline, started_at + make_interval(secs => $2)) <= $3
 ORDER BY requested_at`, StatusApplying, wait.Seconds(), cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *j)
+	}
+	return out, rows.Err()
+}
+
+// ListOrphanedPreApplyingJobs 查询 API 重启前滞留在 PENDING/PRECHECK/BACKUP 阶段的孤儿任务。
+func (s *Store) ListOrphanedPreApplyingJobs(ctx context.Context, before time.Time) ([]Job, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+jobColumns+` FROM upgrade_jobs
+WHERE status IN ($1, $2, $3) AND requested_at <= $4
+ORDER BY requested_at`, StatusPending, StatusPrecheck, StatusBackup, before)
 	if err != nil {
 		return nil, err
 	}

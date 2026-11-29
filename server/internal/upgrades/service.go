@@ -72,7 +72,12 @@ type Service struct {
 	poll        time.Duration
 	// executorWait 等待宿主机执行器终态结果的上限（进程内定时器随 API 退出丢失；
 	// 进入 APPLYING 时持久化 executor_deadline = 当前时刻 + executorWait 供重启后兜底清扫）。
-	executorWait time.Duration
+	executorWait     time.Duration
+	fullExecutorWait time.Duration
+	verifyRetryCount int
+	verifyRetryDelay time.Duration
+	bootTime         time.Time
+	haDetector       HADetector
 
 	// 定时升级（测试可替换的协作点，生产由 NewService 绑定默认实现）
 	schedStore   scheduleStore
@@ -103,12 +108,109 @@ func NewService(db *pgxpool.Pool, store *Store, backupStore *backups.Store, rest
 		db: db, store: store, backupStore: backupStore, restores: restoreSvc,
 		prechecker: prechecker, migrationsDir: migrationsDir, alertFn: alertFn,
 		backupWait: defaultBackupWait, restoreWait: defaultRestoreWait, poll: defaultPoll,
-		executorWait: defaultExecutorWait, standbyVerifyWait: defaultStandbyVerifyWait,
+		executorWait: defaultExecutorWait, fullExecutorWait: defaultFullExecutorWait,
+		verifyRetryCount: defaultVerifyRetryCount, verifyRetryDelay: defaultVerifyRetryDelay,
+		bootTime: time.Now().UTC(), standbyVerifyWait: defaultStandbyVerifyWait,
 		schedStore: store, stranded: store, resStore: store, clusterStore: store,
 		nowFn: time.Now, scheduleTick: defaultScheduleTick,
 	}
 	s.startRun = func(id uuid.UUID) { go s.run(id) }
 	return s
+}
+
+func (s *Service) now() time.Time {
+	if s != nil && s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+func (s *Service) executorWaitForPackage(pkg *Package) time.Duration {
+	if pkg != nil && IsUpdateFullManifest(pkg.Manifest) {
+		if s.fullExecutorWait > 0 {
+			return s.fullExecutorWait
+		}
+		return defaultFullExecutorWait
+	}
+	if s.executorWait > 0 {
+		return s.executorWait
+	}
+	return defaultExecutorWait
+}
+
+func (s *Service) getPackage(ctx context.Context, id uuid.UUID) (*Package, error) {
+	if s.store != nil {
+		return s.store.GetPackage(ctx, id)
+	}
+	if s.clusterStore != nil {
+		return s.clusterStore.GetPackage(ctx, id)
+	}
+	if pg, ok := s.resStore.(packageGetter); ok && pg != nil {
+		return pg.GetPackage(ctx, id)
+	}
+	if s.schedStore != nil {
+		return s.schedStore.GetPackage(ctx, id)
+	}
+	return nil, errors.New("升级包存储未配置")
+}
+
+// SetFullExecutorWait 覆盖全量编排升级执行器等待上限（测试用）。
+func (s *Service) SetFullExecutorWait(d time.Duration) *Service {
+	if d > 0 {
+		s.fullExecutorWait = d
+	}
+	return s
+}
+
+// SetVerifyRetry 覆盖升级/回滚后健康复核的重试次数与间隔（测试用）。
+func (s *Service) SetVerifyRetry(attempts int, delay time.Duration) *Service {
+	if attempts > 0 {
+		s.verifyRetryCount = attempts
+	}
+	if delay >= 0 {
+		s.verifyRetryDelay = delay
+	}
+	return s
+}
+
+// SetHADetector 注入 HA 集群拓扑探测函数，用于 Phase 1 update-full fail-closed 拦截。
+func (s *Service) SetHADetector(fn HADetector) *Service {
+	s.haDetector = fn
+	return s
+}
+
+// checkHAGuardForUpdateFull 在 Phase 1 对 HA 环境下的 update-full 执行/定时创建强制 fail-closed。
+func (s *Service) checkHAGuardForUpdateFull(ctx context.Context, pkg *Package, mode string) error {
+	if pkg == nil || !IsUpdateFullManifest(pkg.Manifest) {
+		return nil
+	}
+	if mode == ClusterModeHARolling {
+		return fmt.Errorf("%w: 一期 Web 全量编排升级暂不支持 HA 集群滚动模式（HA_ROLLING），请在宿主机按先备后主顺序通过命令行执行 update-full", ErrInvalidInput)
+	}
+	if s.haDetector != nil {
+		isHA, detail, err := s.haDetector(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: 无法确认当前 HA 集群状态，保守阻断全量编排升级：%v", ErrInvalidInput, err)
+		}
+		if isHA {
+			if detail != "" {
+				detail = "（" + detail + "）"
+			}
+			return fmt.Errorf("%w: 检测到活跃 HA 集群部署%s，一期禁止通过单机 Web 执行全量编排升级以防主备版本撕裂，请在宿主机按先备后主顺序通过命令行执行 update-full", ErrInvalidInput, detail)
+		}
+		return nil
+	}
+	if s.clusterClient != nil {
+		nodes, err := s.clusterClient.ListClusterNodes(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: 无法查询集群同步节点状态，保守阻断全量编排升级：%v", ErrInvalidInput, err)
+		}
+		standbys := s.filterEligibleStandbys(nodes)
+		if len(standbys) > 0 {
+			return fmt.Errorf("%w: 检测到 %d 台活跃 HA 同步备节点，一期禁止通过单机 Web 执行全量编排升级以防主备版本撕裂，请在宿主机按先备后主顺序通过命令行执行 update-full", ErrInvalidInput, len(standbys))
+		}
+	}
+	return nil
 }
 
 func (s *Service) resultRepo() resultStore {
@@ -208,6 +310,9 @@ func (s *Service) Schedule(ctx context.Context, packageID, requestedBy uuid.UUID
 	if pkg.Status != PackageVerified {
 		return nil, ErrPackageNotVerified
 	}
+	if err := s.checkHAGuardForUpdateFull(ctx, pkg, ClusterModeLocal); err != nil {
+		return nil, err
+	}
 	return s.schedStore.CreateScheduledJobIfNoActive(ctx, packageID, &requestedBy, requestID, scheduledAt.UTC())
 }
 
@@ -294,7 +399,14 @@ func scheduledAtText(t *time.Time) string {
 
 // run 升级主流程（异步）。任何失败落库并告警，绝不静默。
 func (s *Service) run(id uuid.UUID) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.backupWait+s.restoreWait+30*time.Minute)
+	maxExecWait := s.executorWait
+	if s.fullExecutorWait > maxExecWait {
+		maxExecWait = s.fullExecutorWait
+	}
+	if maxExecWait <= 0 {
+		maxExecWait = defaultFullExecutorWait
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), s.backupWait+s.restoreWait+maxExecWait+15*time.Minute)
 	defer cancel()
 	repo := s.clusterStoreRepo()
 	if repo == nil {
@@ -319,6 +431,12 @@ func (s *Service) run(id uuid.UUID) {
 	if mode == "" {
 		mode = ClusterModeLocal
 	}
+	var pkg *Package
+	if job.PackageID != nil {
+		pkg, _ = repo.GetPackage(ctx, *job.PackageID)
+	}
+	isUpdateFull := pkg != nil && IsUpdateFullManifest(pkg.Manifest)
+	execWait := s.executorWaitForPackage(pkg)
 
 	// ---- PRECHECK ----
 	if err := repo.Transition(ctx, id, StatusPending, StatusPrecheck); err != nil {
@@ -336,8 +454,15 @@ func (s *Service) run(id uuid.UUID) {
 	}
 	if HasFail(items) {
 		code := FailPrecheck
-		if mode == ClusterModeHARolling && hasSplitBrainFailure(items) {
+		switch {
+		case mode == ClusterModeHARolling && hasSplitBrainFailure(items):
 			code = FailClusterSplitBrain
+		case hasCheckFailure(items, "ha_full_upgrade_unsupported"):
+			code = FailHAFullUpgradeUnsupported
+		case hasCheckFailure(items, "executor_capability"):
+			code = FailExecutorCapabilityMismatch
+		case isUpdateFull && (hasCheckFailure(items, "disk_space") || hasCheckFailure(items, "host_disk_space")):
+			code = FailDiskSpaceInsufficient
 		}
 		fail(code, fmt.Errorf("升级前检查未通过：%s", firstFailMessage(items)))
 		return
@@ -363,6 +488,9 @@ func (s *Service) run(id uuid.UUID) {
 			fail(FailBackup, err)
 			return
 		}
+		// 同步更新内存中的 BackupJobID，保证后续 submitExecutorJob 能携带 existing_backup_id。
+		bid := backupJob.ID
+		job.BackupJobID = &bid
 		if err := s.waitBackup(ctx, backupJob.ID); err != nil {
 			fail(FailBackup, err)
 			return
@@ -385,22 +513,34 @@ func (s *Service) run(id uuid.UUID) {
 				"升级任务 "+id.String()+" 阶段 "+stage+" 失败，自动回滚失败："+failMsg(rbErr))
 			return
 		}
-		if dbErr := repo.MarkFinished(context.Background(), id, StatusRolledBack); dbErr != nil {
+		if rm, ok := repo.(rolledBackMarker); ok {
+			if dbErr := rm.MarkRolledBack(context.Background(), id, code, stepErr); dbErr != nil {
+				slog.Error("mark upgrade rolled-back status error", "id", id, "error", dbErr)
+			}
+		} else if dbErr := repo.MarkFinished(context.Background(), id, StatusRolledBack); dbErr != nil {
 			slog.Error("mark upgrade rolled-back status error", "id", id, "error", dbErr)
 		}
 		backups.NotifyAlert(s.alertFn, "UPGRADE_ROLLED_BACK", "UPGRADE", "升级失败已自动回滚",
-			"升级任务 "+id.String()+" 阶段 "+stage+" 失败（"+code+"），已恢复升级前备份："+failMsg(stepErr))
+			"升级任务 "+id.String()+" 阶段 "+stage+" 失败（"+FailureCodeLabel(code)+"），已恢复升级前备份："+failMsg(stepErr))
 	}
 
 	// ---- APPLYING ----
 	if err := repo.Transition(ctx, id, StatusBackup, StatusApplying); err != nil {
-		rollbackOnFail(StatusApplying, FailApply, err)
+		if isUpdateFull {
+			fail(FailApply, err)
+		} else {
+			rollbackOnFail(StatusApplying, FailApply, err)
+		}
 		return
 	}
 	// 持久化执行器等待截止：进程内等待定时器随 API 重启丢失，
-	// 重启后的兜底清扫以此 deadline 终结滞留任务（F7）。
-	if err := repo.SetExecutorDeadline(ctx, id, s.nowFn().UTC().Add(s.executorWait)); err != nil {
-		rollbackOnFail(StatusApplying, FailApply, err)
+	// 重启后的兜底清扫以此 deadline 终结滞留任务（F7）；update-full 默认 60m。
+	if err := repo.SetExecutorDeadline(ctx, id, s.now().UTC().Add(execWait)); err != nil {
+		if isUpdateFull {
+			fail(FailApply, err)
+		} else {
+			rollbackOnFail(StatusApplying, FailApply, err)
+		}
 		return
 	}
 
@@ -416,7 +556,7 @@ func (s *Service) run(id uuid.UUID) {
 			return
 		}
 		// 备节点全部成功后刷新主节点执行器截止时间，避免备机耗时挤压主机超时窗。
-		_ = repo.SetExecutorDeadline(ctx, id, s.nowFn().UTC().Add(s.executorWait))
+		_ = repo.SetExecutorDeadline(ctx, id, s.now().UTC().Add(execWait))
 	}
 
 	// ---- 主节点阶段（LOCAL 单机直接进入；HA_ROLLING 仅在全部备节点 SUCCESS 后进入） ----
@@ -435,23 +575,45 @@ func (s *Service) run(id uuid.UUID) {
 	}
 
 	if err := s.applyDryRun(*job.PackageID); err != nil {
-		rollbackOnFail(StatusApplying, FailApply, err)
+		if isUpdateFull {
+			fail(FailApply, err)
+		} else {
+			rollbackOnFail(StatusApplying, FailApply, err)
+		}
 		return
 	}
 	if err := s.submitExecutorJob(ctx, job); err != nil {
-		rollbackOnFail(StatusApplying, FailApply, err)
+		if isUpdateFull {
+			// 尚未写入执行器作业，宿主机未发生任何变更：直接标记失败，严禁触发破坏性 DB 恢复。
+			fail(FailApply, err)
+		} else {
+			rollbackOnFail(StatusApplying, FailApply, err)
+		}
 		return
 	}
-	result, err := s.waitExecutorResult(ctx, id)
+	result, err := s.waitExecutorResult(ctx, id, execWait)
 	if err != nil {
-		rollbackOnFail(StatusApplying, FailApply, err)
+		if isUpdateFull {
+			// update-full 超时或被中断时禁止执行纯 DB 还原，避免与宿主机容器状态撕裂。
+			fail(FailExecutorTimeout, err)
+		} else {
+			rollbackOnFail(StatusApplying, FailApply, err)
+		}
 		return
 	}
 	if err := s.processExecutorResult(context.Background(), result); err != nil {
 		slog.Error("process upgrade executor result failed", "id", id, "status", result.Status, "error", err)
-		// 仅在任务尚未进入终态或回滚态时兜底回滚，避免与 processExecutorResult 内已执行的回滚重复。
+		// 仅在任务尚未进入终态或回滚态时兜底处置，避免与 processExecutorResult 内已执行的回滚重复。
 		if cur, getErr := s.resultRepo().GetJob(context.Background(), id); getErr == nil && !TerminalStatus(cur.Status) && cur.Status != StatusRollingBack {
-			rollbackOnFail(result.Stage, result.ErrorCode, err)
+			if isUpdateFull {
+				code := result.ErrorCode
+				if code == "" {
+					code = FailApply
+				}
+				fail(code, err)
+			} else {
+				rollbackOnFail(result.Stage, result.ErrorCode, err)
+			}
 		}
 	}
 }
@@ -620,16 +782,29 @@ func (s *Service) restoresStoreGet(ctx context.Context, id uuid.UUID) (string, e
 }
 
 // Rollback 显式回滚已完成/失败的升级任务（异步执行恢复）。
+// 一期禁止对全量编排升级（update-full）执行纯数据库回滚，防止镜像代码与数据库版本撕裂。
 func (s *Service) Rollback(ctx context.Context, jobID, requestedBy uuid.UUID) (*Job, error) {
-	job, err := s.store.GetJob(ctx, jobID)
+	repo := s.resultRepo()
+	if repo == nil {
+		return nil, errors.New("升级任务存储未配置")
+	}
+	job, err := repo.GetJob(ctx, jobID)
 	if err != nil {
 		return nil, err
+	}
+	if job.PackageID != nil {
+		if pkg, perr := s.getPackage(ctx, *job.PackageID); perr == nil && pkg != nil && IsUpdateFullManifest(pkg.Manifest) {
+			return nil, fmt.Errorf("%w: 全量编排升级（update-full）不支持 Web 端纯数据库回滚，请在宿主机执行 /opt/jiuzhang-wdsp/current/ops/upgrade/rollback.sh --restore-backup", ErrInvalidStatus)
+		}
 	}
 	if job.Status != StatusSuccess && job.Status != StatusFailed {
 		return nil, fmt.Errorf("%w: 仅 SUCCESS/FAILED 状态可显式回滚（当前 %s）", ErrInvalidStatus, job.Status)
 	}
 	if job.BackupJobID == nil {
 		return nil, ErrNoBackup
+	}
+	if s.store == nil {
+		return nil, errors.New("升级任务存储未配置")
 	}
 	if err := s.store.Transition(ctx, jobID, job.Status, StatusRollingBack); err != nil {
 		return nil, err
@@ -652,6 +827,15 @@ func (s *Service) Rollback(ctx context.Context, jobID, requestedBy uuid.UUID) (*
 		slog.Info("upgrade manual rollback success", "id", jobID)
 	}()
 	return s.store.GetJob(ctx, jobID)
+}
+
+func hasCheckFailure(items []CheckItem, name string) bool {
+	for _, it := range items {
+		if it.Name == name && it.Result == CheckFail {
+			return true
+		}
+	}
+	return false
 }
 
 // firstFailMessage 取首个 FAIL 预检项中文描述。

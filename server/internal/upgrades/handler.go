@@ -51,6 +51,10 @@ type jobNodeExecStore interface {
 	ListNodeExecutionsByJobIDs(ctx context.Context, jobIDs []uuid.UUID) (map[uuid.UUID][]NodeExecution, error)
 }
 
+type packageBatchGetter interface {
+	GetPackagesByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]Package, error)
+}
+
 // Handler 升级处理器。
 type Handler struct {
 	store   *Store
@@ -58,6 +62,7 @@ type Handler struct {
 	audits  *audits.Service
 	// 上传配置（SetUploadDir 注入；packagesDir 为空时上传接口不可用）
 	packagesDir    string
+	executorDir    string
 	maxUploadBytes int64
 	// uploadLocks 按目标文件名划分上传互斥锁（同名并发上传串行化，防 check-then-rename
 	// TOCTOU 竞态互相覆盖导致登记哈希与落盘文件不符）
@@ -66,9 +71,15 @@ type Handler struct {
 	uploadSem         chan struct{}
 	diskFreeFn        func(string) int64
 	diskCheckInterval int64
+	// 分片上传并发会话锁与配置（测试可覆盖 minChunkSizeBytes / diskFloorBytes）
+	chunkSessionsMu    sync.Mutex
+	chunkSessionLocks  sync.Map
+	minChunkSizeBytes  int64
+	chunkDiskFloorByte int64
 	// artifactVerifier 负责固定信任根、签名和归档内容绑定校验。
 	// 仅测试可替换；生产默认使用 verifyPackageArtifact。
-	artifactVerifier PackageArtifactVerifier
+	artifactVerifier   PackageArtifactVerifier
+	useDefaultVerifier bool
 	// registrar/executor 上传链路的登记与自动执行入口；canceller 定时任务取消入口。
 	// 仅测试可替换（同 artifactVerifier 模式）；生产由 NewHandler 绑定 store/service。
 	registrar packageRegistrar
@@ -82,10 +93,11 @@ type Handler struct {
 // NewHandler 创建处理器。
 func NewHandler(store *Store, svc *Service, au *audits.Service) *Handler {
 	h := &Handler{
-		store:            store,
-		service:          svc,
-		audits:           au,
-		artifactVerifier: verifyPackageArtifact,
+		store:              store,
+		service:            svc,
+		audits:             au,
+		artifactVerifier:   verifyPackageArtifact,
+		useDefaultVerifier: true,
 	}
 	if store != nil {
 		h.registrar = store
@@ -98,9 +110,36 @@ func NewHandler(store *Store, svc *Service, au *audits.Service) *Handler {
 	return h
 }
 
+// SetExecutorDir 注入宿主机升级执行器共享目录（供 GET /api/v1/upgrades/capabilities 与警告/进度读取使用）。
+func (h *Handler) SetExecutorDir(dir string) *Handler {
+	h.executorDir = strings.TrimSpace(dir)
+	return h
+}
+
+func (h *Handler) resolvedExecutorDir() string {
+	if h.executorDir != "" {
+		return h.executorDir
+	}
+	if h.service != nil {
+		return h.service.executorDir
+	}
+	return ""
+}
+
+func (h *Handler) resolvedPackagesDir() string {
+	if h.packagesDir != "" {
+		return h.packagesDir
+	}
+	if h.service != nil {
+		return h.service.packagesDir
+	}
+	return ""
+}
+
 // SetArtifactVerifier 为隔离测试注入临时验签器；正式路径不得通过环境变量替换信任根。
 func (h *Handler) SetArtifactVerifier(verifier PackageArtifactVerifier) *Handler {
 	h.artifactVerifier = verifier
+	h.useDefaultVerifier = false
 	return h
 }
 
@@ -134,10 +173,18 @@ func (h *Handler) uploadLock(target string) *sync.Mutex {
 // 路径契约：docs/tasks/STAGE_6_SECURITY_OPERATIONS_DELIVERY.md §19.5。
 func (h *Handler) RegisterRoutes(mux *http.ServeMux, authChain func(http.Handler) http.Handler) {
 	read := requireAnyPermission("upgrades.read", "upgrade_records.read")
-	// 升级包
+	execPerm := middleware.RequirePermission("upgrades.execute")
+	// 宿主机执行器能力与上传上限（固定路径优先于 /upgrades/{id}，位于 /api/v1/upgrades/ 白名单下）
+	mux.Handle("GET /api/v1/upgrades/capabilities", authChain(read(http.HandlerFunc(h.GetCapabilities))))
+	// 升级包（含单流上传与分片断点续传，全部位于 /api/v1/upgrades/ 授权门禁白名单下）
 	mux.Handle("GET /api/v1/upgrade-packages", authChain(read(http.HandlerFunc(h.ListPackages))))
-	mux.Handle("POST /api/v1/upgrades/packages", authChain(middleware.RequirePermission("upgrades.execute")(http.HandlerFunc(h.RegisterPackage))))
-	mux.Handle("POST /api/v1/upgrades/packages/upload", authChain(middleware.RequirePermission("upgrades.execute")(http.HandlerFunc(h.UploadPackage))))
+	mux.Handle("POST /api/v1/upgrades/packages", authChain(execPerm(http.HandlerFunc(h.RegisterPackage))))
+	mux.Handle("POST /api/v1/upgrades/packages/upload", authChain(execPerm(http.HandlerFunc(h.UploadPackage))))
+	mux.Handle("POST /api/v1/upgrades/packages/uploads", authChain(execPerm(http.HandlerFunc(h.InitChunkedUpload))))
+	mux.Handle("GET /api/v1/upgrades/packages/uploads/{upload_id}", authChain(execPerm(http.HandlerFunc(h.GetChunkedUpload))))
+	mux.Handle("PUT /api/v1/upgrades/packages/uploads/{upload_id}/chunks/{index}", authChain(execPerm(http.HandlerFunc(h.UploadChunk))))
+	mux.Handle("POST /api/v1/upgrades/packages/uploads/{upload_id}/complete", authChain(execPerm(http.HandlerFunc(h.CompleteChunkedUpload))))
+	mux.Handle("DELETE /api/v1/upgrades/packages/uploads/{upload_id}", authChain(execPerm(http.HandlerFunc(h.CancelChunkedUpload))))
 	mux.Handle("GET /api/v1/upgrade-packages/{id}", authChain(read(http.HandlerFunc(h.GetPackage))))
 	// 升级前检查（body 携带 package_id，可选 cluster_mode）
 	mux.Handle("POST /api/v1/upgrades/precheck", authChain(middleware.RequirePermission("upgrades.precheck")(http.HandlerFunc(h.Precheck))))
@@ -145,11 +192,22 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, authChain func(http.Handler
 	mux.Handle("GET /api/v1/upgrades/nodes", authChain(read(http.HandlerFunc(h.ListNodes))))
 	// 升级任务
 	mux.Handle("GET /api/v1/upgrades", authChain(read(http.HandlerFunc(h.List))))
-	mux.Handle("POST /api/v1/upgrades", authChain(middleware.RequirePermission("upgrades.execute")(http.HandlerFunc(h.Execute))))
+	mux.Handle("POST /api/v1/upgrades", authChain(execPerm(http.HandlerFunc(h.Execute))))
 	mux.Handle("GET /api/v1/upgrades/{id}", authChain(read(http.HandlerFunc(h.Get))))
 	mux.Handle("POST /api/v1/upgrades/{id}/rollback", authChain(middleware.RequirePermission("upgrades.rollback")(http.HandlerFunc(h.Rollback))))
-	mux.Handle("POST /api/v1/upgrades/{id}/cancel", authChain(middleware.RequirePermission("upgrades.execute")(http.HandlerFunc(h.Cancel))))
-	mux.Handle("POST /api/v1/upgrades/{id}/retry-node", authChain(middleware.RequirePermission("upgrades.execute")(http.HandlerFunc(h.RetryNode))))
+	mux.Handle("POST /api/v1/upgrades/{id}/cancel", authChain(execPerm(http.HandlerFunc(h.Cancel))))
+	mux.Handle("POST /api/v1/upgrades/{id}/retry-node", authChain(execPerm(http.HandlerFunc(h.RetryNode))))
+}
+
+// GetCapabilities GET /api/v1/upgrades/capabilities：只读返回宿主机执行器能力、分片上传开关与磁盘余量。
+func (h *Handler) GetCapabilities(w http.ResponseWriter, r *http.Request) {
+	execDir := h.resolvedExecutorDir()
+	pkgDir := h.resolvedPackagesDir()
+	caps := BuildCapabilitiesResponse(execDir, pkgDir, h.maxUploadBytes, time.Now().UTC())
+	if h.diskFreeFn != nil && pkgDir != "" && caps.HostDisk != nil {
+		caps.HostDisk.DataDiskFreeBytes = h.diskFreeFn(pkgDir)
+	}
+	response.JSON(w, r, http.StatusOK, caps)
 }
 
 // requireAnyPermission 要求拥有任一权限点（路由层权限控制）。
@@ -259,25 +317,35 @@ func buildPackage(req *registerPackageRequest, uploadedBy uuid.UUID) (*Package, 
 		if err := validatePackageFileName(pkg.FileName); err != nil {
 			return err
 		}
-		if _, err := ParseVersion(pkg.VersionFrom); err != nil {
-			return err
+		if len(pkg.Manifest) > 0 && !json.Valid(pkg.Manifest) {
+			return errors.New("manifest 不是合法 JSON")
 		}
+		summary := ParseManifestSummary(pkg.Manifest)
+		pkg.PackageType = summary.PackageType
+
 		to, err := ParseVersion(pkg.VersionTo)
 		if err != nil {
 			return err
 		}
-		from, _ := ParseVersion(pkg.VersionFrom)
-		if to.Compare(from) <= 0 {
-			return errors.New("目标版本必须高于起始版本")
+		allowWildcard := summary.PackageType == PackageTypeUpdateFull && summary.ImageMode != "layer-delta"
+		if pkg.VersionFrom == "*" {
+			if !allowWildcard {
+				return errors.New("仅全量镜像模式（非 layer-delta）的 update-full 升级包允许 version_from 为 *")
+			}
+		} else {
+			from, err := ParseVersion(pkg.VersionFrom)
+			if err != nil {
+				return err
+			}
+			if to.Compare(from) <= 0 {
+				return errors.New("目标版本必须高于起始版本")
+			}
 		}
 		if !ValidHash(pkg.FileHash) {
 			return errors.New("文件哈希必须为64位小写十六进制（sha256）")
 		}
 		if pkg.FileSize <= 0 {
 			return errors.New("文件大小必须大于0")
-		}
-		if len(pkg.Manifest) > 0 && !json.Valid(pkg.Manifest) {
-			return errors.New("manifest 不是合法 JSON")
 		}
 		return nil
 	}
@@ -410,8 +478,62 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		} else {
 			slog.Warn("list upgrade node executions failed", "error", nerr)
 		}
+		h.enrichJobsMetadata(r.Context(), reader, list)
 	}
 	response.Page(w, r, list, total, page, pageSize)
+}
+
+func (h *Handler) enrichJobsMetadata(ctx context.Context, reader jobNodeExecStore, jobs []Job) {
+	if len(jobs) == 0 {
+		return
+	}
+	pkgIDSet := make(map[uuid.UUID]struct{})
+	pkgIDs := make([]uuid.UUID, 0, len(jobs))
+	for i := range jobs {
+		if jobs[i].PackageID != nil {
+			pid := *jobs[i].PackageID
+			if _, ok := pkgIDSet[pid]; !ok {
+				pkgIDSet[pid] = struct{}{}
+				pkgIDs = append(pkgIDs, pid)
+			}
+		}
+	}
+	var pkgByID map[uuid.UUID]Package
+	if len(pkgIDs) > 0 {
+		if bg, ok := reader.(packageBatchGetter); ok && bg != nil {
+			if m, err := bg.GetPackagesByIDs(ctx, pkgIDs); err == nil {
+				pkgByID = m
+			}
+		} else if h.store != nil {
+			if m, err := h.store.GetPackagesByIDs(ctx, pkgIDs); err == nil {
+				pkgByID = m
+			}
+		} else if pg, ok := reader.(packageGetter); ok && pg != nil {
+			pkgByID = make(map[uuid.UUID]Package, len(pkgIDs))
+			for _, pid := range pkgIDs {
+				if p, err := pg.GetPackage(ctx, pid); err == nil && p != nil {
+					pkgByID[pid] = *p
+				}
+			}
+		}
+	}
+	execDir := h.resolvedExecutorDir()
+	for i := range jobs {
+		if jobs[i].PackageType == "" && jobs[i].PackageID != nil && pkgByID != nil {
+			if p, ok := pkgByID[*jobs[i].PackageID]; ok {
+				pt := p.PackageType
+				if pt == "" {
+					pt = ManifestPackageType(p.Manifest)
+				}
+				jobs[i].PackageType = pt
+			}
+		}
+		if len(jobs[i].Warnings) == 0 && execDir != "" {
+			if ws := readExecutorResultWarnings(execDir, jobs[i].ID); len(ws) > 0 {
+				jobs[i].Warnings = ws
+			}
+		}
+	}
 }
 
 type executeRequest struct {
@@ -489,7 +611,24 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	} else {
 		slog.Warn("list upgrade node executions for job failed", "job_id", job.ID, "error", nerr)
 	}
+	single := []Job{*job}
+	h.enrichJobsMetadata(r.Context(), reader, single)
+	*job = single[0]
+
 	resp := map[string]interface{}{"job": job}
+	if len(job.Warnings) > 0 {
+		resp["warnings"] = job.Warnings
+	}
+	if !TerminalStatus(job.Status) {
+		execDir := h.resolvedExecutorDir()
+		if execDir != "" {
+			if prog, perr := readExecutorProgress(execDir, job.ID); perr == nil && prog != nil {
+				resp["executor_progress"] = prog
+			} else if perr != nil {
+				slog.Warn("read upgrade executor progress failed", "job_id", job.ID, "error", perr)
+			}
+		}
+	}
 	if h.service != nil {
 		resp["server_status"] = h.service.EvaluateJobReadiness(r.Context(), job)
 	}

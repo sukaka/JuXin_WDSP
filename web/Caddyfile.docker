@@ -38,6 +38,18 @@
 		defer
 	}
 
+	# 升级包上传与分片/验签接口：禁用响应缓冲并延长传输与响应头超时（支持 700MiB–1.5GiB+ 全量包）
+	handle /api/v1/upgrades/* {
+		reverse_proxy api:8080 {
+			flush_interval -1
+			transport http {
+				read_timeout 15m
+				write_timeout 15m
+				response_header_timeout 10m
+			}
+		}
+	}
+
 	# API 反向代理到管理后端
 	handle /api/* {
 		reverse_proxy api:8080

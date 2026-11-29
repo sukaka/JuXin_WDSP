@@ -8,12 +8,20 @@
 package upgrades
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+)
+
+// 升级包类型（manifest.json package_type）
+const (
+	PackageTypeRuntimePatch = "runtime-patch"
+	PackageTypeUpgrade      = "upgrade"
+	PackageTypeUpdateFull   = "update-full"
 )
 
 // 升级任务状态机
@@ -54,6 +62,19 @@ const (
 	FailStandbyUpgrade = "STANDBY_UPGRADE_FAILED"
 	// FailClusterSplitBrain 检测到未处置的主备脑裂告警（HA_SPLIT_BRAIN），拒绝启动滚动升级。
 	FailClusterSplitBrain = "CLUSTER_SPLIT_BRAIN"
+
+	// 全量编排升级（update-full）新增规范失败与告警码（前后端及宿主机执行器逐字对齐）。
+	FailExecutorCapabilityMismatch = "EXECUTOR_CAPABILITY_MISMATCH"
+	FailHAFullUpgradeUnsupported   = "HA_FULL_UPGRADE_UNSUPPORTED"
+	FailDiskSpaceInsufficient      = "DISK_SPACE_INSUFFICIENT"
+	FailUnpackFailed               = "UNPACK_FAILED"
+	FailBackupVerifyFailed         = "BACKUP_VERIFY_FAILED"
+	FailVolumeMigrationFailed      = "VOLUME_MIGRATION_FAILED"
+	FailComposeRecreateFailed      = "COMPOSE_RECREATE_FAILED"
+	FailHostctlInstallFailed       = "HOSTCTL_INSTALL_FAILED"
+	FailReleaseSwitchFailed        = "RELEASE_SWITCH_FAILED"
+	FailExecutorInterrupted        = "EXECUTOR_INTERRUPTED"
+	WarnExecutorSelfUpdate         = "EXECUTOR_SELF_UPDATE_WARNING"
 )
 
 // FailureCodeLabel 返回升级失败码的中文说明（供告警文案与诊断展示使用；API 枚举仍保持规范失败码）。
@@ -77,6 +98,28 @@ func FailureCodeLabel(code string) string {
 		return "备节点升级失败"
 	case FailClusterSplitBrain:
 		return "检测到主备双主脑裂"
+	case FailExecutorCapabilityMismatch:
+		return "宿主机执行器版本不支持全量编排升级"
+	case FailHAFullUpgradeUnsupported:
+		return "HA 集群暂不支持 Web 全量编排升级"
+	case FailDiskSpaceInsufficient:
+		return "磁盘可用空间不足"
+	case FailUnpackFailed:
+		return "全量升级包验签或解包失败"
+	case FailBackupVerifyFailed:
+		return "宿主机备份复核失败"
+	case FailVolumeMigrationFailed:
+		return "持久化卷与权限迁移失败"
+	case FailComposeRecreateFailed:
+		return "Compose 编排重建或镜像加载失败"
+	case FailHostctlInstallFailed:
+		return "宿主控制组件更新失败"
+	case FailReleaseSwitchFailed:
+		return "发布版本目录切换失败"
+	case FailExecutorInterrupted:
+		return "宿主机升级执行异常中断"
+	case WarnExecutorSelfUpdate:
+		return "宿主机执行器自更新未完成（业务升级已成功）"
 	case "EXECUTOR_FAILED":
 		return "宿主机执行器执行失败"
 	case "IMAGE_VERIFY_FAILED":
@@ -86,6 +129,82 @@ func FailureCodeLabel(code string) string {
 			return "未知失败"
 		}
 		return code
+	}
+}
+
+// ManifestSummary 从升级包 manifest JSONB 提取的跨层共享元数据摘要（零 DB 迁移）。
+type ManifestSummary struct {
+	PackageType         string   `json:"package_type,omitempty"`
+	Edition             string   `json:"edition,omitempty"`
+	DeliveryMode        string   `json:"delivery_mode,omitempty"`
+	ImageMode           string   `json:"image_mode,omitempty"`
+	Version             string   `json:"version,omitempty"`
+	VersionFrom         string   `json:"version_from,omitempty"`
+	VersionTo           string   `json:"version_to,omitempty"`
+	MinVersionFrom      string   `json:"min_version_from,omitempty"`
+	TargetSchemaVersion int      `json:"target_schema_version,omitempty"`
+	MinExecutorProtocol int      `json:"min_executor_protocol,omitempty"`
+	MinExecutorVersion  string   `json:"min_executor_version,omitempty"`
+	ComposeChanges      []string `json:"compose_changes,omitempty"`
+	HostComponents      []string `json:"host_components,omitempty"`
+	ExpandedBytes       int64    `json:"expanded_bytes,omitempty"`
+}
+
+// ManifestPackageType 返回 manifest 声明的规范化 package_type（小写去空白；缺失/非法 JSON 返回空串）。
+func ManifestPackageType(raw json.RawMessage) string {
+	return ParseManifestSummary(raw).PackageType
+}
+
+// IsUpdateFullManifest 判断升级包 manifest 是否为全量编排升级包（package_type == "update-full"）。
+func IsUpdateFullManifest(raw json.RawMessage) bool {
+	return ManifestPackageType(raw) == PackageTypeUpdateFull
+}
+
+// ParseManifestSummary 从已持久化或原始 manifest JSON 中提取类型、版本约束、执行器门槛及解压总大小。
+func ParseManifestSummary(raw json.RawMessage) ManifestSummary {
+	if len(raw) == 0 {
+		return ManifestSummary{}
+	}
+	var m struct {
+		PackageType         string         `json:"package_type"`
+		Edition             string         `json:"edition"`
+		DeliveryMode        string         `json:"delivery_mode"`
+		ImageMode           string         `json:"image_mode"`
+		Version             string         `json:"version"`
+		VersionFrom         string         `json:"version_from"`
+		VersionTo           string         `json:"version_to"`
+		MinVersionFrom      string         `json:"min_version_from"`
+		TargetSchemaVersion int            `json:"target_schema_version"`
+		MinExecutorProtocol int            `json:"min_executor_protocol"`
+		MinExecutorVersion  string         `json:"min_executor_version"`
+		ComposeChanges      []string       `json:"compose_changes"`
+		HostComponents      []string       `json:"host_components"`
+		Files               []manifestFile `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ManifestSummary{}
+	}
+	var expanded int64
+	for _, f := range m.Files {
+		if f.Size > 0 {
+			expanded += f.Size
+		}
+	}
+	return ManifestSummary{
+		PackageType:         strings.ToLower(strings.TrimSpace(m.PackageType)),
+		Edition:             strings.ToLower(strings.TrimSpace(m.Edition)),
+		DeliveryMode:        strings.ToLower(strings.TrimSpace(m.DeliveryMode)),
+		ImageMode:           strings.ToLower(strings.TrimSpace(m.ImageMode)),
+		Version:             strings.TrimSpace(m.Version),
+		VersionFrom:         strings.TrimSpace(m.VersionFrom),
+		VersionTo:           strings.TrimSpace(m.VersionTo),
+		MinVersionFrom:      strings.TrimSpace(m.MinVersionFrom),
+		TargetSchemaVersion: m.TargetSchemaVersion,
+		MinExecutorProtocol: m.MinExecutorProtocol,
+		MinExecutorVersion:  strings.TrimSpace(m.MinExecutorVersion),
+		ComposeChanges:      m.ComposeChanges,
+		HostComponents:      m.HostComponents,
+		ExpandedBytes:       expanded,
 	}
 }
 

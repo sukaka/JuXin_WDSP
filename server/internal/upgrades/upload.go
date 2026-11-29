@@ -334,9 +334,23 @@ func (h *Handler) UploadPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 包内 manifest 解析（不替代信任边界验签；不可解析时按旧格式处理，
-	// 登记阶段的 artifactVerifier 会如实 REJECT）
-	info, _ := readPackageManifestInfoFile(stagedPath)
+	// 单遍扫描归档并提取 manifest 信息（生产默认验签器复用 scan，消除 700MiB+ 大包二次解压与二次读盘）。
+	var (
+		cachedScan *archiveScan
+		info       *packageManifestInfo
+	)
+	if h.useDefaultVerifier {
+		if f, oerr := os.Open(filepath.Clean(stagedPath)); oerr == nil {
+			s, serr := scanPackageArchiveReader(f)
+			_ = f.Close()
+			if serr == nil {
+				cachedScan = s
+				info, _ = extractManifestInfoFromScan(s)
+			}
+		}
+	} else {
+		info, _ = readPackageManifestInfoFile(stagedPath)
+	}
 
 	// 版本来源：包内 manifest 优先；表单与包内交叉校验，不一致 400
 	versionFrom, versionTo, versionErr := resolveUploadVersions(formVersionFrom, formVersionTo, info)
@@ -345,8 +359,14 @@ func (h *Handler) UploadPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 验签模式：包内含 manifest.sig → 内嵌验签；否则回落旧行为（必须提供 multipart signature）
+	// 验签模式：update-full 强制要求内嵌 manifest.sig（禁止外部 detached 签名回退）；
+	// 其余包类型含 manifest.sig → 内嵌验签，否则回落旧行为（必须提供 multipart signature）。
 	embedded := info != nil && info.hasEmbeddedSig
+	if info != nil && info.packageType == PackageTypeUpdateFull && !embedded {
+		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument,
+			"全量编排升级包（update-full）必须包含内嵌 manifest.sig，不支持外部 detached 签名回退")
+		return
+	}
 	if !embedded && len(signature) == 0 {
 		response.Error(w, r, http.StatusBadRequest, response.CodeInvalidArgument,
 			"缺少升级包签名：包内无 manifest.sig 时须通过 multipart 字段 signature 提供整包 detached Ed25519 签名（base64）")
@@ -428,12 +448,21 @@ func (h *Handler) UploadPackage(w http.ResponseWriter, r *http.Request) {
 	// 在临时文件上完成全部校验与验签，绝不在移入目标路径前/失败时删除已有 target
 	pkg, validationErr := buildPackage(req, p.UserID)
 	if validationErr == nil {
-		if h.artifactVerifier == nil {
+		switch {
+		case h.useDefaultVerifier && cachedScan != nil:
+			if err := verifyScannedArtifact(stagedPath, size, cachedScan, pkg); err != nil {
+				validationErr = fmt.Errorf("升级包签名或归档内容验证失败: %w", err)
+			} else {
+				pkg.Status = PackageVerified
+			}
+		case h.artifactVerifier == nil:
 			validationErr = errors.New("升级包验签器未配置")
-		} else if err := h.artifactVerifier(stagedPath, pkg); err != nil {
-			validationErr = fmt.Errorf("升级包签名或归档内容验证失败: %w", err)
-		} else {
-			pkg.Status = PackageVerified
+		default:
+			if err := h.artifactVerifier(stagedPath, pkg); err != nil {
+				validationErr = fmt.Errorf("升级包签名或归档内容验证失败: %w", err)
+			} else {
+				pkg.Status = PackageVerified
+			}
 		}
 	}
 	if validationErr != nil {
@@ -487,6 +516,16 @@ func (h *Handler) UploadPackage(w http.ResponseWriter, r *http.Request) {
 	unlock()
 
 	h.recordAudit(r, p, "upload_package", pkg.ID.String(), pkg.FileName, audits.ResultSuccess, audits.RiskMedium, "")
+
+	// 安全门禁：update-full 全量编排升级包禁止上传后立即自动执行，必须返回待人工预检与二次确认态。
+	if IsUpdateFullManifest(pkg.Manifest) {
+		response.JSON(w, r, http.StatusOK, map[string]interface{}{
+			"package":               pkg,
+			"execution":             nil,
+			"requires_confirmation": true,
+		})
+		return
+	}
 
 	// 验证通过自动创建升级执行（等同 POST /api/v1/upgrades）；指定 scheduled_at 时
 	// 创建定时任务（SCHEDULED，到点自动开始），否则立即执行。
@@ -604,21 +643,27 @@ func (h *Handler) autoSchedule(r *http.Request, p *authz.Principal, pkg *Package
 }
 
 // resolveUploadVersions 解析登记版本号：包内 manifest 的 version_from/version_to 优先；
-// 表单字段与包内不一致时报错；旧格式包（无版本字段）须由表单提供。
+// 表单字段与包内不一致时报错；全量镜像 update-full 允许 version_from == "*"（缺省自动补 "*"）；
+// 旧格式包（无版本字段）须由表单提供。
 func resolveUploadVersions(formFrom, formTo string, info *packageManifestInfo) (string, string, error) {
-	from, to := formFrom, formTo
+	from, to := strings.TrimSpace(formFrom), strings.TrimSpace(formTo)
 	if info != nil {
 		if info.versionFrom != "" {
-			if formFrom != "" && formFrom != info.versionFrom {
-				return "", "", fmt.Errorf("表单 version_from（%s）与包内 manifest（%s）不一致", formFrom, info.versionFrom)
+			if from != "" && from != info.versionFrom {
+				return "", "", fmt.Errorf("表单 version_from（%s）与包内 manifest（%s）不一致", from, info.versionFrom)
 			}
 			from = info.versionFrom
+		} else if info.packageType == PackageTypeUpdateFull && info.imageMode != "layer-delta" && from == "" {
+			from = "*"
 		}
 		if info.versionTo != "" {
-			if formTo != "" && formTo != info.versionTo {
-				return "", "", fmt.Errorf("表单 version_to（%s）与包内 manifest（%s）不一致", formTo, info.versionTo)
+			if to != "" && to != info.versionTo {
+				return "", "", fmt.Errorf("表单 version_to（%s）与包内 manifest（%s）不一致", to, info.versionTo)
 			}
 			to = info.versionTo
+		}
+		if from == "*" && (info.packageType != PackageTypeUpdateFull || info.imageMode == "layer-delta") {
+			return "", "", errors.New("仅全量镜像模式（非 layer-delta）的 update-full 升级包允许 version_from 为 *")
 		}
 	}
 	if from == "" || to == "" {

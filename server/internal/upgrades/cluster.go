@@ -192,18 +192,54 @@ func (s *Service) RunPrecheckWithMode(ctx context.Context, packageID uuid.UUID, 
 	if err != nil {
 		return nil, err
 	}
+	isUpdateFull := IsUpdateFullManifest(pkg.Manifest)
 	var items []CheckItem
 	if s.precheckLocalFn != nil {
 		items = s.precheckLocalFn(ctx, pkg)
+		if isUpdateFull && !hasCheckItem(items, "ha_full_upgrade_unsupported") {
+			if guardErr := s.checkHAGuardForUpdateFull(ctx, pkg, mode); guardErr != nil {
+				items = append(items, CheckItem{
+					Name:    "ha_full_upgrade_unsupported",
+					Result:  CheckFail,
+					Message: guardErr.Error(),
+				})
+			} else {
+				items = append(items, CheckItem{
+					Name:    "ha_full_upgrade_unsupported",
+					Result:  CheckPass,
+					Message: "当前为单节点部署，支持通过 Web 执行全量编排升级",
+				})
+			}
+		}
 	} else {
-		facts := s.prechecker.Gather(ctx, pkg)
+		facts := s.prechecker.GatherWithMode(ctx, pkg, mode)
+		// 若 Prechecker 未单独注入 haDetector 但 Service 持有 haDetector/clusterClient，仍做 fail-closed 兜底探测。
+		if isUpdateFull && !facts.IsHADeployment && facts.HADetectErr == "" && mode != ClusterModeHARolling {
+			if guardErr := s.checkHAGuardForUpdateFull(ctx, pkg, mode); guardErr != nil {
+				facts.IsHADeployment = true
+				facts.HADeploymentDetail = "活跃集群同步节点"
+			}
+		}
 		items = Evaluate(facts)
 	}
 	if mode != ClusterModeHARolling {
 		return items, nil
 	}
+	// Phase 1：update-full 禁止走 HA_ROLLING 备节点探测链路（ha_full_upgrade_unsupported 已 fail-closed）。
+	if isUpdateFull {
+		return items, nil
+	}
 	items = append(items, s.evaluateClusterPrecheck(ctx, pkg)...)
 	return items, nil
+}
+
+func hasCheckItem(items []CheckItem, name string) bool {
+	for _, it := range items {
+		if it.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) evaluateClusterPrecheck(ctx context.Context, pkg *Package) []CheckItem {
@@ -473,6 +509,9 @@ func (s *Service) ExecuteWithMode(ctx context.Context, packageID, requestedBy uu
 	if pkg.Status != PackageVerified {
 		return nil, ErrPackageNotVerified
 	}
+	if err := s.checkHAGuardForUpdateFull(ctx, pkg, mode); err != nil {
+		return nil, err
+	}
 	job, err := repo.CreateJobWithModeIfNoActive(ctx, packageID, &requestedBy, requestID, mode)
 	if err != nil {
 		return nil, err
@@ -500,6 +539,9 @@ func (s *Service) ScheduleWithMode(ctx context.Context, packageID, requestedBy u
 	}
 	if pkg.Status != PackageVerified {
 		return nil, ErrPackageNotVerified
+	}
+	if err := s.checkHAGuardForUpdateFull(ctx, pkg, mode); err != nil {
+		return nil, err
 	}
 	return repo.CreateScheduledJobWithModeIfNoActive(ctx, packageID, &requestedBy, requestID, scheduledAt.UTC(), mode)
 }
@@ -837,6 +879,9 @@ func (s *Service) RetryNodeUpgrade(ctx context.Context, jobID, nodeID, requested
 	pkg, err := repo.GetPackage(ctx, *job.PackageID)
 	if err != nil {
 		return nil, err
+	}
+	if IsUpdateFullManifest(pkg.Manifest) {
+		return nil, fmt.Errorf("%w: 一期 Web 全量编排升级暂不支持 HA 单节点补升重试，请在宿主机按先备后主顺序通过命令行执行 update-full", ErrInvalidInput)
 	}
 	packagePath, err := s.verifyLocalArtifact(pkg)
 	if err != nil {
