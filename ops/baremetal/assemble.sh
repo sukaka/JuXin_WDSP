@@ -12,6 +12,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PKG_SRC="${REPO_ROOT}/ops/baremetal/package"
+SCANNER_FILE="${REPO_ROOT}/ops/offline-package/scan.py"
 DIST_PARENT="${REPO_ROOT}/dist"
 PKG_NAME="jiuzhang-wdsp-baremetal-linux-amd64"
 DIST_DIR="${DIST_PARENT}/${PKG_NAME}"
@@ -20,6 +21,15 @@ TARBALL="${DIST_PARENT}/${PKG_NAME}.tar.gz"
 log_info() { printf '[INFO]  %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 log_err()  { printf '[ERROR] %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >&2; }
 die() { log_err "${1:-未知错误}"; exit "${2:-1}"; }
+
+runtime_copy() {
+  local src="$1" dst="$2"
+  mkdir -p "$dst"
+  COPYFILE_DISABLE=1 tar --no-xattrs --exclude='*.md' --exclude='README*' --exclude='INSTALL' \
+    --exclude='*.conf.example' --exclude='.git*' --exclude='test' --exclude='tests' \
+    --exclude='testdata' --exclude='__tests__' --exclude='__pycache__' \
+    -cf - -C "$src" . | tar -xf - -C "$dst"
+}
 
 # ---------- 0. 前置检查：bin/ 半成品必须已就绪（保留，不删） ----------
 log_info "==> [0/6] 前置检查（bin/ 半成品）"
@@ -39,6 +49,8 @@ if [[ ! "${FONT_BYTES}" =~ ^[0-9]+$ ]] || (( FONT_BYTES < 1048576 )); then
   die "PDF 报告中文字体资产不完整：${FONT_TTF}（当前 ${FONT_BYTES} 字节，要求 >= 1048576 字节 / 1 MiB；参见 server/assets/fonts/README.md）"
 fi
 command -v npm >/dev/null 2>&1 || die "缺少 npm"
+command -v python3 >/dev/null 2>&1 || die "缺少 python3"
+[[ -f "${SCANNER_FILE}" ]] || die "缺少交付内容安全扫描器：${SCANNER_FILE}"
 
 # ---------- 1. 构建前端 SPA ----------
 log_info "==> [1/6] 构建管理前端（web/，npm ci + npm run build）"
@@ -55,9 +67,10 @@ done
 # ---------- 3. 拷贝动态内容（仓库构建/配置产物） ----------
 log_info "==> [3/6] 汇集仓库产物"
 cp -R "${REPO_ROOT}/web/dist" "${DIST_DIR}/web"
+find "${DIST_DIR}/web" \( -name '.gitkeep' -o -name '.DS_Store' \) -delete 2>/dev/null || true
 
 mkdir -p "${DIST_DIR}/gateway"
-cp -R "${REPO_ROOT}/gateway/rules" "${DIST_DIR}/gateway/rules"
+runtime_copy "${REPO_ROOT}/gateway/rules" "${DIST_DIR}/gateway/rules"
 cp "${REPO_ROOT}/gateway/configs/blockpage.html" "${DIST_DIR}/gateway/blockpage.html"
 
 cp -R "${REPO_ROOT}/server/migrations" "${DIST_DIR}/migrations"
@@ -100,12 +113,36 @@ chmod 755 "${DIST_DIR}/install.sh" "${DIST_DIR}/uninstall.sh" \
   "${DIST_DIR}/bin/logrotator.sh"
 find "${DIST_DIR}" -name '.DS_Store' -delete 2>/dev/null || true
 
-# ---------- 5. 打包与旁车哈希 ----------
+# ---------- 5. 打包、安全扫描与旁车哈希 ----------
 log_info "==> [5/6] 打包 ${TARBALL}"
 rm -f "${TARBALL}" "${TARBALL}.sha256"
 # COPYFILE_DISABLE=1：防止 macOS bsdtar 夹带 ._ AppleDouble 文件
 (cd "${DIST_PARENT}" && COPYFILE_DISABLE=1 tar -czf "${TARBALL}" \
   --exclude='.DS_Store' "${PKG_NAME}")
+
+BAREMETAL_VERSION="0.0.0"
+if [[ -f "${REPO_ROOT}/VERSION.md" ]]; then
+  parsed_ver="$(awk -F'`' '/当前已发布版本/ { print $2; exit }' "${REPO_ROOT}/VERSION.md" || true)"
+  [[ -n "${parsed_ver}" ]] && BAREMETAL_VERSION="${parsed_ver}"
+fi
+SCAN_REPORT="$(mktemp "${TMPDIR:-/tmp}/jz-baremetal-scan.XXXXXX")"
+trap 'rm -f "${SCAN_REPORT}"' EXIT
+log_info "执行裸机包内容安全扫描（scan.py，拦截测试代码/源码/sourcemap/硬编码凭据）..."
+if ! python3 "${SCANNER_FILE}" \
+  --root "${TARBALL}" \
+  --output "${SCAN_REPORT}" \
+  --product wdsp \
+  --version "${BAREMETAL_VERSION}" \
+  --platform amd64 \
+  --max-member-bytes 1073741824 \
+  --max-total-bytes 8589934592 \
+  --timeout-seconds 300; then
+  rm -f "${TARBALL}"
+  die "裸机交付包内容安全扫描未通过，已删除不合格归档"
+fi
+rm -f "${SCAN_REPORT}"
+trap - EXIT
+
 (cd "${DIST_PARENT}" && shasum -a 256 "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256")
 
 # ---------- 6. 清单与体积 ----------

@@ -1,0 +1,31 @@
+# gateway/ Docker 构建上下文忽略规则（用于 gateway/Dockerfile 与 gateway/images/*/Dockerfile）
+# 防止测试代码、实验目录、本地密钥与文档进入网关及各 sidecar 的构建上下文。
+
+# 版本控制、本地缓存与编辑器临时文件
+.git
+.DS_Store
+**/.DS_Store
+**/*.swp
+**/*.swo
+
+# 敏感配置与测试密钥材料
+.env
+.env.*
+*.key
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+
+# 测试代码、测试夹具与实验环境目录
+**/*_test.go
+**/testdata/
+**/lab/
+stek-lab/
+**/__pycache__/
+**/coverage/
+**/coverage.out
+
+# 网关镜像不内置静态规则目录（由挂卷下发），也不携带 Markdown 文档
+rules/
+**/*.md

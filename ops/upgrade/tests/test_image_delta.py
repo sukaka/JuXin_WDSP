@@ -28,10 +28,10 @@ def make_layer_tar(files):
     return raw, "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def make_docker_save(path, repo_tag, layer_blobs, *, compress_blobs=False, labels=None):
+def make_docker_save(path, repo_tag, layer_blobs, *, compress_blobs=False, labels=None, arch="amd64"):
     diff_ids = [did for _, did in layer_blobs]
     config = {
-        "architecture": "amd64",
+        "architecture": arch,
         "os": "linux",
         "config": {"Labels": dict(labels or {})},
         "rootfs": {"type": "layers", "diff_ids": diff_ids},

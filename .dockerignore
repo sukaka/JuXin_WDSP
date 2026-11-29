@@ -1,0 +1,83 @@
+# 仓库级 Docker 构建上下文忽略规则（用于 server/Dockerfile 与 deployment/containerops/Dockerfile）
+# 防止测试代码、敏感凭据、本地运行目录、文档与非服务端资产进入 Docker 构建上下文。
+
+# 版本控制、本地缓存与编辑器临时文件
+.git
+.github
+.agent
+.worktrees
+.pytest_cache
+.DS_Store
+**/.DS_Store
+**/*.swp
+**/*.swo
+
+# 敏感配置与密钥材料（绝不进入构建上下文）
+.env
+.env.*
+*.key
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+
+# 非服务端构建目录（显著缩减上下文并隔离测试/文档/构建产物）
+bin/
+dist/
+output/
+runtime/
+docs/
+diagram/
+licenses/
+node_modules/
+ops/
+packaging/
+scripts/
+test/
+tools/
+wdsp-agent/
+jiuzhang-api-java/
+jiuzhang-waf-rust/
+
+# deployment/ 仅保留 containerops Dockerfile（排除测试源站、HA 实验与 APM 编排）
+deployment/*
+!deployment/containerops
+
+# web/ 仅保留 server/Dockerfile 运行阶段所需的离线 GeoIP 数据库
+web/*
+!web/public
+web/public/*
+!web/public/assets
+web/public/assets/*
+!web/public/assets/geo
+web/public/assets/geo/*
+!web/public/assets/geo/*.mmdb
+
+# gateway/ 仅保留服务端模块替换依赖与内置 WAF 规则目录
+gateway/*
+!gateway/dynamic_security
+!gateway/pcapevidence
+!gateway/rules
+
+# 测试代码、测试夹具与覆盖率产物
+**/*_test.go
+server/tests/
+**/testdata/
+**/__tests__/
+**/__pycache__/
+**/coverage/
+**/coverage.out
+**/*.test.ts
+**/*.test.tsx
+**/*.spec.ts
+**/*.spec.tsx
+
+# 规则目录与字体目录中的非运行期文档、示例与占位文件
+gateway/rules/**/*.md
+gateway/rules/**/README*
+gateway/rules/**/INSTALL
+gateway/rules/**/.gitignore
+gateway/rules/**/.gitkeep
+gateway/rules/**/*.example
+server/assets/fonts/*.md
+server/assets/fonts/*.otf

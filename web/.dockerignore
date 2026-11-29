@@ -4,3 +4,16 @@ dist
 coverage
 playwright-report
 test-results
+e2e
+.DS_Store
+**/.DS_Store
+.env
+.env.*
+**/*.md
+public/.gitkeep
+src/setupTests.ts
+src/**/__tests__
+src/**/*.test.ts
+src/**/*.test.tsx
+src/**/*.spec.ts
+src/**/*.spec.tsx

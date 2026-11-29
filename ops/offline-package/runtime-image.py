@@ -14,6 +14,7 @@ def excluded(name, is_directory=False):
     if name.startswith("/") or ".." in parts:
         raise ValueError("unsafe image member")
     lower = tuple(p.lower() for p in parts)
+    raw_leaf = parts[-1] if parts else ""
     leaf = lower[-1] if lower else ""
     directories = lower if is_directory else lower[:-1]
     # Attribution files are legal delivery requirements, not product manuals.
@@ -23,7 +24,22 @@ def excluded(name, is_directory=False):
         set(directories) & {"test", "tests", "testdata", "__tests__", "__pycache__", ".git"}
         or set(directories) & {"doc", "docs", "man", "info"}
         or leaf.startswith(("readme", "changelog"))
-        or leaf.endswith((".md", ".rst", "_test.go", ".test.ts", ".spec.ts", ".map"))
+        or leaf in {".gitignore", ".gitkeep"}
+        or (raw_leaf == "INSTALL" and not is_directory)
+        or leaf.endswith(
+            (
+                ".md",
+                ".rst",
+                "_test.go",
+                ".test.ts",
+                ".test.tsx",
+                ".spec.ts",
+                ".spec.tsx",
+                ".map",
+                ".sourcemap",
+                ".conf.example",
+            )
+        )
         or "usr/local/lib/postgresql/pgxs" in "/".join(parts)
     )
 

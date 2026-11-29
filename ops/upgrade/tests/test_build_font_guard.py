@@ -86,10 +86,11 @@ def make_docker_archive(
     *,
     gzip_outer: bool = False,
     containerd_gzip_blobs: bool = False,
+    arch: str = "amd64",
 ) -> list[str]:
     diff_ids = [did for _, did in layers]
     config = {
-        "architecture": "amd64",
+        "architecture": arch,
         "os": "linux",
         "config": {"Env": ["REPORT_FONT_PATH=/app/assets/fonts/NotoSansCJKsc-VF.ttf"]},
         "rootfs": {"type": "layers", "diff_ids": diff_ids},
@@ -491,6 +492,7 @@ class PackagingScriptFontGuardTests(unittest.TestCase):
         for src in (COMMON_SH, SIGNING_SH):
             shutil.copy2(src, repo / "ops/lib" / src.name)
         shutil.copy2(VERIFIER_PATH, repo / "ops/offline-package/verify-image-asset.py")
+        shutil.copy2(ROOT / "ops/offline-package/scan.py", repo / "ops/offline-package/scan.py")
         (repo / "VERSION.md").write_text("当前已发布版本：`1.21.1`\n", encoding="utf-8")
         (repo / "server/migrations/000001_init.up.sql").write_text("SELECT 1;\n", encoding="utf-8")
         (repo / "server/Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
@@ -614,7 +616,7 @@ class PackagingScriptFontGuardTests(unittest.TestCase):
         # 3. Layer-delta mode (--base-archive + --images-dir):
         #    build base offline archive with valid_font_layer + v1_bin
         base_server_tar = self.dir / "base-server.tar"
-        make_docker_archive(base_server_tar, "jiuzhang-server:1.21.1", [valid_font_layer, v1_bin])
+        make_docker_archive(base_server_tar, "jiuzhang-server:1.21.1", [valid_font_layer, v1_bin], arch=arch)
         base_offline = self.dir / f"jiuzhang-wdsp-update-full-1.21.1-{arch}.tar.gz"
         root_off = f"jiuzhang-wdsp-offline-1.21.1-{arch}"
         with tarfile.open(base_offline, "w:gz") as otf:
@@ -662,6 +664,7 @@ class PackagingScriptFontGuardTests(unittest.TestCase):
             "jiuzhang-server:1.21.2",
             [valid_font_layer, v2_bin],
             gzip_outer=True,
+            arch=arch,
         )
         out_good = self.dir / "out-good-delta"
         res_delta_good = subprocess.run(

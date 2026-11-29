@@ -75,6 +75,10 @@ class LayerDeltaExecutorTests(unittest.TestCase):
             ROOT / "ops/offline-package/verify-image-asset.py",
             self.repo / "ops/offline-package/verify-image-asset.py",
         )
+        shutil.copy2(
+            ROOT / "ops/offline-package/scan.py",
+            self.repo / "ops/offline-package/scan.py",
+        )
         (self.repo / "VERSION.md").write_text("当前已发布版本：`1.11.1`\n", encoding="utf-8")
         (self.repo / "server/migrations/000001_init.up.sql").write_text("SELECT 1;\n", encoding="utf-8")
 
@@ -107,10 +111,10 @@ class LayerDeltaExecutorTests(unittest.TestCase):
                 t_tar = self.dir / f"target-{comp}.tar"
                 b_layers = [big_static, old_app] if base_layers_extra is None else base_layers_extra
                 base_dids[comp] = delta_helpers.make_docker_save(
-                    b_tar, f"{img_name}:1.11.1", b_layers
+                    b_tar, f"{img_name}:1.11.1", b_layers, arch=self.arch
                 )
                 target_dids[comp] = delta_helpers.make_docker_save(
-                    t_tar, f"{img_name}:1.11.2", [big_static, new_app]
+                    t_tar, f"{img_name}:1.11.2", [big_static, new_app], arch=self.arch
                 )
                 base_tars[comp] = b_tar
                 otf.add(b_tar, arcname=f"{root_off}/images/{img_name}.tar")

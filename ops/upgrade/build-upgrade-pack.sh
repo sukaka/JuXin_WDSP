@@ -84,7 +84,8 @@ usage() {
       --base-from-docker  从本机 Docker 的 jiuzhang-<名>:<from> 镜像读取基准层做层差量
                           （与 --base-archive 互斥；适合本地镜像基线联调）
       --no-layer-delta    关闭镜像层差量，仍仅打包变更组件，但每个组件导出完整镜像
-      --runtime-only      强制按 no-docs-tests-v1 裁剪镜像层（基准归档为 runtime-only 时自动开启）
+      --runtime-only      强制按 no-docs-tests-v1 裁剪镜像层（无未裁剪基准时真实构建默认开启）
+      --no-runtime-only   关闭默认运行时镜像层裁剪（仅用于极少数需保留原始层的调试场景）
       --plan              只检查变更并打印计划，不构建、不签名、不写发布基线
       --skip-build        跳过 docker build：默认改用本机已有镜像 docker save；
                           与 --images-dir 同用时完全不依赖 docker
@@ -121,6 +122,7 @@ BASE_ARCHIVES=()
 BASE_FROM_DOCKER=false
 NO_LAYER_DELTA=false
 RUNTIME_ONLY=false
+NO_RUNTIME_ONLY=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -133,6 +135,7 @@ while [[ $# -gt 0 ]]; do
     --base-from-docker) BASE_FROM_DOCKER=true; shift ;;
     --no-layer-delta) NO_LAYER_DELTA=true; shift ;;
     --runtime-only) RUNTIME_ONLY=true; shift ;;
+    --no-runtime-only) NO_RUNTIME_ONLY=true; shift ;;
     --skip-build) SKIP_BUILD=true; shift ;;
     --images-dir) IMAGES_DIR="${2:-}"; SKIP_BUILD=true; shift 2 ;;
     --unsigned) UNSIGNED=true; shift ;;
@@ -141,6 +144,11 @@ while [[ $# -gt 0 ]]; do
     *) printf '未知参数: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+if [[ "$RUNTIME_ONLY" == true && "$NO_RUNTIME_ONLY" == true ]]; then
+  printf '%s\n' '--runtime-only 与 --no-runtime-only 互斥' >&2
+  exit 2
+fi
 
 if [[ "$BASE_FROM_DOCKER" == true && ${#BASE_ARCHIVES[@]} -gt 0 ]]; then
   printf '%s\n' '--base-from-docker 与 --base-archive 互斥，请二选一' >&2
@@ -473,6 +481,8 @@ if [[ "$PLAN_ONLY" == true ]]; then
 fi
 for cmd in jq tar openssl gzip; do require_cmd "$cmd"; done
 IMAGE_ASSET_VERIFIER="$REPO_ROOT/ops/offline-package/verify-image-asset.py"
+SCANNER_FILE="$REPO_ROOT/ops/offline-package/scan.py"
+[[ -f "$SCANNER_FILE" ]] || die "缺少交付内容安全扫描器: $SCANNER_FILE"
 has_api_component=false
 for _comp in "${COMPONENTS[@]}"; do
   [[ "$_comp" == "api" ]] && has_api_component=true
@@ -481,8 +491,8 @@ unset _comp
 if [[ "$has_api_component" == true ]]; then
   [[ -f "$IMAGE_ASSET_VERIFIER" ]] || die "缺少镜像资产校验工具: $IMAGE_ASSET_VERIFIER"
 fi
-if [[ "$LAYER_DELTA_ACTIVE" == true || "$RUNTIME_ONLY" == true ]]; then
-  [[ -f "$SCRIPT_DIR/image-delta.py" ]] || die "缺少层差量工具: $SCRIPT_DIR/image-delta.py"
+if [[ "$LAYER_DELTA_ACTIVE" == true || "$RUNTIME_ONLY" == true || ( -z "$IMAGES_DIR" && "$NO_RUNTIME_ONLY" != true ) ]]; then
+  [[ -f "$SCRIPT_DIR/image-delta.py" ]] || die "缺少层差量/运行时裁剪工具: $SCRIPT_DIR/image-delta.py"
 fi
 package_name="jiuzhang-wdsp-upgrade-${TO_VERSION}-${ARCH}"
 [[ ! -e "$OUTPUT_DIR/$package_name.tar.gz" && ! -e "$OUTPUT_DIR/$package_name.tar.gz.sha256" ]] \
@@ -589,26 +599,35 @@ for comp in "${COMPONENTS[@]}"; do
     fi
     cp "$src" "$package_dir/$tar_rel"
     log_info "收录预导出镜像归档: $tar_rel"
-  elif [[ "$LAYER_DELTA_ACTIVE" == true || "$RUNTIME_ONLY" == true ]]; then
+  elif [[ "$LAYER_DELTA_ACTIVE" == true || "$RUNTIME_ONLY" == true || ( -z "$IMAGES_DIR" && "$NO_RUNTIME_ONLY" != true ) ]]; then
     if [[ -n "$IMAGES_DIR" ]]; then
       target_tar="$IMAGES_DIR/${comp}-${ARCH}.tar.gz"
       [[ -f "$target_tar" ]] || die "--images-dir 缺少镜像归档: ${target_tar}"
       cleanup_target=false
     else
       target_tar="$work_dir/raw-${comp}.tar"
-      log_info "导出目标镜像 $(component_image "$comp") 用于层差量比对..."
+      log_info "导出目标镜像 $(component_image "$comp") 用于层差量/运行时裁剪处理..."
       save_image_raw "$(component_image "$comp")" "$target_tar" || die "docker save 失败: $comp"
       cleanup_target=true
     fi
     if [[ "$comp" == "api" ]]; then
       verify_api_image_font "$target_tar"
     fi
+    comp_base_present="$(jq -r --arg c "$comp" 'has($c)' "$BASE_META_FILE")"
     comp_base_dids="$(jq -c --arg c "$comp" '.[$c].diff_ids // []' "$BASE_META_FILE")"
     comp_base_sanitized="$(jq -r --arg c "$comp" '.[$c].runtime_sanitized // false' "$BASE_META_FILE")"
     delta_args=(create --target-tar "$target_tar" --target-image "$(component_image "$comp")"
       --base-diff-ids-json "$comp_base_dids" --output "$package_dir/$tar_rel")
-    if [[ "$RUNTIME_ONLY" == true || "$comp_base_sanitized" == true ]]; then
+    if [[ "$RUNTIME_ONLY" == true ]]; then
       delta_args+=(--sanitize-runtime)
+    elif [[ "$NO_RUNTIME_ONLY" != true ]]; then
+      if [[ "$comp_base_sanitized" == true ]]; then
+        delta_args+=(--sanitize-runtime)
+      elif [[ -z "$IMAGES_DIR" && "$comp_base_present" != true ]]; then
+        delta_args+=(--sanitize-runtime)
+      elif [[ "$comp_base_present" == true && "$comp_base_sanitized" != true ]]; then
+        log_warn "镜像 ${comp} 的基准归档未经 runtime-only 裁剪，为保持基础层复用本次沿用基准层口径（如需强制裁剪请显式加 --runtime-only）"
+      fi
     fi
     if [[ -n "${WDSP_DELTA_MIN_SAVINGS_BYTES:-}" ]]; then
       delta_args+=(--min-savings-bytes "$WDSP_DELTA_MIN_SAVINGS_BYTES")
@@ -907,7 +926,28 @@ COPYFILE_DISABLE=1 tar -C "$work_dir" -czf "$archive" "$package_name"
 if tar -tzf "$archive" | grep -E '(^|/)\._|\.DS_Store' >/dev/null 2>&1; then
   die "归档含 ._/.DS_Store 垃圾条目（AppleDouble），已中止；请检查 tar 环境"
 fi
-printf '%s  %s\n' "$(sha256_of "$archive" | awk '{print $1}')" "$(basename "$archive")" > "$archive.sha256"
+
+# ---------- 交付内容安全扫描（递归覆盖镜像层，阻断测试/源码/sourcemap/凭据/平台不匹配） ----------
+scan_report="$work_dir/upgrade-scan.json"
+log_info "执行升级包内容安全扫描（scan.py，递归检查镜像层与文件清单）..."
+if ! python3 "$SCANNER_FILE" \
+  --root "$archive" \
+  --output "$scan_report" \
+  --product wdsp \
+  --version "$TO_VERSION" \
+  --platform "$ARCH" \
+  --max-member-bytes 1073741824 \
+  --max-total-bytes 8589934592 \
+  --timeout-seconds 300; then
+  die "升级包内容安全扫描未通过，拒绝发布"
+fi
+archive_sha256="$(sha256_of "$archive" | awk '{print $1}')"
+jq -e --arg digest "$archive_sha256" --arg fdigest "$files_digest" \
+  '.result == "PASS" and .input.sha256 == $digest and .manifest.files_manifest_sha256 == $fdigest' \
+  "$scan_report" >/dev/null \
+  || die "升级包安全扫描报告摘要或 manifest 绑定不一致，拒绝发布"
+
+printf '%s  %s\n' "$archive_sha256" "$(basename "$archive")" > "$archive.sha256"
 
 # ---------- 验签自检（模拟服务端口径：从归档抽回 manifest.json + manifest.sig 用公钥验） ----------
 

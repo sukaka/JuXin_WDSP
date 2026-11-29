@@ -98,7 +98,8 @@ usage() {
   -v, --version X.Y.Z    交付版本号（必填，须与 jiuzhang-server/gateway 镜像 tag 一致）
   -p, --product PRODUCT  产品线 waf|wdsp|api（必填）
   -a, --arch ARCH        目标架构 amd64|arm64|x86|x86_64（缺省取宿主机架构）
-      --runtime-only     不携带产品文档、SBOM 与开发/测试资源（保留许可证）
+      --runtime-only     默认启用：不携带产品文档、SBOM 与开发/测试资源（保留许可证并裁剪镜像层）
+      --with-docs        关闭默认运行时裁剪，随包携带 docs/（SBOM/依赖说明）与原始镜像层
       --skip-images      跳过 docker pull/save（仅打包文件清单，供无 docker 环境验证）
       --development      开发自验模式：允许未配置发布私钥，产物标记 delivery_mode=development；禁止用于正式交付
   -o, --output DIR       输出目录（默认 <仓库>/dist）
@@ -148,14 +149,15 @@ normalize_arch() {
   esac
 }
 
-RUNTIME_ONLY=false
+RUNTIME_ONLY=true
 runtime_copy() {
   local src="$1" dst="$2"
   mkdir -p "$dst"
   if [[ "$RUNTIME_ONLY" == "true" ]]; then
     COPYFILE_DISABLE=1 tar --no-xattrs --exclude='*.md' --exclude='README*' --exclude='INSTALL' \
-      --exclude='.git*' --exclude='test' --exclude='tests' --exclude='testdata' \
-      --exclude='__tests__' --exclude='__pycache__' -cf - -C "$src" . | tar -xf - -C "$dst"
+      --exclude='*.conf.example' --exclude='.git*' --exclude='test' --exclude='tests' \
+      --exclude='testdata' --exclude='__tests__' --exclude='__pycache__' \
+      -cf - -C "$src" . | tar -xf - -C "$dst"
   else
     cp -R "$src/." "$dst/"
   fi
@@ -172,6 +174,7 @@ while [[ $# -gt 0 ]]; do
     -p|--product)   PRODUCT="$2"; shift 2 ;;
     -a|--arch)      ARCH="$2"; shift 2 ;;
     --runtime-only) RUNTIME_ONLY=true; shift ;;
+    --with-docs)    RUNTIME_ONLY=false; shift ;;
     --skip-images)  SKIP_IMAGES=true; shift ;;
     --development)  DEVELOPMENT=true; shift ;;
     -o|--output)    OUT_DIR="$2"; shift 2 ;;
@@ -1067,6 +1070,7 @@ cp -p "$REPO_ROOT/deployment/systemd/jiuzhang-hostctl.path" \
   "$pkg_dir/deployment/systemd/"
 cp -R "$REPO_ROOT/licenses/." "$pkg_dir/licenses/"
 if [[ "$RUNTIME_ONLY" == "true" ]]; then
+  find "$pkg_dir/licenses" \( -name '.gitkeep' -o -name '.gitignore' -o -name '.DS_Store' \) -delete
   # 保留许可归属信息，但不把 Markdown 文档作为交付内容。
   while IFS= read -r -d '' notice; do
     mv "$notice" "${notice%.md}.NOTICE"

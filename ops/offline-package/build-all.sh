@@ -29,6 +29,8 @@ usage() {
   -v, --version X.Y.Z     交付版本号（必填）
   -p, --products LIST     产品列表，逗号分隔（默认 waf,wdsp,api）
   -a, --arches LIST       架构列表，逗号分隔（默认 amd64,arm64；可用 x86 作 amd64 别名）
+      --runtime-only      默认启用：透传给 build.sh，仅打包运行态产物（无文档/测试/上游 pgxs）
+      --with-docs         关闭默认运行时裁剪，透传给 build.sh 随包携带 docs/ 与原始镜像层
       --skip-images       透传给 build.sh（跳过 docker pull/save）
       --development       透传给 build.sh，允许无发布私钥的本地开发自验包
   -o, --output DIR        输出目录（默认 <仓库>/dist）
@@ -69,6 +71,7 @@ PRODUCTS="waf,wdsp,api"
 ARCHES="amd64,arm64"
 SKIP_IMAGES=false
 DEVELOPMENT=false
+RUNTIME_MODE_ARG="--runtime-only"
 OUT_DIR="$REPO_ROOT/dist"
 EXTRA_ARGS=()
 
@@ -77,6 +80,8 @@ while [[ $# -gt 0 ]]; do
     -v|--version)   VERSION="$2"; shift 2 ;;
     -p|--products)  PRODUCTS="$2"; shift 2 ;;
     -a|--arches)    ARCHES="$2"; shift 2 ;;
+    --runtime-only) RUNTIME_MODE_ARG="--runtime-only"; shift ;;
+    --with-docs)    RUNTIME_MODE_ARG="--with-docs"; shift ;;
     --skip-images)  SKIP_IMAGES=true; EXTRA_ARGS+=(--skip-images); shift ;;
     --development)  DEVELOPMENT=true; EXTRA_ARGS+=(--development); shift ;;
     -o|--output)    OUT_DIR="$2"; shift 2 ;;
@@ -84,6 +89,7 @@ while [[ $# -gt 0 ]]; do
     *) log_err "未知参数: $1"; usage; exit 2 ;;
   esac
 done
+EXTRA_ARGS=("$RUNTIME_MODE_ARG" "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}")
 
 [[ -n "$VERSION" ]] || { log_err "必须指定 --version"; usage; exit 2; }
 

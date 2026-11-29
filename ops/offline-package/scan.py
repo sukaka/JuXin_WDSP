@@ -657,6 +657,19 @@ def register_container_image_layers(ctx: ScanContext, data: bytes, location: str
         return
     if not isinstance(manifest, dict):
         return
+    if manifest.get("format") == "wdsp-image-layer-delta-v1" and isinstance(manifest.get("layers"), list):
+        config_file = manifest.get("config_file")
+        if isinstance(config_file, str) and safe_member_name(config_file):
+            ctx.register_container_config(f"{parent}!{config_file}")
+        else:
+            ctx.add("container-platform-unverified", location)
+        for entry in manifest["layers"]:
+            if not isinstance(entry, dict) or entry.get("source") != "delta":
+                continue
+            layer_path = entry.get("path")
+            if isinstance(layer_path, str) and safe_member_name(layer_path):
+                ctx.register_container_layer(f"{parent}!{layer_path}")
+        return
     ctx.register_container_config_platform(location, manifest.get("os"), manifest.get("architecture"))
     if isinstance(manifest.get("manifests"), list):
         for descriptor in manifest["manifests"]:

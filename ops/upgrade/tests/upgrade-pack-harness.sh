@@ -384,9 +384,9 @@ for c in web gateway netmgrd havipd hasyncd; do
   COPYFILE_DISABLE=1 tar -C "$d" -czf "$FIX/$c-$HOST_ARCH.tar.gz" payload.txt
 done
 # api 镜像必须通过 verify-image-asset.py 字体门禁：构造含 1 MiB NotoSansCJKsc-VF.ttf 的合法 Docker Archive（gzip 后约 1.5 KiB）
-python3 - "$FIX/api-$HOST_ARCH.tar.gz" <<'PY'
+python3 - "$FIX/api-$HOST_ARCH.tar.gz" "$HOST_ARCH" <<'PY'
 import hashlib, io, json, sys, tarfile
-out_path = sys.argv[1]
+out_path, host_arch = sys.argv[1], sys.argv[2]
 layer_buf = io.BytesIO()
 with tarfile.open(fileobj=layer_buf, mode="w") as ltf:
     font_data = b"\x00\x01\x00\x00" + b"\x00" * (1024 * 1024)
@@ -396,7 +396,7 @@ with tarfile.open(fileobj=layer_buf, mode="w") as ltf:
     ltf.addfile(ti, io.BytesIO(font_data))
 layer_bytes = layer_buf.getvalue()
 did = "sha256:" + hashlib.sha256(layer_bytes).hexdigest()
-cfg = {"architecture": "amd64", "os": "linux", "rootfs": {"type": "layers", "diff_ids": [did]}}
+cfg = {"architecture": host_arch, "os": "linux", "rootfs": {"type": "layers", "diff_ids": [did]}}
 cfg_bytes = json.dumps(cfg, sort_keys=True, separators=(",", ":")).encode()
 cfg_name = hashlib.sha256(cfg_bytes).hexdigest() + ".json"
 layer_name = f"0-{did.split(':', 1)[1]}/layer.tar"
@@ -613,6 +613,7 @@ cp "$COMMON" "$SIGNING" "$SIGNED_FIX/ops/lib/"
 cp "$REPO_ROOT/VERSION.md" "$SIGNED_FIX/VERSION.md"
 cp "$TMP_ROOT/rel.pub" "$SIGNED_FIX/ops/offline-package/release-signing.pub"
 cp "$REPO_ROOT/ops/offline-package/verify-image-asset.py" "$SIGNED_FIX/ops/offline-package/verify-image-asset.py"
+cp "$REPO_ROOT/ops/offline-package/scan.py" "$SIGNED_FIX/ops/offline-package/scan.py"
 printf 'SELECT 1;\n' > "$SIGNED_FIX/server/migrations/000001_fixture.up.sql"
 git -C "$SIGNED_FIX" init -q
 git -C "$SIGNED_FIX" config user.name harness
@@ -807,6 +808,7 @@ cp "$BUILDER" "$REPO_ROOT/ops/upgrade/install-executor.sh" \
    "$REPO_ROOT/ops/upgrade/upgrade-executor.sh" "$AUTO_FIX/ops/upgrade/"
 cp "$COMMON" "$SIGNING" "$AUTO_FIX/ops/lib/"
 cp "$REPO_ROOT/ops/offline-package/verify-image-asset.py" "$AUTO_FIX/ops/offline-package/verify-image-asset.py"
+cp "$REPO_ROOT/ops/offline-package/scan.py" "$AUTO_FIX/ops/offline-package/scan.py"
 printf 'CREATE TABLE t(id INTEGER);\n' > "$AUTO_FIX/server/migrations/000001_init.up.sql"
 printf 'api baseline\n' > "$AUTO_FIX/server/app.txt"
 printf 'web baseline\n' > "$AUTO_FIX/web/src/app.txt"
