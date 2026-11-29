@@ -31,6 +31,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -61,6 +62,8 @@ const (
 	maxManifestMetadataItems = 64
 	maxManifestMetadataText  = 256
 )
+
+var updateFullAllowedPathRe = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
 
 var updateFullRequiredFiles = []string{
 	"docker-compose.yml",
@@ -507,9 +510,8 @@ func verifyScannedPackageArchive(scan *archiveScan, pkg *Package) ([]byte, []byt
 			return nil, nil, errors.New("全量编排升级包（update-full）必须包含内嵌 manifest.sig 签名，禁止回退旁车签名")
 		}
 		edition := strings.ToLower(strings.TrimSpace(manifest.Edition))
-		product := strings.ToLower(strings.TrimSpace(manifest.Product))
-		if edition != "wdsp" && product != "wdsp" {
-			return nil, nil, fmt.Errorf("全量升级包产品线不匹配: edition=%q product=%q", manifest.Edition, manifest.Product)
+		if edition != "wdsp" {
+			return nil, nil, fmt.Errorf("全量升级包产品线不匹配: edition 必须为 wdsp（实际 %q）", manifest.Edition)
 		}
 		if strings.ToLower(strings.TrimSpace(manifest.DeliveryMode)) != "production" {
 			return nil, nil, fmt.Errorf("全量升级包 delivery_mode 必须为 production（实际 %q）", manifest.DeliveryMode)
@@ -615,8 +617,13 @@ func verifyScannedPackageArchive(scan *archiveScan, pkg *Package) ([]byte, []byt
 		if normalized == "manifest.json" || normalized == "manifest.sig" || normalized == "" {
 			return nil, nil, errors.New("manifest 文件清单包含保留路径")
 		}
-		if isUpdateFull && isForbiddenUpdateFullPath(normalized) {
-			return nil, nil, fmt.Errorf("全量升级包包含禁止覆盖的运行时/环境文件: %s", normalized)
+		if isUpdateFull {
+			if !updateFullAllowedPathRe.MatchString(filepath.ToSlash(normalized)) {
+				return nil, nil, fmt.Errorf("全量升级包文件路径包含非法字符（仅允许 ASCII 路径 ^[A-Za-z0-9._/-]+$）: %s", normalized)
+			}
+			if isForbiddenUpdateFullPath(normalized) {
+				return nil, nil, fmt.Errorf("全量升级包包含禁止覆盖的运行时/环境文件: %s", normalized)
+			}
 		}
 		if _, duplicate := listed[normalized]; duplicate {
 			return nil, nil, fmt.Errorf("manifest 文件清单重复: %s", normalized)
@@ -789,12 +796,6 @@ func normalizeArchivePath(name string) (string, error) {
 	}
 	cleaned := filepath.Clean(name)
 	if cleaned == "." || cleaned == "" {
-		return "", nil
-	}
-	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("归档路径穿越: %s", name)
-	}
-	if cleaned == "" || cleaned == "." {
 		return "", nil
 	}
 	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {

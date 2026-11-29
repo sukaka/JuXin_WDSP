@@ -77,6 +77,7 @@ type Service struct {
 	verifyRetryCount int
 	verifyRetryDelay time.Duration
 	bootTime         time.Time
+	orphanSweepOnce  sync.Once
 	haDetector       HADetector
 
 	// 定时升级（测试可替换的协作点，生产由 NewService 绑定默认实现）

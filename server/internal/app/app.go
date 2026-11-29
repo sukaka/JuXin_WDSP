@@ -2979,6 +2979,11 @@ func (a *App) StartStage6Workers(ctx context.Context) {
 		go a.netdiagWorker.Run(ctx, 2*time.Second)
 	}
 	if a.upgradeSvc != nil {
+		// 先同步清扫重启前滞留的 PENDING/PRECHECK/BACKUP 孤儿任务，再启动对账与定时调度，
+		// 避免到点 SCHEDULED 任务先被 RunScheduler promote 为 PENDING 后被并发清扫误杀。
+		sweepCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		a.upgradeSvc.SweepOrphanedPreApplyingOnBoot(sweepCtx)
+		cancel()
 		go a.upgradeSvc.RunResultReconciler(ctx)
 		go a.upgradeSvc.RunScheduler(ctx)
 	}

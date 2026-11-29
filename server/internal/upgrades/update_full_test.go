@@ -199,6 +199,22 @@ func TestUpdateFullArtifactRejections(t *testing.T) {
 			mutateMan: func(m *packageManifest) { m.Edition = "other"; m.Product = "other" },
 		},
 		{
+			name:      "waf edition with wdsp product rejected strictly",
+			mutateMan: func(m *packageManifest) { m.Edition = "waf"; m.Product = "wdsp" },
+		},
+		{
+			name:        "path with space rejected for update-full",
+			mutateFiles: func(f map[string][]byte) { f["ops/upgrade/bad file.sh"] = []byte("#!/bin/sh\n") },
+		},
+		{
+			name:        "path with shell metacharacter rejected for update-full",
+			mutateFiles: func(f map[string][]byte) { f["ops/upgrade/evil;rm.sh"] = []byte("#!/bin/sh\n") },
+		},
+		{
+			name:        "non-ASCII path rejected for update-full",
+			mutateFiles: func(f map[string][]byte) { f["ops/upgrade/中文.sh"] = []byte("#!/bin/sh\n") },
+		},
+		{
 			name:      "min_executor_protocol below 2 rejected",
 			mutateMan: func(m *packageManifest) { m.MinExecutorProtocol = 1 },
 		},
@@ -878,6 +894,45 @@ func TestProcessExecutorResultUpdateFullRollbackBranches(t *testing.T) {
 			t.Fatalf("alerts = %v, want [UPGRADE_WARNING]", alerts)
 		}
 	})
+
+	t.Run("FAILED + empty rollback_status on update-full fails closed without DB-only restore", func(t *testing.T) {
+		t.Parallel()
+		jobID := uuid.New()
+		fs := &fullResultTestStore{
+			fakeVersionResultStore: fakeVersionResultStore{
+				fakeResultStore: fakeResultStore{
+					jobs: map[uuid.UUID]*Job{jobID: {ID: jobID, PackageID: &pkgID, Status: StatusApplying}},
+				},
+				packages: map[uuid.UUID]*Package{pkgID: fullPkg},
+			},
+		}
+		rollbacks := 0
+		var alerts []string
+		svc := &Service{
+			resStore:   fs,
+			rollbackFn: func(context.Context, uuid.UUID, *uuid.UUID) error { rollbacks++; return nil },
+			alertFn:    func(alertType, _, _, _ string) { alerts = append(alerts, alertType) },
+		}
+		if err := svc.processExecutorResult(context.Background(), &ExecutorResult{
+			JobID:          jobID.String(),
+			Status:         "FAILED",
+			Stage:          StatusApplying,
+			ErrorCode:      FailComposeRecreateFailed,
+			Message:        "missing rollback status",
+			RollbackStatus: "",
+		}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if rollbacks != 0 {
+			t.Fatalf("update-full must NEVER invoke DB-only rollbackFn even when rollback_status is empty, got %d", rollbacks)
+		}
+		if fs.jobs[jobID].Status != StatusFailed || fs.jobs[jobID].FailureCode != FailComposeRecreateFailed {
+			t.Fatalf("job = %+v, want FAILED/%s", fs.jobs[jobID], FailComposeRecreateFailed)
+		}
+		if len(alerts) != 1 || alerts[0] != "UPGRADE_FAILED" {
+			t.Fatalf("alerts = %v, want [UPGRADE_FAILED]", alerts)
+		}
+	})
 }
 
 func TestManualRollbackRejectedForUpdateFull(t *testing.T) {
@@ -1102,6 +1157,54 @@ func TestReconcileOrphanedPreApplyingOnBoot(t *testing.T) {
 	}
 	if len(alerts) != 1 || alerts[0] != "UPGRADE_FAILED" {
 		t.Fatalf("alerts = %v", alerts)
+	}
+}
+
+func TestSweepOrphanedPreApplyingOnBootOnceBeforeScheduler(t *testing.T) {
+	t.Parallel()
+	boot := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	preBootOrphan := Job{ID: uuid.New(), Status: StatusBackup, RequestedAt: boot.Add(-5 * time.Minute)}
+	// A pre-restart SCHEDULED job that becomes PENDING only after RunScheduler promotes it
+	scheduledPromotedLater := Job{ID: uuid.New(), Status: StatusPending, RequestedAt: boot.Add(-10 * time.Minute)}
+
+	fs := &fakeOrphanStore{orphans: []Job{preBootOrphan}}
+	svc := &Service{
+		stranded: fs,
+		bootTime: boot,
+	}
+
+	// 1. Synchronous boot sweep before RunScheduler closes only preBootOrphan
+	svc.SweepOrphanedPreApplyingOnBoot(context.Background())
+	if _, ok := fs.closed[preBootOrphan.ID]; !ok {
+		t.Fatal("pre-boot orphan should be closed on boot sweep")
+	}
+
+	// 2. Simulate RunScheduler promoting scheduledPromotedLater to PENDING after boot sweep
+	fs.orphans = append(fs.orphans, scheduledPromotedLater)
+
+	// 3. Subsequent SweepOrphanedPreApplyingOnBoot (e.g. inside RunResultReconciler) MUST be a no-op
+	svc.SweepOrphanedPreApplyingOnBoot(context.Background())
+	if _, ok := fs.closed[scheduledPromotedLater.ID]; ok {
+		t.Fatal("scheduled job promoted after boot sweep must not be killed as orphan")
+	}
+}
+
+func TestReconcileExpiredApplyingUpdateFullReports60m(t *testing.T) {
+	t.Parallel()
+	pkgID := uuid.New()
+	job := Job{ID: uuid.New(), PackageID: &pkgID, Status: StatusApplying}
+	fs := &fakeStrandedStore{jobs: []Job{job}}
+	s, _, _ := newStrandedTestService(t, fs)
+	s.fullExecutorWait = defaultFullExecutorWait
+	s.resStore = &fakeVersionResultStore{
+		packages: map[uuid.UUID]*Package{
+			pkgID: {ID: pkgID, Manifest: json.RawMessage(`{"package_type":"update-full"}`)},
+		},
+	}
+
+	s.reconcileExpiredApplying(context.Background())
+	if !fs.markCalled || !strings.Contains(fs.markedMsg, "1h0m0s") {
+		t.Fatalf("expected 60m (1h0m0s) in timeout message for update-full, got called=%v msg=%q", fs.markCalled, fs.markedMsg)
 	}
 }
 

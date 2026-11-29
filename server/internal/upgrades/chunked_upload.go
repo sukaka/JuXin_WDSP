@@ -38,9 +38,24 @@ const (
 	chunkDiskSafetyFloorBytes   int64 = 1 << 30 // 1GiB 磁盘安全底线
 	chunkPutRequestTimeout            = 2 * time.Minute
 	chunkCompleteRequestTimeout       = 10 * time.Minute
+	staleVerifyingSessionTTL          = chunkCompleteRequestTimeout + 5*time.Minute
 	maxChunkMetaFileBytes       int64 = 256 << 10
 	uploadsStagingSubdir              = ".uploads"
 )
+
+func isVerifyingSessionStale(m *chunkUploadMeta, now time.Time) bool {
+	if m == nil || m.Status != ChunkSessionVerifying {
+		return false
+	}
+	if now.After(m.ExpiresAt) {
+		return true
+	}
+	ref := m.UpdatedAt
+	if ref.IsZero() {
+		ref = m.CreatedAt
+	}
+	return !ref.IsZero() && now.Sub(ref) > staleVerifyingSessionTTL
+}
 
 // 分片上传会话状态
 const (
@@ -384,18 +399,21 @@ func (h *Handler) inspectActiveChunkSessionsLocked(root string, now time.Time) (
 		if err != nil {
 			continue
 		}
-		if now.After(m.ExpiresAt) && m.Status != ChunkSessionVerifying {
-			continue
-		}
-		if m.Status != ChunkSessionUploading && m.Status != ChunkSessionVerifying {
+		if m.Status == ChunkSessionVerifying {
+			if isVerifyingSessionStale(m, now) {
+				continue
+			}
+		} else if m.Status == ChunkSessionUploading {
+			if now.After(m.ExpiresAt) {
+				continue
+			}
+		} else {
 			continue
 		}
 		active++
-		var writtenOnDisk int64
-		if fi, serr := os.Lstat(filepath.Join(sdir, "payload.part")); serr == nil && fi.Mode().IsRegular() {
-			writtenOnDisk = fi.Size()
-		}
-		rem := m.FileSize - writtenOnDisk
+		// 按实际已校验写入的分片字节数计算剩余预留，避免 WriteAt 稀疏写末分片使逻辑 fi.Size() 虚高绕过磁盘预留。
+		_, uploadedBytes := m.uploadedChunksAndBytes()
+		rem := m.FileSize - uploadedBytes
 		if rem > 0 {
 			reserved += rem
 		}
@@ -765,9 +783,27 @@ func (h *Handler) CompleteChunkedUpload(w http.ResponseWriter, r *http.Request) 
 				meta.Message = out.message
 			} else {
 				meta.Status = ChunkSessionFailed
-				meta.Error = out.errMsg
-				meta.ErrorCode = out.errCode
-				meta.ErrorMessage = out.errMsg
+				errCode := out.errCode
+				errMsg := out.errMsg
+				if out.internalErr != nil {
+					slog.Error("async chunked upload verification internal error",
+						"upload_id", meta.UploadID, "file_name", meta.FileName, "error", out.internalErr)
+					if errCode == "" {
+						errCode = response.CodeInternalError
+					}
+					if errMsg == "" {
+						errMsg = "服务端校验升级包时发生内部错误：" + failMsg(out.internalErr)
+					}
+				}
+				if errCode == "" {
+					errCode = response.CodeInternalError
+				}
+				if errMsg == "" {
+					errMsg = "升级包校验失败"
+				}
+				meta.Error = errMsg
+				meta.ErrorCode = errCode
+				meta.ErrorMessage = errMsg
 			}
 			_ = os.Remove(filepath.Join(sessionDir, "payload.part"))
 			_ = os.Remove(filepath.Join(sessionDir, meta.FileName))
@@ -833,15 +869,24 @@ type chunkCompleteOutcome struct {
 	cleanupSession       bool
 }
 
-func (h *Handler) finalizeChunkedUpload(ctx context.Context, r *http.Request, p *authz.Principal, sessionDir string, meta *chunkUploadMeta, opts chunkCompleteOptions) chunkCompleteOutcome {
+func (h *Handler) finalizeChunkedUpload(ctx context.Context, r *http.Request, p *authz.Principal, sessionDir string, meta *chunkUploadMeta, opts chunkCompleteOptions) (out chunkCompleteOutcome) {
 	payloadPath := filepath.Join(sessionDir, "payload.part")
 	stagedPath := filepath.Join(sessionDir, meta.FileName)
 	if err := os.Rename(payloadPath, stagedPath); err != nil {
 		return chunkCompleteOutcome{httpStatus: http.StatusInternalServerError, internalErr: err}
 	}
 	restorePayload := func() {
-		_ = os.Rename(stagedPath, payloadPath)
+		_ = os.Remove(stagedPath + ".sig")
+		if _, err := os.Lstat(stagedPath); err == nil {
+			_ = os.Rename(stagedPath, payloadPath)
+		}
 	}
+	// 任意非清理错误退出路径自动恢复 payload.part，保障会话可重试而不泄漏重命名后的暂存文件。
+	defer func() {
+		if !out.cleanupSession && out.httpStatus != http.StatusOK {
+			restorePayload()
+		}
+	}()
 
 	// 单遍流式计算整包 SHA-256 + 扫描 tar.gz 并提取 manifest 信息（避免大包二次读盘与二次解压）。
 	fileHash, fileSize, scan, scanErr := scanAndHashPackageFile(stagedPath)
@@ -1029,7 +1074,10 @@ func (h *Handler) finalizeChunkedUpload(ctx context.Context, r *http.Request, p 
 			_ = os.Remove(target + ".sig")
 		}
 		if movedTarget {
-			_ = os.Remove(target)
+			// 优先将已移入目标的包移回暂存路径，保留 payload.part 供瞬时入库失败后重试。
+			if err := os.Rename(target, stagedPath); err != nil {
+				_ = os.Remove(target)
+			}
 		}
 	}
 	if !reusedTarget {
@@ -1136,7 +1184,7 @@ func (h *Handler) CancelChunkedUpload(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, r, http.StatusForbidden, response.CodePermissionDenied, "无权取消其他用户的上传会话")
 		return
 	}
-	if meta.Status == ChunkSessionVerifying {
+	if meta.Status == ChunkSessionVerifying && !isVerifyingSessionStale(meta, time.Now().UTC()) {
 		response.Error(w, r, http.StatusConflict, response.CodeResourceConflict, "上传会话正在执行服务端验签，暂无法取消")
 		return
 	}
@@ -1184,6 +1232,14 @@ func SweepUploadStaging(packagesDir string, now time.Time) {
 			meta, merr := readChunkMeta(sdir)
 			if merr == nil && meta != nil {
 				if meta.Status == ChunkSessionVerifying {
+					if !isVerifyingSessionStale(meta, now) {
+						continue
+					}
+					if err := os.RemoveAll(sdir); err != nil {
+						slog.Warn("sweep stale verifying chunked upload session failed", "dir", sdir, "error", err)
+					} else {
+						slog.Info("swept stale verifying chunked upload session", "upload_id", meta.UploadID)
+					}
 					continue
 				}
 				if now.After(meta.ExpiresAt) {

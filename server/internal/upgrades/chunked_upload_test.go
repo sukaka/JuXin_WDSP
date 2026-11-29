@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -486,4 +487,247 @@ func TestRegisterRoutesNewUpgradeEndpointsAndRBAC(t *testing.T) {
 	if recDel.Code != http.StatusOK {
 		t.Fatalf("DELETE /uploads via mux = %d, want 200 (%s)", recDel.Code, recDel.Body.String())
 	}
+}
+
+func TestChunkedUploadSparseLastChunkStillReservesDisk(t *testing.T) {
+	t.Parallel()
+	h, _, _, pkgDir := newUploadTestHandler(t, nil)
+	h.minChunkSizeBytes = 1024
+	h.chunkDiskFloorByte = 1 << 30 // 1 GiB
+	h.diskFreeFn = func(string) int64 { return 2 << 30 } // 2 GiB free
+
+	userID := uuid.New()
+	// Init a 608 MiB + 512 B file (38 * 16 MiB + 512 B) so last chunk is exactly 512 B
+	fileSize := int64(38*defaultChunkSizeBytes) + 512
+	initBody, _ := json.Marshal(map[string]any{
+		"file_name":  "sparse-test.tar.gz",
+		"file_size":  fileSize,
+		"chunk_size": defaultChunkSizeBytes,
+	})
+	initRec := httptest.NewRecorder()
+	h.InitChunkedUpload(initRec, withUser(httptest.NewRequest(http.MethodPost, "/api/v1/upgrades/packages/uploads", bytes.NewReader(initBody)), userID))
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("init 1 status = %d, body = %s", initRec.Code, initRec.Body.String())
+	}
+	sess := decodeDataEnvelope[ChunkUploadSessionResponse](t, initRec)
+
+	// Upload ONLY the last chunk (512 B) via WriteAt: logical payload.part fi.Size() becomes 600 MiB + 512 B!
+	lastIdx := sess.TotalChunks - 1
+	putReq := withUser(httptest.NewRequest(http.MethodPut, "/api/v1/upgrades/packages/uploads/"+sess.UploadID+"/chunks/"+strconv.Itoa(lastIdx), bytes.NewReader(make([]byte, 512))), userID)
+	putReq.SetPathValue("upload_id", sess.UploadID)
+	putReq.SetPathValue("index", strconv.Itoa(lastIdx))
+	putRec := httptest.NewRecorder()
+	h.UploadChunk(putRec, putReq)
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("put last chunk status = %d, body = %s", putRec.Code, putRec.Body.String())
+	}
+
+	fi, err := os.Stat(filepath.Join(pkgDir, uploadsStagingSubdir, sess.UploadID, "payload.part"))
+	if err != nil || fi.Size() != fileSize {
+		t.Fatalf("expected sparse payload.part logical size %d, got err=%v size=%v", fileSize, err, fi)
+	}
+
+	// Second 600 MiB session MUST STILL fail with 507 because ~600 MiB of session 1 is still un-uploaded!
+	init2Body, _ := json.Marshal(map[string]any{
+		"file_name":  "second.tar.gz",
+		"file_size":  600 << 20,
+		"chunk_size": defaultChunkSizeBytes,
+	})
+	init2Rec := httptest.NewRecorder()
+	h.InitChunkedUpload(init2Rec, withUser(httptest.NewRequest(http.MethodPost, "/api/v1/upgrades/packages/uploads", bytes.NewReader(init2Body)), userID))
+	if init2Rec.Code != http.StatusInsufficientStorage {
+		t.Fatalf("sparse last-chunk bypass detected: second init status = %d, want 507 (%s)", init2Rec.Code, init2Rec.Body.String())
+	}
+}
+
+func TestChunkedUploadStaleVerifyingReapAndCancel(t *testing.T) {
+	t.Parallel()
+	h, _, _, pkgDir := newUploadTestHandler(t, nil)
+	h.minChunkSizeBytes = 1024
+	h.chunkDiskFloorByte = 1024
+	h.diskFreeFn = func(string) int64 { return 10 << 30 }
+
+	userID := uuid.New()
+	now := time.Now().UTC()
+
+	// Seed 2 stale VERIFYING sessions (simulating API restarts during async verify)
+	staleID1 := uuid.New().String()
+	staleID2 := uuid.New().String()
+	for _, id := range []string{staleID1, staleID2} {
+		sdir := filepath.Join(pkgDir, uploadsStagingSubdir, id)
+		if err := writeChunkMeta(sdir, &chunkUploadMeta{
+			UploadID:    id,
+			UserID:      userID,
+			FileName:    "stale.tar.gz",
+			FileSize:    1024,
+			ChunkSize:   1024,
+			TotalChunks: 1,
+			Status:      ChunkSessionVerifying,
+			CreatedAt:   now.Add(-30 * time.Minute),
+			UpdatedAt:   now.Add(-20 * time.Minute), // > staleVerifyingSessionTTL (15m)
+			ExpiresAt:   now.Add(20 * time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Stale VERIFYING session CAN be cancelled via DELETE
+	delReq := withUser(httptest.NewRequest(http.MethodDelete, "/api/v1/upgrades/packages/uploads/"+staleID1, nil), userID)
+	delReq.SetPathValue("upload_id", staleID1)
+	delRec := httptest.NewRecorder()
+	h.CancelChunkedUpload(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("cancel stale VERIFYING status = %d, want 200 (%s)", delRec.Code, delRec.Body.String())
+	}
+
+	// 2. SweepUploadStaging reaps stale VERIFYING session 2 while preserving a fresh VERIFYING session
+	freshID := uuid.New().String()
+	freshDir := filepath.Join(pkgDir, uploadsStagingSubdir, freshID)
+	if err := writeChunkMeta(freshDir, &chunkUploadMeta{
+		UploadID:    freshID,
+		UserID:      userID,
+		FileName:    "fresh.tar.gz",
+		FileSize:    1024,
+		ChunkSize:   1024,
+		TotalChunks: 1,
+		Status:      ChunkSessionVerifying,
+		CreatedAt:   now.Add(-2 * time.Minute),
+		UpdatedAt:   now.Add(-1 * time.Minute),
+		ExpiresAt:   now.Add(20 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	SweepUploadStaging(pkgDir, now)
+
+	if _, err := os.Stat(filepath.Join(pkgDir, uploadsStagingSubdir, staleID2)); !os.IsNotExist(err) {
+		t.Fatal("stale VERIFYING session must be reaped by SweepUploadStaging")
+	}
+	if _, err := os.Stat(freshDir); err != nil {
+		t.Fatal("fresh VERIFYING session must not be reaped")
+	}
+
+	// 3. Fresh VERIFYING session still refuses DELETE with 409
+	delFreshReq := withUser(httptest.NewRequest(http.MethodDelete, "/api/v1/upgrades/packages/uploads/"+freshID, nil), userID)
+	delFreshReq.SetPathValue("upload_id", freshID)
+	delFreshRec := httptest.NewRecorder()
+	h.CancelChunkedUpload(delFreshRec, delFreshReq)
+	if delFreshRec.Code != http.StatusConflict {
+		t.Fatalf("cancel fresh VERIFYING status = %d, want 409", delFreshRec.Code)
+	}
+
+	// 4. InitChunkedUpload succeeds (slots not deadlocked by stale VERIFYING sessions)
+	initBody, _ := json.Marshal(map[string]any{"file_name": "new.tar.gz", "file_size": 1024, "chunk_size": 1024})
+	initRec := httptest.NewRecorder()
+	h.InitChunkedUpload(initRec, withUser(httptest.NewRequest(http.MethodPost, "/api/v1/upgrades/packages/uploads", bytes.NewReader(initBody)), userID))
+	if initRec.Code != http.StatusOK {
+		t.Fatalf("init after stale VERIFYING reap status = %d, want 200 (%s)", initRec.Code, initRec.Body.String())
+	}
+}
+
+func TestChunkedUploadAsyncInternalErrorAndSyncPayloadRestore(t *testing.T) {
+	t.Parallel()
+	srcPath := filepath.Join(t.TempDir(), "jiuzhang-wdsp-update-full-1.23.0-amd64.tar.gz")
+	_, content, pub, _ := writeUpdateFullTestArtifact(t, srcPath, nil, nil, true)
+
+	// Subtest A: Async internal error populates error_code and non-empty error_message
+	t.Run("async internal error populates error_code and error_message", func(t *testing.T) {
+		t.Parallel()
+		h, reg, _, _ := newUploadTestHandler(t, pub)
+		h.minChunkSizeBytes = int64(len(content))
+		h.chunkDiskFloorByte = 1024
+		h.diskFreeFn = func(string) int64 { return 10 << 30 }
+		reg.createErr = errors.New("pg connection reset")
+
+		userID := uuid.New()
+		initBody, _ := json.Marshal(map[string]any{
+			"file_name":  "jiuzhang-wdsp-update-full-1.23.0-amd64.tar.gz",
+			"file_size":  len(content),
+			"chunk_size": len(content),
+		})
+		initRec := httptest.NewRecorder()
+		h.InitChunkedUpload(initRec, withUser(httptest.NewRequest(http.MethodPost, "/api/v1/upgrades/packages/uploads", bytes.NewReader(initBody)), userID))
+		sess := decodeDataEnvelope[ChunkUploadSessionResponse](t, initRec)
+
+		putReq := withUser(httptest.NewRequest(http.MethodPut, "/api/v1/upgrades/packages/uploads/"+sess.UploadID+"/chunks/0", bytes.NewReader(content)), userID)
+		putReq.SetPathValue("upload_id", sess.UploadID)
+		putReq.SetPathValue("index", "0")
+		h.UploadChunk(httptest.NewRecorder(), putReq)
+
+		compReq := withUser(httptest.NewRequest(http.MethodPost, "/api/v1/upgrades/packages/uploads/"+sess.UploadID+"/complete?async=true", nil), userID)
+		compReq.SetPathValue("upload_id", sess.UploadID)
+		compRec := httptest.NewRecorder()
+		h.CompleteChunkedUpload(compRec, compReq)
+		if compRec.Code != http.StatusAccepted {
+			t.Fatalf("async complete status = %d, want 202", compRec.Code)
+		}
+
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			getReq := withUser(httptest.NewRequest(http.MethodGet, "/api/v1/upgrades/packages/uploads/"+sess.UploadID, nil), userID)
+			getReq.SetPathValue("upload_id", sess.UploadID)
+			getRec := httptest.NewRecorder()
+			h.GetChunkedUpload(getRec, getReq)
+			if getRec.Code == http.StatusOK {
+				st := decodeDataEnvelope[ChunkUploadSessionResponse](t, getRec)
+				if st.Status == ChunkSessionFailed {
+					if st.ErrorCode == "" || st.ErrorMessage == "" || st.Error == "" {
+						t.Fatalf("async internal error must populate error_code/error_message/error, got %+v", st)
+					}
+					return
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for async internal error state")
+	})
+
+	// Subtest B: Sync transient DB error restores payload.part so retry of /complete succeeds
+	t.Run("sync internal error restores payload.part for retry", func(t *testing.T) {
+		t.Parallel()
+		h, reg, _, pkgDir := newUploadTestHandler(t, pub)
+		h.minChunkSizeBytes = int64(len(content))
+		h.chunkDiskFloorByte = 1024
+		h.diskFreeFn = func(string) int64 { return 10 << 30 }
+		reg.createErr = errors.New("transient db timeout")
+
+		userID := uuid.New()
+		initBody, _ := json.Marshal(map[string]any{
+			"file_name":  "jiuzhang-wdsp-update-full-1.23.0-amd64.tar.gz",
+			"file_size":  len(content),
+			"chunk_size": len(content),
+		})
+		initRec := httptest.NewRecorder()
+		h.InitChunkedUpload(initRec, withUser(httptest.NewRequest(http.MethodPost, "/api/v1/upgrades/packages/uploads", bytes.NewReader(initBody)), userID))
+		sess := decodeDataEnvelope[ChunkUploadSessionResponse](t, initRec)
+
+		putReq := withUser(httptest.NewRequest(http.MethodPut, "/api/v1/upgrades/packages/uploads/"+sess.UploadID+"/chunks/0", bytes.NewReader(content)), userID)
+		putReq.SetPathValue("upload_id", sess.UploadID)
+		putReq.SetPathValue("index", "0")
+		h.UploadChunk(httptest.NewRecorder(), putReq)
+
+		// First complete fails with 500
+		comp1Req := withUser(httptest.NewRequest(http.MethodPost, "/api/v1/upgrades/packages/uploads/"+sess.UploadID+"/complete", nil), userID)
+		comp1Req.SetPathValue("upload_id", sess.UploadID)
+		comp1Rec := httptest.NewRecorder()
+		h.CompleteChunkedUpload(comp1Rec, comp1Req)
+		if comp1Rec.Code != http.StatusInternalServerError {
+			t.Fatalf("first complete status = %d, want 500", comp1Rec.Code)
+		}
+
+		// payload.part must be restored intact inside sessionDir
+		if _, err := os.Stat(filepath.Join(pkgDir, uploadsStagingSubdir, sess.UploadID, "payload.part")); err != nil {
+			t.Fatalf("payload.part must be restored after non-cleanup error: %v", err)
+		}
+
+		// Clear transient DB error -> retry complete MUST succeed!
+		reg.createErr = nil
+		comp2Req := withUser(httptest.NewRequest(http.MethodPost, "/api/v1/upgrades/packages/uploads/"+sess.UploadID+"/complete", nil), userID)
+		comp2Req.SetPathValue("upload_id", sess.UploadID)
+		comp2Rec := httptest.NewRecorder()
+		h.CompleteChunkedUpload(comp2Rec, comp2Req)
+		if comp2Rec.Code != http.StatusOK {
+			t.Fatalf("retry complete status = %d, want 200 (%s)", comp2Rec.Code, comp2Rec.Body.String())
+		}
+	})
 }

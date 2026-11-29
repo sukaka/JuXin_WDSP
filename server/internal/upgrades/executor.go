@@ -704,7 +704,18 @@ func (s *Service) processExecutorResult(ctx context.Context, result *ExecutorRes
 			return combined
 
 		default:
-			// rollback_status == ""（v1 旧执行器）：沿用既有自动回滚链路。
+			if isUpdateFull {
+				// 安全底线：update-full 即使缺少 rollback_status 也绝不执行纯 DB 还原，防止与宿主机镜像/卷版本撕裂。
+				s.markPrimaryNodeTerminal(context.Background(), id, NodeStatusFailed, code, stepErr.Error())
+				if dbErr := repo.MarkFailed(context.Background(), id, code, stepErr); dbErr != nil {
+					slog.Error("mark full upgrade failed status error", "id", id, "error", dbErr)
+					return dbErr
+				}
+				backups.NotifyAlert(s.alertFn, "UPGRADE_FAILED", "UPGRADE", "全量升级失败",
+					"升级任务 "+id.String()+" 宿主机执行失败（"+FailureCodeLabel(code)+"，未上报回滚状态），已阻断纯数据库回滚，请人工核查宿主机状态："+failMsg(stepErr))
+				return nil
+			}
+			// rollback_status == ""（v1 旧执行器 + 非 update-full）：沿用既有自动回滚链路。
 			return s.rollbackExecutorFailure(ctx, repo, id, job.RequestedBy, code, stepErr, "宿主机执行失败")
 		}
 	}
@@ -801,17 +812,28 @@ func (s *Service) rollbackExecutorFailure(ctx context.Context, repo resultStore,
 	return nil
 }
 
+// SweepOrphanedPreApplyingOnBoot 在启动定时调度器与对账协程前同步执行一次开机孤儿任务清扫，
+// 避免到点 SCHEDULED 任务先被 RunScheduler promote 为 PENDING 后再被并发开机清扫误杀。
+func (s *Service) SweepOrphanedPreApplyingOnBoot(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.orphanSweepOnce.Do(func() {
+		boot := s.bootTime
+		if boot.IsZero() {
+			boot = s.now().UTC()
+		}
+		s.reconcileOrphanedPreApplying(ctx, boot)
+	})
+}
+
 // RunResultReconciler 在 API 因升级重启后补偿处理宿主机已写入的结果，
-// 并在启动时清扫重启前滞留于 PENDING/PRECHECK/BACKUP 的孤儿任务。
+// 若启动期尚未执行孤儿任务清扫则先补齐一次（由 orphanSweepOnce 保证幂等）。
 func (s *Service) RunResultReconciler(ctx context.Context) {
 	if s.executorDir == "" {
 		return
 	}
-	boot := s.bootTime
-	if boot.IsZero() {
-		boot = s.now().UTC()
-	}
-	s.reconcileOrphanedPreApplying(ctx, boot)
+	s.SweepOrphanedPreApplyingOnBoot(ctx)
 
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
@@ -1000,7 +1022,13 @@ func (s *Service) reconcileExpiredApplying(ctx context.Context) {
 				}
 			}
 		}
-		closeErr := fmt.Errorf("宿主机升级执行器超期（%s）未返回终态结果，任务按中断终结；不自动重跑，请人工核查执行器与镜像/数据状态后处置", s.executorWait)
+		waitLabel := s.executorWait
+		if job.PackageID != nil {
+			if pkg, perr := s.getPackage(ctx, *job.PackageID); perr == nil && pkg != nil {
+				waitLabel = s.executorWaitForPackage(pkg)
+			}
+		}
+		closeErr := fmt.Errorf("宿主机升级执行器超期（%s）未返回终态结果，任务按中断终结；不自动重跑，请人工核查执行器与镜像/数据状态后处置", waitLabel)
 		if err := s.stranded.MarkFailedIfStatus(ctx, job.ID, StatusApplying, FailExecutorTimeout, closeErr); err != nil {
 			if !errors.Is(err, ErrInvalidStatus) {
 				slog.Error("close stranded applying upgrade job failed", "id", job.ID, "error", err)
