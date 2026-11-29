@@ -123,10 +123,13 @@ class DeliveryHygieneTests(unittest.TestCase):
             "gateway/rules/**/*.example",
         ):
             self.assertIn(required, root_ignore)
+        # Must not exclude real Go production packages server/internal/coverage or gateway/dynamic_security/coverage.
+        self.assertNotIn("**/coverage/", root_ignore)
 
         gw_ignore = (ROOT / "gateway/.dockerignore").read_text(encoding="utf-8")
         for required in ("**/*_test.go", "**/testdata/", "**/lab/", "stek-lab/", "**/*.key", "rules/"):
             self.assertIn(required, gw_ignore)
+        self.assertNotIn("**/coverage/", gw_ignore)
 
         web_ignore = (ROOT / "web/.dockerignore").read_text(encoding="utf-8")
         for required in ("e2e", "src/**/__tests__", "src/**/*.test.tsx", "src/setupTests.ts", "public/.gitkeep", ".env"):

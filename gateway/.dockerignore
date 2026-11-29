@@ -17,13 +17,13 @@
 **/*.p12
 **/*.pfx
 
-# 测试代码、测试夹具与实验环境目录
+# 测试代码、测试夹具与实验环境目录（保留真实 Go 包 dynamic_security/coverage）
 **/*_test.go
 **/testdata/
 **/lab/
 stek-lab/
 **/__pycache__/
-**/coverage/
+coverage/
 **/coverage.out
 
 # 网关镜像不内置静态规则目录（由挂卷下发），也不携带 Markdown 文档

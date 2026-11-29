@@ -59,13 +59,14 @@ gateway/*
 !gateway/pcapevidence
 !gateway/rules
 
-# 测试代码、测试夹具与覆盖率产物
+# 测试代码、测试夹具与覆盖率产物（保留真实 Go 包 server/internal/coverage 与 gateway/dynamic_security/coverage）
 **/*_test.go
 server/tests/
 **/testdata/
 **/__tests__/
 **/__pycache__/
-**/coverage/
+coverage/
+web/coverage/
 **/coverage.out
 **/*.test.ts
 **/*.test.tsx
