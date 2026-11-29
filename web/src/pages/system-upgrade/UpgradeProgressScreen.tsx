@@ -455,6 +455,11 @@ export default function UpgradeProgressScreen({
 
   const renderSuccessView = () => {
     if (hasNonFatalWarning) {
+      const otherWarnings = jobWarnings.filter((w) => w.code !== 'EXECUTOR_SELF_UPDATE_WARNING')
+      const warningSummaryHint = selfUpdateWarning
+        ? '但检测到宿主机执行器自更新提示，已暂停自动刷新以便您记录补装命令。'
+        : '但存在需关注的后续提示，已暂停自动刷新以便您查看详情。'
+
       return (
         <Space orientation="vertical" size={20} style={{ width: '100%' }}>
           <Result
@@ -463,8 +468,8 @@ export default function UpgradeProgressScreen({
             title="系统升级成功"
             subTitle={
               displayVersion
-                ? `业务服务与管理面已成功升级至 V${displayVersion}，但检测到宿主机执行器自更新提示，已暂停自动刷新以便您记录补装命令。`
-                : '业务服务与管理面已成功升级，但检测到宿主机执行器自更新提示，已暂停自动刷新以便您记录补装命令。'
+                ? `业务服务与管理面已成功升级至 V${displayVersion}，${warningSummaryHint}`
+                : `业务服务与管理面已成功升级，${warningSummaryHint}`
             }
             extra={
               <Button
@@ -476,35 +481,56 @@ export default function UpgradeProgressScreen({
               </Button>
             }
           />
-          <Alert
-            type="warning"
-            showIcon
-            data-testid="executor-self-update-warning-alert"
-            title="业务服务已成功升级，请勿回滚"
-            description={
-              <Space orientation="vertical" size={8} style={{ width: '100%' }}>
-                <Typography.Text>
-                  {selfUpdateWarning?.message ||
-                    '宿主机执行器自更新未完成，但核心业务服务与版本目录已成功切换并运行健康。请在宿主机补执行以下命令完成执行器更新：'}
-                </Typography.Text>
-                <Typography.Paragraph
-                  code
-                  copyable={{ text: CLI_INSTALL_EXECUTOR_COMMAND, tooltips: ['复制命令', '已复制'] }}
-                  style={{
-                    margin: 0,
-                    padding: '8px 12px',
-                    background: '#ffffff',
-                    border: '1px solid #ffe58f',
-                    borderRadius: 6,
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                  }}
-                >
-                  {CLI_INSTALL_EXECUTOR_COMMAND}
-                </Typography.Paragraph>
-              </Space>
-            }
-          />
+          {selfUpdateWarning && (
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="executor-self-update-warning-alert"
+              title="业务服务已成功升级，请勿回滚"
+              description={
+                <Space orientation="vertical" size={8} style={{ width: '100%' }}>
+                  <Typography.Text>
+                    {selfUpdateWarning.message ||
+                      '宿主机执行器自更新未完成，但核心业务服务与版本目录已成功切换并运行健康。请在宿主机补执行以下命令完成执行器更新：'}
+                  </Typography.Text>
+                  <Typography.Paragraph
+                    code
+                    copyable={{ text: CLI_INSTALL_EXECUTOR_COMMAND, tooltips: ['复制命令', '已复制'] }}
+                    style={{
+                      margin: 0,
+                      padding: '8px 12px',
+                      background: '#ffffff',
+                      border: '1px solid #ffe58f',
+                      borderRadius: 6,
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      wordBreak: 'break-all',
+                    }}
+                  >
+                    {CLI_INSTALL_EXECUTOR_COMMAND}
+                  </Typography.Paragraph>
+                </Space>
+              }
+            />
+          )}
+          {otherWarnings.length > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              data-testid="upgrade-generic-warning-alert"
+              title="业务服务已成功升级，请留意以下非致命告警"
+              description={
+                <Space orientation="vertical" size={4} style={{ width: '100%' }}>
+                  {otherWarnings.map((w, idx) => (
+                    <Typography.Text key={`${w.code}-${idx}`}>
+                      {formatUpgradeFailureCode(w.code)}
+                      {w.message ? `：${formatUpgradeFailureMessage(w.message)}` : ''}
+                    </Typography.Text>
+                  ))}
+                </Space>
+              }
+            />
+          )}
           <UpgradeFailureGuidePanel guides={warningGuides} heading="后续处置建议" />
         </Space>
       )

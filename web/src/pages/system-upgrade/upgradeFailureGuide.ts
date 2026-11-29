@@ -272,7 +272,7 @@ export function getPrecheckItemGuide(
         '升级前检查发现宿主控制目录（runtime/hostctl）、密钥权限或宿主机 systemd 路径单元未就绪，已提前拦截全量编排升级，当前业务未受影响。',
       copyableCommandLabel: '在宿主机检查并按需重装宿主控制与执行器单元：',
       copyableCommand:
-        'sudo bash /opt/jiuzhang-wdsp/current/ops/install/install-hostctl.sh --strict && ' +
+        'sudo bash /opt/jiuzhang-wdsp/current/ops/install/install-hostctl.sh --install-root "$(readlink -f /opt/jiuzhang-wdsp/current)" --strict && ' +
         CLI_INSTALL_EXECUTOR_COMMAND,
       steps: [
         {

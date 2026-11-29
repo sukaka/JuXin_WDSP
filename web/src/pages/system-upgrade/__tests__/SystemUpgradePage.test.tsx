@@ -1344,7 +1344,7 @@ describe('SystemUpgradePage 全量编排升级（update-full）、分片续传�
     expect(screen.getByTestId('ha-full-upgrade-banner')).toBeInTheDocument()
     expect(
       screen.getAllByText(
-        /sudo bash \/opt\/jiuzhang-wdsp\/current\/ops\/upgrade\/update-full\.sh --package \/path\/to\/jiuzhang-wdsp-update-full-1\.23\.0-amd64\.tar\.gz/,
+        /sudo bash \/opt\/jiuzhang-wdsp\/current\/ops\/upgrade\/update-full\.sh --package \/path\/to\/jiuzhang-wdsp-update-full-1\.23\.0-amd64\.tar\.gz --current-release "\$\(readlink -f \/opt\/jiuzhang-wdsp\/current\)"/,
       ).length,
     ).toBeGreaterThanOrEqual(2)
 
@@ -1595,7 +1595,9 @@ describe('SystemUpgradePage 全量编排升级（update-full）、分片续传�
     expect(await screen.findByTestId('executor-self-update-warning-alert', undefined, SLOW)).toBeInTheDocument()
     expect(screen.getByText('业务服务已成功升级，请勿回滚')).toBeInTheDocument()
     expect(
-      screen.getAllByText(/sudo bash \/opt\/jiuzhang-wdsp\/current\/ops\/upgrade\/install-executor\.sh/).length,
+      screen.getAllByText(
+        /sudo bash \/opt\/jiuzhang-wdsp\/current\/ops\/upgrade\/install-executor\.sh -c "\$\(readlink -f \/opt\/jiuzhang-wdsp\/current\)\/docker-compose\.yml" -e "\$\(readlink -f \/opt\/jiuzhang-wdsp\/current\)\/\.env"/,
+      ).length,
     ).toBeGreaterThanOrEqual(1)
 
     // 携带自更新告警时不得自动刷新，需用户手动点击「刷新并进入新版页面」
@@ -1694,5 +1696,67 @@ describe('SystemUpgradePage 全量编排升级（update-full）、分片续传�
     // 等到 SUCCESS + ready=true + 第 2 次 /index.html 探针返回 true 后才自动重载
     await waitFor(() => expect(reloadSpy).toHaveBeenCalledTimes(1), SLOW)
     expect(probeCalls).toBeGreaterThanOrEqual(2)
+  })
+
+  it('SUCCESS 携带非执行器自更新告警时展示通用告警提示，不误渲染 install-executor.sh 补装横幅', async () => {
+    const pkg = fullPackage()
+    const reloadSpy = vi.fn()
+    requestMock.mockImplementation(async (path, options) => {
+      const method = options?.method ?? 'GET'
+      if (method === 'GET' && path === '/upgrades/capabilities') return readyCapabilities()
+      if (method === 'GET' && path === '/upgrades') {
+        return {
+          items: [
+            {
+              id: 'job-generic-warn',
+              package_id: pkg.id,
+              package_type: 'update-full',
+              status: 'APPLYING',
+              requested_at: '2026-11-29T00:00:00Z',
+            },
+          ],
+          page: 1,
+          page_size: 20,
+          total: 1,
+        }
+      }
+      if (method === 'GET' && path === '/upgrade-packages') {
+        return { items: [pkg], page: 1, page_size: 50, total: 1 }
+      }
+      if (method === 'GET' && path === '/upgrades/nodes') {
+        return { items: [], current_version: '1.22.0', split_brain: false, cluster_ready: false }
+      }
+      if (method === 'GET' && path === '/upgrades/job-generic-warn') {
+        return {
+          job: {
+            id: 'job-generic-warn',
+            package_id: pkg.id,
+            package_type: 'update-full',
+            status: 'SUCCESS',
+            requested_at: '2026-11-29T00:00:00Z',
+          },
+          server_status: { ready: true, current_version: '1.23.0', health_ok: true },
+          warnings: [
+            {
+              code: 'CUSTOM_POST_UPGRADE_NOTICE',
+              message: '建议确认旧版临时覆盖文件已归档',
+            },
+          ],
+        }
+      }
+      throw new ApiError(`未打桩的请求：${method} ${path}`, 'MOCK_MISS', 500)
+    })
+
+    renderPage({
+      onReloadAfterUpgrade: reloadSpy,
+      upgradePollIntervalMs: 30,
+      upgradeSuccessRedirectDelayMs: 30,
+    })
+
+    expect(await screen.findByTestId('upgrade-generic-warning-alert', undefined, SLOW)).toBeInTheDocument()
+    expect(screen.getByText(/建议确认旧版临时覆盖文件已归档/)).toBeInTheDocument()
+    expect(screen.queryByTestId('executor-self-update-warning-alert')).toBeNull()
+    expect(screen.queryByText(/install-executor\.sh/)).toBeNull()
+    expect(reloadSpy).not.toHaveBeenCalled()
   })
 })

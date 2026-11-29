@@ -3082,6 +3082,8 @@ export type UpgradePackageType = 'upgrade' | 'runtime-patch' | 'update-full'
 
 /** 宿主机磁盘剩余摘要（GET /api/v1/upgrades/capabilities.host_disk） */
 export interface UpgradeHostDiskStatus {
+  release_free_bytes?: number
+  docker_free_bytes?: number
   release_disk_free_bytes?: number
   docker_disk_free_bytes?: number
   updated_at?: string

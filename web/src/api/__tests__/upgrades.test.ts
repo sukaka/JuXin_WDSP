@@ -126,12 +126,19 @@ describe('upgradesApi', () => {
       supports_chunked_upload: true,
       max_upload_bytes: 4 * 1024 ** 3,
       supported_package_types: ['runtime-patch', 'upgrade', 'update-full'],
+      host_disk: {
+        release_free_bytes: 40 * 1024 ** 3,
+        docker_free_bytes: 40 * 1024 ** 3,
+        stale: false,
+      },
     }
     const fetchMock = stubFetch(caps)
     const res = await upgradesApi.getCapabilities()
     expect(String(fetchMock.mock.calls[0][0])).toBe('/api/v1/upgrades/capabilities')
     expect(res.supports_update_full).toBe(true)
     expect(res.protocol_version).toBe(2)
+    expect(res.host_disk?.release_free_bytes).toBe(40 * 1024 ** 3)
+    expect(res.host_disk?.docker_free_bytes).toBe(40 * 1024 ** 3)
   })
 
   it('getStatus：合并顶层 executor_progress 与 warnings 到响应与 job 对象', async () => {

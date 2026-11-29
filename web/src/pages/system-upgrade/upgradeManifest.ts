@@ -42,11 +42,11 @@ export function sanitizeCliFileName(fileName?: string | null): string {
 }
 
 export function buildCliFullUpgradeCommand(fileName?: string | null): string {
-  return `sudo bash /opt/jiuzhang-wdsp/current/ops/upgrade/update-full.sh --package /path/to/${sanitizeCliFileName(fileName)}`
+  return `sudo bash /opt/jiuzhang-wdsp/current/ops/upgrade/update-full.sh --package /path/to/${sanitizeCliFileName(fileName)} --current-release "$(readlink -f /opt/jiuzhang-wdsp/current)"`
 }
 
 export const CLI_INSTALL_EXECUTOR_COMMAND =
-  'sudo bash /opt/jiuzhang-wdsp/current/ops/upgrade/install-executor.sh'
+  'sudo bash /opt/jiuzhang-wdsp/current/ops/upgrade/install-executor.sh -c "$(readlink -f /opt/jiuzhang-wdsp/current)/docker-compose.yml" -e "$(readlink -f /opt/jiuzhang-wdsp/current)/.env"'
 
 export const CLI_HOST_ROLLBACK_COMMAND =
   'sudo bash /opt/jiuzhang-wdsp/current/ops/upgrade/rollback.sh --restore-backup'

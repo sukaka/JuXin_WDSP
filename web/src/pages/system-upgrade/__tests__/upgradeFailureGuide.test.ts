@@ -99,14 +99,14 @@ describe('upgradeFailureGuide 中文化与分步骤解决方案', () => {
     expect(guides[0].steps.some((s) => s.detail.includes('容器运维'))).toBe(true)
   })
 
-  it('executor_capability 生成一次性引导命令且严格净化文件名防止命令注入', () => {
+  it('executor_capability 与 hostctl_ready 生成完整参数的引导命令且严格净化文件名防止命令注入', () => {
     const guides = resolvePrecheckFailureGuides(
       [{ name: 'executor_capability', result: 'FAIL', message: 'protocol_version=1' }],
       'jiuzhang-wdsp-update-full-1.23.0-amd64.tar.gz',
     )
     expect(guides).toHaveLength(1)
     expect(guides[0].copyableCommand).toBe(
-      'sudo bash /opt/jiuzhang-wdsp/current/ops/upgrade/update-full.sh --package /path/to/jiuzhang-wdsp-update-full-1.23.0-amd64.tar.gz',
+      'sudo bash /opt/jiuzhang-wdsp/current/ops/upgrade/update-full.sh --package /path/to/jiuzhang-wdsp-update-full-1.23.0-amd64.tar.gz --current-release "$(readlink -f /opt/jiuzhang-wdsp/current)"',
     )
 
     // 恶意文件名必须回退安全占位名
@@ -116,6 +116,16 @@ describe('upgradeFailureGuide 中文化与分步骤解决方案', () => {
     )
     expect(unsafeGuides[0].copyableCommand).not.toContain('rm -rf')
     expect(unsafeGuides[0].copyableCommand).toContain('jiuzhang-wdsp-update-full-X.Y.Z-amd64.tar.gz')
+
+    const hostctlGuides = resolvePrecheckFailureGuides([
+      { name: 'hostctl_ready', result: 'FAIL', message: 'hostctl unit inactive' },
+    ])
+    expect(hostctlGuides[0].copyableCommand).toContain(
+      'install-hostctl.sh --install-root "$(readlink -f /opt/jiuzhang-wdsp/current)" --strict',
+    )
+    expect(hostctlGuides[0].copyableCommand).toContain(
+      'install-executor.sh -c "$(readlink -f /opt/jiuzhang-wdsp/current)/docker-compose.yml" -e "$(readlink -f /opt/jiuzhang-wdsp/current)/.env"',
+    )
   })
 
   it('全量升级磁盘不足指引覆盖 3 处关键目录（备份区、/var/lib/docker、/opt/jiuzhang-wdsp/releases）', () => {
@@ -159,7 +169,7 @@ describe('upgradeFailureGuide 中文化与分步骤解决方案', () => {
     expect(warnGuides[0].severity).toBe('warning')
     expect(warnGuides[0].notice).toContain('请勿回滚')
     expect(warnGuides[0].copyableCommand).toBe(
-      'sudo bash /opt/jiuzhang-wdsp/current/ops/upgrade/install-executor.sh',
+      'sudo bash /opt/jiuzhang-wdsp/current/ops/upgrade/install-executor.sh -c "$(readlink -f /opt/jiuzhang-wdsp/current)/docker-compose.yml" -e "$(readlink -f /opt/jiuzhang-wdsp/current)/.env"',
     )
   })
 
