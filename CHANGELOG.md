@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+## [1.24.0] - 2026-11-29
+
+### 新增与优化
+
+- **自定义规则响应阶段检测、Coraza 响应/审计语义修正与填写说明抽屉**：
+  - `gateway/rules/coraza.conf` 扩展 `SecResponseBodyMimeType` 覆盖 JSON / XML / JS 等常见业务与 API 响应类型（严禁 SSE/二进制流），并移除 `SecAuditLogRelevantStatus` 避免 `OBSERVE/LOG` 规则在 200 响应下漏记审计日志或未命中 404/500 刷盘；新增 `gateway/corazasemantics/custom_rules_response_test.go` 与 `gateway/modules/jiuzhang_guard/caddy_custom_rule_response_integration_test.go` 端到端集成测试；
+  - 后端 `server/internal/customrules`、`server/internal/securityevents/normalize.go`、`server/internal/aitools/draft_tools.go` 与 OpenAPI `03-policies.yaml` 完善响应阶段自动推导、响应/请求变量混选与非集合 `:selector` 校验及事件归一化；
+  - 前端新增 `CustomRuleGuideDrawer.tsx`、`constants.ts`、`examples.ts`（含 5 个请求案例 + 5 个响应案例一键套用与只读可查阅），完善 `CustomRulesPage`、`phase.ts` 与 `i18nLabels.ts` 中文化展示。
+- **API 数据流向与 APM ClickHouse 降级态区分、自动建表及 DSN 脱敏加固**：
+  - 后端 `server/internal/apidataflow`（新增 `schema.go`）、`server/internal/apm`（新增 `ch_dsn_sanitize.go`、`ch_manager_test.go`）与 `server/internal/app/app.go` 接入 `CHManager` 状态解析与错误失效回收，清晰区分未配置 / 存储不可用 / 无数据 / 空图等退化态，并加固 ClickHouse DSN 脱敏与按需建表；
+  - 运维脚本 `ops/healthcheck/check.sh`（及 `check_test.py`）、`ops/upgrade/apply.sh`、`ops/upgrade/upgrade-executor.sh` 新增同机 ClickHouse `wdsp.api_observations` / `wdsp.data_flow_contributions` 表存在性检查与升级时自动初始化迁移；同步更新 `deployment/apm/clickhouse/README.md` 账号授权指引、OpenAPI `22-data-flow.yaml` / `wdsp-api.yaml` 及前端 `ApiDataFlowPage` 与 `SystemSettingsPage`。
+
+### 验证与边界
+
+- **Layer 1 自动化测试（全部 PASS）**：Go 后端 7 个包（`apidataflow`、`apm`、`app`、`customrules`、`securityevents`、`aitools`、`upgrades`）、网关 `corazasemantics` 与 `jiuzhang_guard` 响应阶段集成测试、运维 `bash -n` 与 21 项单测（`check_test.py` + `test_web_update_full.py`）、前端 `typecheck` / `eslint --max-warnings 0` / 5 个 Vitest 套件（62/62）全部通过。
+- **Layer 2 目标 Linux/amd64 真机验收**：按 `docs/tasks/UPGRADE_INCIDENT_2026-11-17.md`，打 tag 时为 `NOT_RUN`，将通过 `1.24.0` `update-full` 介质在目标机 `47.93.143.94` 执行实机更新验证。
+
 ## [1.23.1] - 2026-11-29
 
 ### 修复与优化
