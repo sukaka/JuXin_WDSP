@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [1.25.0] - 2026-11-29
+
+### 新增与优化
+
+- **`xdpguard` 容器/裸机交付闭环、`containeropsd` 健康探针与交付证明加固**：
+  - 新增 `gateway/images/xdpguard/Dockerfile`、`gateway/cmd/xdpguard/privs_{common,linux,other}.go` 与 `ops/baremetal/package/systemd/jiuzhang-xdpguard.service`，并将 `jiuzhang-xdpguard` 纳入 Compose、离线全量包、`package-runtime-run.sh`、`build-upgrade-pack.sh`、层差量映射、`check.sh` 与 `test_xdpguard_delivery.py` 全链路交付；
+  - `server/internal/containeropsd` 新增 `health.go` / `--healthcheck` 探针，`ops/install/prepare-containerops.sh`、`ops/upgrade/apply.sh`、`ops/upgrade/rollback.sh`、`ops/upgrade/update-full.sh` 与 `ops/upgrade/upgrade-executor.sh` 同步接入 Docker socket GID 自动对齐与严格健康探针；
+  - 新增 `server/cmd/deliveryattest` 与 `server/internal/delivery/attest.go`，增强合规资产保留与 `SBOM.cyclonedx.json` / `SBOM.spdx.json` / `DEPENDENCY_LICENSES.md` / `VULN_KNOWN_HIGH.md` 更新。
+- **AI 成本计量、评测管理与种子名称中文化（迁移 `000259`）**：
+  - 新增迁移 `000259_localize_eval_set_names` 将历史英文评测集种子名称规范为中文，附带 `eval_set_localize_migration_000259_test.go`；
+  - 增强 `server/internal/aicost`、`aihandlers`、`aimodel`、`aiorchestrator` 用量/成本计量、模型网关重试与评估执行器，同步更新 OpenAPI `08-ai-ops.yaml` / `09-ai-admin.yaml` / `wdsp-api.yaml`、设计文档与前端 `AiEvaluationsPage`、`PolicyRecommendationPage`、`AiPromptsPage`、`AiAuditsPage`、`AiModelsPage`、`AiToolsPage` 及 `web/src/utils/ai.ts`。
+- **网络配置页面模块化重构**：
+  - 将 `web/src/pages/network-config/NetworkConfigPage.tsx` 拆分为 `CommandHeader`、`TelemetryStrip`、`PortAllocationStrip`、`BridgesPanel`、`RoutesPanel`、`ExecutionStatusPanel`、`UnsavedChangesDock` 等独立组件，优化物理口点选建桥、草稿差异芯片、一键还原及行详情抽屉交互。
+
+### 验证与边界
+
+- **Layer 1 自动化测试（全部 PASS）**：Go 后端 10 个包 + `tests` 编译 + 3 个二进制编译与 `gateway/xdpguard` 全通过；16 个运维脚本 `bash -n`、`ops/` 93 项及 `test/offline-package/` 30 项（共 123/123）交付与升级契约测试全通过；前端 `typecheck`、`eslint --max-warnings 0` 与 9 个 Vitest 套件（82/82）全通过。
+- **Layer 2 目标 Linux/amd64 真机验收**：按 `docs/tasks/UPGRADE_INCIDENT_2026-11-17.md`，打 tag 时为 `NOT_RUN`，将于构建 `1.25.0` 正式 `update-full` 介质后在目标机 `47.93.143.94` 验证。
+
 ## [1.24.0] - 2026-11-29
 
 ### 新增与优化
