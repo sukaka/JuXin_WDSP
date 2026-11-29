@@ -1143,23 +1143,68 @@ fi
 
 # ---------- 5. manifest.json ----------
 log_info "生成 manifest.json ..."
-files_json="$(
-  cd "$pkg_dir"
-  find . -type f ! -path './manifest.json' | LC_ALL=C sort | while IFS= read -r f; do
-    rel="${f#./}"
-    hash="$(sha256_of "$rel" | awk '{print $1}')"
-    size="$(stat -f%z "$rel" 2>/dev/null || stat -c%s "$rel")"
-    jq -n --arg path "$rel" --arg sha256 "$hash" --argjson size "$size" \
-      '{path:$path, sha256:$sha256, size:$size}'
-  done | jq -s '.'
-)"
+TARGET_SCHEMA="$(ls "$REPO_ROOT/server/migrations" \
+  | grep -E '^[0-9]{6}_[a-z0-9_]+\.up\.sql$' | cut -c1-6 | sort -n | tail -1 | sed 's/^0*//')"
+[[ -n "$TARGET_SCHEMA" ]] || die "无法从 server/migrations 解析最大迁移号"
+MIN_EXECUTOR_PROTOCOL=2
+MIN_EXECUTOR_VERSION="${WDSP_MIN_EXECUTOR_VERSION:-1.23.0}"
+
+# files 清单与 files_manifest_sha256：与 build-upgrade-pack.sh / server artifact.go 同口径，
+# 排除保留根文件 manifest.json / manifest.sig，路径强制白名单 ^[A-Za-z0-9._/-]+$，
+# 使用紧凑 JSON（separators=(',',':')）保证与 Go json.Marshal 字节级一致。
+files_info="$(python3 - "$pkg_dir" <<'PY'
+import hashlib, json, os, re, sys
+root = sys.argv[1]
+pat = re.compile(r'^[A-Za-z0-9._/-]+$')
+files = []
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames.sort()
+    for name in sorted(filenames):
+        full = os.path.join(dirpath, name)
+        if not os.path.isfile(full) or os.path.islink(full):
+            continue
+        rel = os.path.relpath(full, root).replace(os.sep, '/')
+        if rel in ('manifest.json', 'manifest.sig'):
+            continue
+        if not pat.match(rel) or '..' in rel.split('/') or rel.startswith('/'):
+            sys.stderr.write('包内路径不符合白名单: %s\n' % rel)
+            sys.exit(1)
+        h = hashlib.sha256()
+        size = 0
+        with open(full, 'rb') as fh:
+            while True:
+                chunk = fh.read(1 << 20)
+                if not chunk:
+                    break
+                h.update(chunk)
+                size += len(chunk)
+        files.append({'path': rel, 'sha256': h.hexdigest(), 'size': size})
+if not files:
+    sys.stderr.write('包内无可收录文件\n')
+    sys.exit(1)
+compact = json.dumps(files, separators=(',', ':'), ensure_ascii=False)
+print(compact)
+print(hashlib.sha256(compact.encode('utf-8')).hexdigest())
+PY
+)" || die "生成 files 清单失败"
+files_json="$(printf '%s\n' "$files_info" | sed -n '1p')"
+total_hash="$(printf '%s\n' "$files_info" | sed -n '2p')"
+[[ "$total_hash" =~ ^[0-9a-f]{64}$ ]] || die "files_manifest_sha256 计算异常"
 images_json="$(printf '%s\n' "${image_digests[@]}" | jq -s '.')"
-total_hash="$(printf '%s' "$files_json" | sha256_of | awk '{print $1}')"
 jq -n \
+  --arg format_version "1" \
+  --arg package_type "update-full" \
   --arg product "$PRODUCT_NAME" \
   --arg edition "$PRODUCT" \
   --arg version "$VERSION" \
+  --arg version_from "*" \
+  --arg version_to "$VERSION" \
+  --arg min_version_from "" \
+  --arg image_mode "full" \
   --arg arch "$ARCH" \
+  --argjson target_schema "$TARGET_SCHEMA" \
+  --argjson min_executor_protocol "$MIN_EXECUTOR_PROTOCOL" \
+  --arg min_executor_version "$MIN_EXECUTOR_VERSION" \
   --arg api_dynamic "$API_DYNAMIC_DEFAULT" \
   --arg web_waf "$WEB_WAF_DEFAULT" \
   --arg delivery_mode "$DELIVERY_MODE" \
@@ -1177,9 +1222,20 @@ jq -n \
   --arg delivery_id "$DELIVERY_ID" \
   --arg signature_algorithm "Ed25519" \
   --arg signature_key_id "$RELEASE_KEY_ID" \
-  '{product:$product, edition:$edition, version:$version, arch:$arch,
+  '{format_version:$format_version,
+    package_type:$package_type,
+    product:$product, edition:$edition, version:$version,
+    version_from:$version_from, version_to:$version_to,
+    min_version_from:$min_version_from,
+    arch:$arch,
     delivery_mode:$delivery_mode,
+    image_mode:$image_mode,
     signed:$signed,
+    target_schema_version:$target_schema,
+    min_executor_protocol:$min_executor_protocol,
+    min_executor_version:$min_executor_version,
+    compose_changes:["docker-compose.yml"],
+    host_components:["hostctl","upgrade-executor"],
     api_dynamic_protection:($api_dynamic=="true"),
     web_waf_enabled:($web_waf=="true"),
     built_at:$built_at, images:$images, files:$files, files_manifest_sha256:$files_hash,
@@ -1235,6 +1291,16 @@ jq -e --arg allowlist_sha256 "$allowlist_sha256" \
   || die "离线包扫描报告未通过 allowlist 门禁"
 package_manifest_sha256="$(jq -r '.manifest.sha256 // empty' "$package_scan_report")"
 package_files_manifest_sha256="$(jq -r '.manifest.files_manifest_sha256 // empty' "$package_scan_report")"
+
+# ---------- 6b. 内嵌签名 manifest.sig（供 Web /system-upgrade 单文件验签；不入 files 清单） ----------
+if [[ "$PKG_SIGNED" == "true" ]]; then
+  ed25519_sign_file "$SIGNING_KEY" "$pkg_dir/manifest.json" "$pkg_dir/manifest.sig" \
+    || die "内嵌 manifest.sig 签名失败"
+  [[ "$(wc -l < "$pkg_dir/manifest.sig" | tr -d ' ')" == "1" ]] \
+    || die "内嵌 manifest.sig 格式异常（必须为单行 base64）"
+  ed25519_verify_file "$TRUSTED_PUB" "$pkg_dir/manifest.json" "$pkg_dir/manifest.sig" \
+    || die "内嵌 manifest.sig 自检验签失败"
+fi
 
 # ---------- 7. 打包 ----------
 out="$OUT_DIR/${PKG_BASENAME}.tar.gz"

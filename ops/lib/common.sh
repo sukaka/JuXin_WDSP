@@ -332,7 +332,7 @@ manifest_files_verify() {
   jq -r '.files[].path' "$manifest" > "$listed"
   while IFS= read -r f; do
     rel="${f#"$root"/}"
-    [[ "$rel" == "manifest.json" ]] && continue
+    [[ "$rel" == "manifest.json" || "$rel" == "manifest.sig" ]] && continue
     grep -Fxq "$rel" "$listed" 2>/dev/null && continue
     if (( extra == 0 )); then
       log_warn "以下文件不在 manifest.files 清单内（重装产物属正常，首次安装出现请核对投递来源）:"

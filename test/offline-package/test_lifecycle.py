@@ -208,6 +208,60 @@ class LifecycleTests(unittest.TestCase):
             with self.life.executor_lock(None, volumes, host_state=real_state):
                 pass
 
+    def test_v2_executor_units_and_delta_binary_are_owned_and_cleaned_up(self):
+        host_state = self.base / "host-state"
+        host_state.mkdir()
+        exec_bin = self.base / "libexec" / "jiuzhang-upgrade-executor"
+        delta_bin = self.base / "libexec" / "jiuzhang-image-delta.py"
+        exec_bin.parent.mkdir(parents=True)
+        exec_bin.write_text("#!/usr/bin/env bash\n")
+        delta_bin.write_text("#!/usr/bin/env python3\n")
+        self.config.write_text(
+            f"RUNTIME_DIR={self.product / 'runtime'}\n"
+            f"HOST_STATE_DIR={host_state}\n"
+            f"COMPOSE_FILE={self.product / 'docker-compose.yml'}\n"
+            f"ENV_FILE={self.product / '.env'}\n"
+        )
+        unit_names = [
+            "jiuzhang-upgrade-executor.path",
+            "jiuzhang-upgrade-executor.service",
+            "jiuzhang-upgrade-capabilities.timer",
+            "jiuzhang-upgrade-capabilities.service",
+            "jiuzhang-upgrade-recovery.service",
+        ]
+        for uname in unit_names:
+            (self.units / uname).write_text(f"[Unit]\nDescription=JiuZhang WDSP {uname}\n")
+
+        life = module.Lifecycle(self.root, self.docker, self.units, self.config, exec_bin)
+        units, auxiliary, _, _ = life.owned_units()
+        self.assertEqual({u.name for u in units}, set(unit_names))
+        self.assertEqual(set(auxiliary), {self.config, exec_bin, delta_bin})
+
+        life.uninstall()
+        disable_calls = [c[3] for c in self.docker.calls if c[:3] == ["systemctl", "disable", "--now"]]
+        self.assertEqual(set(disable_calls), set(unit_names))
+        # Watchers (.path) and timers (.timer) must be disabled before .service units
+        first_service_idx = min(i for i, u in enumerate(disable_calls) if u.endswith(".service"))
+        for watcher in ("jiuzhang-upgrade-executor.path", "jiuzhang-upgrade-capabilities.timer"):
+            self.assertLess(disable_calls.index(watcher), first_service_idx)
+        for uname in unit_names:
+            self.assertFalse((self.units / uname).exists())
+        self.assertFalse(exec_bin.exists())
+        self.assertFalse(delta_bin.exists())
+        self.assertFalse(self.config.exists())
+
+    def test_symlinked_delta_binary_is_rejected_before_mutation(self):
+        exec_bin = self.base / "libexec2" / "jiuzhang-upgrade-executor"
+        delta_bin = self.base / "libexec2" / "jiuzhang-image-delta.py"
+        exec_bin.parent.mkdir(parents=True)
+        exec_bin.write_text("#!/usr/bin/env bash\n")
+        outside = self.base / "outside.py"
+        outside.write_text("print(1)\n")
+        delta_bin.symlink_to(outside)
+        life = module.Lifecycle(self.root, self.docker, self.units, self.config, exec_bin)
+        with self.assertRaises(module.LifecycleError):
+            life.owned_units()
+
 
 if __name__ == "__main__":
     unittest.main()

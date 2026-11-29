@@ -135,12 +135,57 @@ EXPECTED_MODE=production; EXPECTED_SIGNED=true
 [[ "$DEVELOPMENT" != true ]] || { EXPECTED_MODE=development; EXPECTED_SIGNED=false; }
 jq -e --arg version "$VERSION" --arg commit "$(git rev-parse HEAD)" --arg mode "$EXPECTED_MODE" \
   --argjson signed "$EXPECTED_SIGNED" '
-  .edition == "wdsp" and .version == $version and .arch == "amd64" and
+  .format_version == "1" and .package_type == "update-full" and .image_mode == "full" and
+  .edition == "wdsp" and .version == $version and .version_from == "*" and .version_to == $version and
+  .arch == "amd64" and
+  (.target_schema_version | type == "number" and . >= 1) and
+  (.min_executor_protocol | type == "number" and . >= 2) and
+  (.min_executor_version | type == "string" and length > 0) and
+  (.compose_changes | type == "array") and (.host_components | type == "array") and
   .delivery_mode == $mode and .signed == $signed and .traceability.build_commit == $commit and
   .traceability.signature.key_id == "wdsp-release-ed25519-0db8c1fc0fe556fd" and
   (.images | length) == 15 and all(.images[]; (.image | contains(":latest") | not)) and
   ([.images[].image] | unique | length) == 15' "$ROOT_DIR/manifest.json" >/dev/null \
-  || die "manifest 的版本、提交、签名状态或 15 个镜像清单不合格"
+  || die "manifest 的版本、提交、Web update-full 协议字段、签名状态或 15 个镜像清单不合格"
+# 验证 files_manifest_sha256 与 Go json.Marshal 紧凑序列化一致，且不含保留根文件 manifest.json/manifest.sig
+python3 - "$ROOT_DIR/manifest.json" <<'PY' || die "manifest.files_manifest_sha256 与 Go 紧凑 JSON 口径不一致"
+import hashlib, json, pathlib, re, sys
+m = json.loads(pathlib.Path(sys.argv[1]).read_bytes().decode("utf-8"))
+want = m.get("files_manifest_sha256")
+files = m.get("files")
+if not isinstance(want, str) or not re.fullmatch(r"[0-9a-f]{64}", want):
+    raise SystemExit("files_manifest_sha256 格式非法")
+if not isinstance(files, list) or not files:
+    raise SystemExit("files 清单为空")
+pat = re.compile(r"^[A-Za-z0-9._/-]+$")
+normalized = []
+for item in files:
+    p = item.get("path")
+    if p in ("manifest.json", "manifest.sig") or not isinstance(p, str) or not pat.match(p):
+        raise SystemExit(f"files 清单含保留或非法路径: {p!r}")
+    normalized.append({"path": p, "sha256": item["sha256"], "size": item["size"]})
+compact = json.dumps(normalized, separators=(",", ":"), ensure_ascii=False)
+actual = hashlib.sha256(compact.encode("utf-8")).hexdigest()
+if actual != want.lower():
+    raise SystemExit(f"files_manifest_sha256 摘要不一致: actual={actual} want={want}")
+PY
+if [[ "$DEVELOPMENT" == true ]]; then
+  [[ ! -e "$ROOT_DIR/manifest.sig" ]] || die "development 包不应带内嵌 manifest.sig"
+else
+  [[ -f "$ROOT_DIR/manifest.sig" && ! -L "$ROOT_DIR/manifest.sig" ]] || die "正式包缺少内嵌 manifest.sig"
+  python3 - "$ROOT_DIR/manifest.sig" <<'PY' || die "内嵌 manifest.sig 必须为单行 64 字节 base64 Ed25519 签名"
+import base64, pathlib, sys
+raw_text = pathlib.Path(sys.argv[1]).read_text(encoding="ascii")
+text = raw_text.strip()
+if not text or "\n" in text or "\r" in text:
+    raise SystemExit("manifest.sig 含折行")
+sig = base64.b64decode(text.encode("ascii"), validate=True)
+if len(sig) != 64:
+    raise SystemExit(f"manifest.sig 长度异常: {len(sig)}")
+PY
+  ed25519_verify_file "$TRUSTED_PUBLIC_KEY" "$ROOT_DIR/manifest.json" "$ROOT_DIR/manifest.sig" \
+    || die "内嵌 manifest.sig 验签失败"
+fi
 COMPOSE_JSON="$(POSTGRES_PASSWORD=verify-only VALKEY_PASSWORD=verify-only JIUZHANG_MASTER_KEY=verify-only \
   docker compose -f "$ROOT_DIR/docker-compose.yml" --env-file /dev/null config --format json)" \
   || die "交付 Compose 无法渲染"

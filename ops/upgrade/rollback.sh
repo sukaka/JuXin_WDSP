@@ -8,6 +8,7 @@ STATE_FILE="$SCRIPT_DIR/.upgrade-state.env"
 GATEWAY_OVERRIDE=""
 GATEWAY_VALUE_OVERRIDE=""
 RESTORE_BACKUP=false
+SKIP_EXECUTOR_REINSTALL=false
 COMPOSE_FILE_EXPLICIT=false
 ENV_FILE_EXPLICIT=false
 USER=""
@@ -17,6 +18,8 @@ usage() {
   cat <<'EOF'
 用法: rollback.sh [选项]
   --restore-backup       镜像及迁移回滚后，再确认恢复升级前 FULL 备份（会覆盖现有数据）
+  --skip-executor-reinstall
+                         跳过恢复原 release 的 install-executor.sh（由宿主机执行器调用时避免 systemd 死锁）
   -u, --user USER        管理员用户名
   --api-url URL          管理 API（默认 http://127.0.0.1:18081）
   -c, --compose-file FILE 默认复用升级状态中的目标 Compose
@@ -91,9 +94,56 @@ switch_current() {
   fi
 }
 
+load_rollback_state() {
+  local file="$1" line key val
+  [[ -f "$file" && ! -L "$file" ]] || die "回滚状态文件不存在或为符号链接: $file"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    # 严格仅接受已知状态键，禁止 export 或覆盖 PATH/LD_PRELOAD/BASH_ENV 等敏感环境变量
+    case "$key" in
+      OLD_SERVER_IMAGE|OLD_GATEWAY_IMAGE|NEW_SERVER_IMAGE|NEW_GATEWAY_IMAGE|BACKUP_JOB_ID|\
+      OLD_SERVER_IMAGE_ID|OLD_GATEWAY_IMAGE_ID|NEW_SERVER_IMAGE_ID|\
+      TARGET_COMPOSE_FILE|TARGET_ENV_FILE|PREVIOUS_COMPOSE_FILE|CURRENT_LINK|\
+      FULL_UPGRADE|SCHEMA_BEFORE|UPGRADE_SERVICES|TARGET_IMAGES_B64|OLD_IMAGES_B64|\
+      OLD_IDS_B64|API_EXTRA_NETWORKS_B64|RULES_VOLUME_NAME|RULES_PREVIOUS_CURRENT_TARGET|\
+      OVERRIDES_DIR|RETIRED_OVERRIDES_DIR|UPGRADE_TIME)
+        printf -v "$key" '%s' "$val"
+        ;;
+      *)
+        log_warn "忽略回滚状态文件中的未授权键: $key"
+        ;;
+    esac
+  done < "$file"
+}
+
+restore_retired_overrides_if_needed() {
+  [[ -n "$OVERRIDES_DIR" && -n "$RETIRED_OVERRIDES_DIR" ]] || return 0
+  [[ -d "$RETIRED_OVERRIDES_DIR" && ! -L "$RETIRED_OVERRIDES_DIR" ]] || return 0
+  [[ ! -L "$OVERRIDES_DIR" ]] || die "compose-overrides.d 为符号链接，拒绝恢复"
+  mkdir -p "$OVERRIDES_DIR"
+  chmod 0700 "$OVERRIDES_DIR" 2>/dev/null || true
+  local f restored=0
+  shopt -s nullglob
+  for f in "$RETIRED_OVERRIDES_DIR"/*.yml; do
+    [[ -f "$f" && ! -L "$f" ]] || continue
+    mv -f "$f" "$OVERRIDES_DIR/$(basename "$f")" || die "恢复历史 compose override 失败: $f"
+    restored=$((restored + 1))
+  done
+  shopt -u nullglob
+  if (( restored > 0 )); then
+    rmdir "$RETIRED_OVERRIDES_DIR" 2>/dev/null || true
+    log_info "已恢复 ${restored} 个历史 compose-overrides.d 片段"
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --restore-backup) RESTORE_BACKUP=true; shift ;;
+    --skip-executor-reinstall) SKIP_EXECUTOR_REINSTALL=true; shift ;;
     -u|--user) USER="${2:-}"; shift 2 ;;
     --api-url) JZ_API_BASE="${2:-}"; shift 2 ;;
     -c|--compose-file) JZ_COMPOSE_FILE="${2:-}"; COMPOSE_FILE_EXPLICIT=true; shift 2 ;;
@@ -113,7 +163,9 @@ OLD_SERVER_IMAGE_ID=""; OLD_GATEWAY_IMAGE_ID=""; NEW_SERVER_IMAGE_ID=""
 TARGET_COMPOSE_FILE=""; TARGET_ENV_FILE=""; PREVIOUS_COMPOSE_FILE=""; CURRENT_LINK=""
 FULL_UPGRADE=false; SCHEMA_BEFORE=""; UPGRADE_SERVICES=""; TARGET_IMAGES_B64=""; OLD_IMAGES_B64=""; OLD_IDS_B64=""; API_EXTRA_NETWORKS_B64=""
 RULES_VOLUME_NAME=""; RULES_PREVIOUS_CURRENT_TARGET=""
-load_env_file "$STATE_FILE"
+OVERRIDES_DIR=""; RETIRED_OVERRIDES_DIR=""; UPGRADE_TIME=""
+load_rollback_state "$STATE_FILE"
+restore_retired_overrides_if_needed
 [[ -n "$OLD_SERVER_IMAGE" && -n "$OLD_GATEWAY_IMAGE" ]] || die "回滚状态缺少旧镜像信息"
 [[ -n "$BACKUP_JOB_ID" ]] || log_warn "回滚状态无备份任务 ID"
 if [[ "$COMPOSE_FILE_EXPLICIT" == false && -n "$TARGET_COMPOSE_FILE" ]]; then JZ_COMPOSE_FILE="$TARGET_COMPOSE_FILE"; fi
@@ -393,7 +445,7 @@ if [[ -n "$OLD_INSTALL_ROOT" ]]; then
       || die "hostctl 尚未恢复原 release 路径"
   fi
 fi
-if [[ "$FULL_UPGRADE" == true && -n "$OLD_INSTALL_ROOT" ]]; then
+if [[ "$FULL_UPGRADE" == true && "$SKIP_EXECUTOR_REINSTALL" != true && -n "$OLD_INSTALL_ROOT" ]]; then
   [[ -f "$OLD_INSTALL_ROOT/ops/upgrade/install-executor.sh" ]] \
     || die "原 release 缺少升级执行器安装脚本: $OLD_INSTALL_ROOT/ops/upgrade/install-executor.sh"
   old_exec_env="$OLD_INSTALL_ROOT/.env"
@@ -401,6 +453,8 @@ if [[ "$FULL_UPGRADE" == true && -n "$OLD_INSTALL_ROOT" ]]; then
   bash "$OLD_INSTALL_ROOT/ops/upgrade/install-executor.sh" --compose-file "$PREVIOUS_COMPOSE_FILE" \
     --env-file "$old_exec_env" --api-url "$JZ_API_BASE" \
     || die "升级执行器尚未恢复原 release 配置"
+elif [[ "$FULL_UPGRADE" == true && "$SKIP_EXECUTOR_REINSTALL" == true ]]; then
+  log_info "已按 --skip-executor-reinstall 跳过恢复旧 release 执行器（避免宿主机执行器自锁）"
 fi
 switch_current
 

@@ -373,8 +373,31 @@ probe_sidecar_healthcheck() {
   fi
 }
 
+probe_containerops_socket() {
+  local cid=""
+  [[ -n "$compose_declared_services" ]] || return 0
+  printf '%s\n' "$compose_declared_services" | grep -Fxq "containerops" || return 0
+  if [[ -f "$JZ_ENV_FILE" ]]; then
+    cid="$(compose ps -q containerops 2>/dev/null | head -n 1 || true)"
+  else
+    cid="$(docker compose -f "$JZ_COMPOSE_FILE" ps -q containerops 2>/dev/null | head -n 1 || true)"
+  fi
+  if [[ -z "$cid" ]]; then
+    report "containerops" FAIL "Compose 已声明 containerops 但未找到运行容器"
+    return 0
+  fi
+  if run_with_timeout 8 docker exec "$cid" sh -ec 'test -S "${CONTAINEROPS_SOCKET:-/run/containerops/containerops.sock}"' >/dev/null 2>&1; then
+    report "containerops" OK "容器 ${cid}（Unix Socket 就绪）"
+  else
+    report "containerops" FAIL "containerops Unix Socket 未就绪（容器 ${cid}）"
+  fi
+}
+
 probe_sidecar_healthcheck netmgrd /usr/local/bin/netmgrd
+probe_sidecar_healthcheck mirrorcap /usr/local/bin/mirrorcap
 probe_sidecar_healthcheck tproxyd /usr/local/bin/tproxyd
+probe_sidecar_healthcheck havipd /usr/local/bin/havipd
+probe_containerops_socket
 
 if [[ "$FAILED" -eq 0 ]]; then
   log_info "健康检查通过"

@@ -132,18 +132,34 @@ WDSP_SIGNING_KEY=/path/to/ed25519-private.pem \
 2. 初始完整安装必须已安装支持 `package_type=upgrade` 的宿主机执行器及内嵌签名上传的管理后端。包内附带执行器文件不代表会自动更新执行器；不支持此协议的旧环境不能直接使用此包，本流程不提供手工 SSH 升级旁路。
 3. 再在 Web 系统升级页面上传执行。执行器发现宿主 compose 缺失的服务时，校验包内片段「新增服务集合恰好等于缺失服务集合、不改写既有服务镜像、镜像与 manifest 声明一致」后，将片段并入 `<DataDir>/upgrade-executor/compose-overrides.d/` 并创建新服务。失败回滚会一并摘除片段、移除新容器与新镜像标签。
 
-### 完整升级介质（宿主/Compose/基础设施变更）
+### 完整升级介质（`update-full`，宿主/Compose/基础设施变更）
 
-只要变更涉及 Compose、宿主单元、防火墙通道、网关启动契约或新增数据面，就不使用上述应用镜像包。
-用 `ops/offline-package/build-update-full.sh --version X.Y.Z --signing-key <受信任发布私钥>` 从已提交且已打版本标签的干净工作区构建：
+只要变更涉及 Compose、宿主单元、防火墙通道、网关启动契约或新增数据面，就不使用应用增量升级包（`upgrade`），而使用统一的全量编排升级包（`update-full`）。
+用 `ops/offline-package/build-update-full.sh --version X.Y.Z --signing-key <受信任发布私钥>` 从已提交且已打版本标签的干净工作区构建，同时满足 **Web 系统升级页面上传** 与 **CLI 命令行执行** 两套入口：
 
-- `jiuzhang-wdsp-update-full-X.Y.Z-amd64.tar.gz` 及 `.sha256`、`.sig`；
-- 同名 `.sh` 独立启动脚本及旁车，内含固定发布公钥，先验签再安全解压；
-- `jiuzhang-wdsp-install-X.Y.Z-amd64.run` 由完整安装构建入口提供。
+- `jiuzhang-wdsp-update-full-X.Y.Z-amd64.tar.gz` 及旁车 `.sha256`、`.sig`（归档内同步嵌入根目录单行 Base64 `manifest.sig` 与紧凑 Go 兼容 `files_manifest_sha256`，`manifest.json` 声明 `package_type: "update-full"`、`image_mode: "full"`、`version_from: "*"`、`version_to`、`target_schema_version`、`min_executor_protocol: 2`、`min_executor_version`、`compose_changes`、`host_components`）；
+- 同名 `.sh` 独立启动脚本及旁车，内含固定发布公钥，供 CLI 离线直装或一次性引导升级使用；
+- `jiuzhang-wdsp-install-X.Y.Z-amd64.run` 由完整安装构建入口提供（全新安装专用，不可在 Web 升级页面上传）。
 
-现场只需执行 `sudo bash <update-full脚本> --package <原始update-full归档> --current-release <旧release目录>`。
-脚本自动从旧 Compose 读取 API 地址、验证 FULL 备份、更新全部变更组件与 hostctl，失败恢复旧镜像和新增迁移，全部健康后切换 current。
-保留原 `.env` 与 runtime，PCAP 默认关闭；已显式启用时才更新对应数据面。详细操作与回滚语义见 `docs/DEPLOYMENT.md`。
+#### 交付物选择矩阵
+
+| 交付物类型 | 典型文件名 | 适用范围 | Web 页面支持 | HA 集群 |
+|---|---|---|---|---|
+| `upgrade`（应用增量包） | `jiuzhang-wdsp-upgrade-X.Y.Z-amd64.tar.gz` | 仅应用容器镜像变更（支持 `layer-delta` 差量） | 支持（v1/v2 执行器） | 支持滚动升级 |
+| `update-full`（全量编排包） | `jiuzhang-wdsp-update-full-X.Y.Z-amd64.tar.gz` | Compose 编排、卷迁移、`hostctl`、执行器、网关启动契约或基础设施变更 | **单节点支持**（需 v2 执行器 `protocol_version >= 2`，分片续传，禁止上传即自动执行） | 暂不支持 Web 全量升级（须使用 CLI `update-full.sh`） |
+| `install`（离线安装包） | `jiuzhang-wdsp-install-X.Y.Z-amd64.run` | 全新主机安装或卸载保留数据后复装 | 不支持 | — |
+
+#### 一次性引导升级（旧执行器主机）
+
+存量主机若尚未安装 `protocol_version >= 2` 的宿主机执行器（缺少 `upgrade-executor/capabilities.json` 或协议版本为 `1`），Web 预检会报 `EXECUTOR_CAPABILITY_MISMATCH` 并给出引导命令。管理员需先在宿主机以 CLI 完成一次全量升级（安装 v2 执行器、`capabilities.timer` 与 `recovery.service`）：
+
+```bash
+sudo bash jiuzhang-wdsp-update-full-X.Y.Z-amd64.sh \
+  --package "$PWD/jiuzhang-wdsp-update-full-X.Y.Z-amd64.tar.gz" \
+  --current-release /path/to/jiuzhang-wdsp-offline-旧版本-amd64
+```
+
+引导完成后，后续单节点全量编排升级可直接在 Web「系统升级」页面通过分片续传上传 `jiuzhang-wdsp-update-full-*.tar.gz` 执行；执行器将在每次全量升级末尾经 `install-executor.sh --no-start-service` 完成无死锁原子自更新。CLI 路径保持完全向后兼容，保留原 `.env` 与 `runtime`，详细运维与断电自愈语义见 `docs/DEPLOYMENT.md`。
 
 ### 当前开发基线限制（2026-09-17）
 

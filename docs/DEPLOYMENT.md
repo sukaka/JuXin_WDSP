@@ -130,8 +130,25 @@ openssl pkey -pubin -in release-signing.pub -outform DER | sha256sum
 
 ### 完整离线升级（Compose、宿主单元或基础设施变更）
 
-本类变更不能使用只替换应用镜像的前台升级包。交付目录包含
-`jiuzhang-wdsp-update-full-X.Y.Z-amd64.tar.gz`、`.sha256`、`.sig` 以及同名 `.sh` 独立启动脚本。
+本类变更不能使用只替换应用镜像的增量包，须使用统一的全量编排升级介质 `jiuzhang-wdsp-update-full-X.Y.Z-amd64.tar.gz`（内嵌单行 Base64 `manifest.sig` 与紧凑 `files_manifest_sha256`，并附外部 `.sha256`、`.sig` 及 `.sh` 独立启动脚本）。单节点支持 **Web 系统升级页面** 与 **CLI** 两种入口；HA 集群全量升级当前仅通过 CLI 执行。
+
+#### 方式一：Web 管理端全量编排升级（单节点，需 v2 执行器）
+
+1. **前置条件（一次性引导）**：宿主机已部署 `protocol_version >= 2` 升级执行器（新安装或完成过一次 CLI `update-full` 后自动具备）；宿主机 `jiuzhang-upgrade-capabilities.timer` 每 2 分钟无锁刷新 `upgrade-executor/capabilities.json`（仅暴露协议版本、能力列表与磁盘剩余空间，不暴露宿主机绝对路径）。
+2. **分片上传与人工确认**：在「系统升级」页面上传 `jiuzhang-wdsp-update-full-X.Y.Z-amd64.tar.gz`（支持分片断点续传与单遍流式验签）；`update-full` 强制禁止“上传后立即执行”，须通过预检并在维护窗口确认后手动触发。
+3. **备份复用与独立核验**：管理 API 创建并验证 FULL 加密备份后，将 `existing_backup_id` 写入任务单；宿主机执行器先以 `O_NOFOLLOW` 将升级包拷贝到 root 专用 `0700` 工作目录再流式验签（杜绝 TOCTOU），通过 1:1 文件双射校验后解包到 `releases/<version>-<ts>/`，再由新 release 的 `apply.sh --full --existing-backup-id <id> --skip-executor-reinstall` 独立查询 PostgreSQL `backup_jobs` 与磁盘文件 SHA-256 复核备份真实性。
+4. **安全切换与执行器无死锁自更新**：
+   - `gateway-rules/current` 软链切换与 `sidecars` 权限收敛严格延后到 `.upgrade-state.env` 落盘且 WAL 事务日志进入 `SWITCHING` 之后执行；
+   - 全组件重建并通过服务探针 + 10 秒稳定性观察、`check.sh --strict-clickhouse-network` 与 `install-hostctl.sh --strict` 后，执行器写入提交屏障（`COMMITTING`），依次幂等完成 `current` 软链切换、归档旧 `compose-overrides.d`、调用 `install-executor.sh --no-start-service` 原子替换新 inode 并 `daemon-reload`（**绝不 `start/restart jiuzhang-upgrade-executor.service`**），最后先落盘终态 `results/<job_id>.json` 再清理事务日志。
+   - 若执行器自更新或新二进制 `--write-capabilities` 冒烟失败，系统会恢复旧执行器文件并记录非致命告警 `EXECUTOR_SELF_UPDATE_WARNING`，**绝不回滚已健康的业务容器**；管理员可按指引在宿主机补执行一次 `install-executor.sh`。
+5. **崩溃/断电自愈（WAL 2PC）**：宿主机启用 `jiuzhang-upgrade-recovery.service`（`After=docker.service`，调用 `jiuzhang-upgrade-executor --recover`），开机自动按 `HOST_STATE_DIR/state/active-tx.json` 收敛：
+   - `PREPARING`：还原预变更快照、清理半成品 release 槽位，写入 `FAILED/EXECUTOR_INTERRUPTED`（`rollback_status: "NOT_NEEDED"`）；
+   - `SWITCHING`：调用 `rollback.sh --yes --skip-executor-reinstall` 自动回滚镜像、数据库新增迁移、卷权限与 `hostctl`，写入 `SUCCEEDED`（或回滚失败时归档 `failed-tx-<id>.json` 防止重启死循环）；
+   - `COMMITTING`：只向前幂等补齐 `current` 切换、执行器自更新与结果文件落盘，避免对已健康新版本误回滚。
+
+#### 方式二：CLI 命令行离线升级（一次性引导、HA 节点或离线运维）
+
+交付目录包含 `jiuzhang-wdsp-update-full-X.Y.Z-amd64.tar.gz`、`.sha256`、`.sig` 以及同名 `.sh` 独立启动脚本。
 启动脚本内嵌固定发布公钥，先验签和安全解压原始归档，再执行升级；无需先解开未验签归档寻找脚本。
 以实际目录替换下列占位符，不需要手工填写镜像名或 `--new-compose-file`：
 
@@ -145,10 +162,10 @@ sudo bash jiuzhang-wdsp-update-full-X.Y.Z-amd64.sh \
   `--api-url` 显式覆盖。管理员密码和图形验证码按需交互输入，不要把密码写进命令行。
 - 先检查真实组件健康并创建、验证 FULL 加密备份；备份失败不加载或切换镜像。健康检查读取 Caddy Admin
   的真实 listeners，不再默认探测开发端口 18080。
-- 一次重建 `api/web/gateway/netmgrd/logrotator/containerops`，逐个核对镜像 ID、Running/Healthy 和实际探针；
-  sidecar 先清理自身旧容器再重建，不删除命名卷。已显式启用 PCAP 时才把 `pcapd` 纳入同次升级。
+- 一次重建 `api/web/gateway/netmgrd/logrotator/containerops`（以及 Compose 声明的 `mirrorcap`/`tproxyd`/`havipd`），逐个核对镜像 ID、Running/Healthy、实际探针与 10 秒稳定性；
+  sidecar 先清理自身旧容器再重建，不删除命名卷。已显式启用 PCAP / HA-sync 时才把 `pcapd` / `hasyncd` 纳入同次升级。
 - 新 release 复用原 `.env` 和 `runtime`，保留原证书、授权、数据库、命名卷及全部旧镜像 ID。
-  完整升级持有既有宿主执行器互斥锁，不能与 Web 升级并发切换镜像；回滚同时恢复旧 release 的执行器配置。
+  完整升级持有既有宿主执行器互斥锁，不能与 Web 升级并发切换镜像；回滚同时恢复旧 release 的执行器配置（由宿主执行器内部触发回滚时传入 `--skip-executor-reinstall` 防 systemd 死锁）。
   `current` 只在容器、数据库迁移、hostctl 和升级执行器检查全部通过后原子切换。
 - 启动或健康检查失败自动恢复原镜像，并按升级前记录逐步回退本轮新增迁移；不会猜测迁移版本。
   自动回滚不默认恢复 FULL 备份。确需覆盖升级期间业务数据时，须另用

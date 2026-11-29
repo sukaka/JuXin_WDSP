@@ -23,7 +23,8 @@ ed25519_sign_file() {
     log_err "Ed25519 签名失败: $input（请确认 $key 为 Ed25519 私钥）"
     return 1
   fi
-  base64 < "$raw" > "$out"
+  # 统一归一为单行 base64 + 尾部换行，避免 Linux GNU base64 76 列折行导致执行器拒签。
+  { base64 < "$raw" | tr -d '\r\n'; printf '\n'; } > "$out"
   rm -f "$raw"
 }
 

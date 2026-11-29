@@ -36,7 +36,8 @@ def digest(path):
 class Lifecycle:
     def __init__(self, root, run=command, system_dir=Path("/etc/systemd/system"),
                  executor_config=Path("/etc/jiuzhang/upgrade-executor.conf"),
-                 executor_binary=Path("/usr/local/libexec/jiuzhang-upgrade-executor")):
+                 executor_binary=Path("/usr/local/libexec/jiuzhang-upgrade-executor"),
+                 delta_binary=None):
         path = Path(root)
         if not path.is_absolute() or path.absolute() != path.resolve():
             raise LifecycleError("安装根目录必须为绝对路径，且不得经过符号链接")
@@ -45,6 +46,7 @@ class Lifecycle:
         self.root, self.run = path, run
         self.system_dir = Path(system_dir)
         self.config, self.binary = Path(executor_config), Path(executor_binary)
+        self.delta_binary = Path(delta_binary) if delta_binary is not None else self.binary.parent / "jiuzhang-image-delta.py"
         self.state_path = path / STATE
 
     def inside(self, path):
@@ -131,10 +133,16 @@ class Lifecycle:
                 if path.is_symlink() or "jiuzhang-managed: hostctl-unit" not in content or str(self.root) + "/releases/" not in content:
                     raise LifecycleError("systemd 单元归属不明：" + name)
                 units.append(path)
-        upgrade_units = [self.system_dir / ("jiuzhang-upgrade-executor." + suffix) for suffix in ("path", "service")]
+        upgrade_units = [
+            self.system_dir / "jiuzhang-upgrade-executor.path",
+            self.system_dir / "jiuzhang-upgrade-executor.service",
+            self.system_dir / "jiuzhang-upgrade-capabilities.timer",
+            self.system_dir / "jiuzhang-upgrade-capabilities.service",
+            self.system_dir / "jiuzhang-upgrade-recovery.service",
+        ]
         runtime = None
         host_state = None
-        if self.config.is_symlink() or self.binary.is_symlink():
+        if self.config.is_symlink() or self.binary.is_symlink() or self.delta_binary.is_symlink():
             raise LifecycleError("升级执行器配置或程序不得为符号链接")
         if self.config.exists():
             config = {}
@@ -155,6 +163,8 @@ class Lifecycle:
             auxiliary.append(self.config)
             if self.binary.exists():
                 auxiliary.append(self.binary)
+            if self.delta_binary.exists():
+                auxiliary.append(self.delta_binary)
         for path in upgrade_units:
             if path.exists() or path.is_symlink():
                 content = path.read_text()
@@ -247,8 +257,8 @@ class Lifecycle:
                  "volumes": {v["Name"]: v["CreatedAt"] for v in volumes}}
         with self.executor_lock(runtime, volumes, host_state=host_state):
             self.write_state(state)
-            # Disable path watchers before stopping their workers.
-            for unit in sorted(units, key=lambda p: (not p.name.endswith(".path"), p.name)):
+            # Disable path watchers and timers before stopping their workers.
+            for unit in sorted(units, key=lambda p: (not (p.name.endswith(".path") or p.name.endswith(".timer")), p.name)):
                 self.run(["systemctl", "disable", "--now", unit.name])
             containers.sort(key=lambda c: c.get("Config", {}).get("Labels", {}).get(LABEL + ".service") != "netmgrd")
             ids = [c["Id"] for c in containers]
