@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [1.23.1] - 2026-11-29
+
+### 修复与优化
+
+- **修复 `.dockerignore` / `gateway/.dockerignore` 误排除 Go 生产包导致容器构建失败**：
+  - 将 `**/coverage/` 收敛为顶层 `coverage/` 与 `web/coverage/`（保留 `**/coverage.out`），避免 Docker 构建上下文误排除真实生产包 `server/internal/coverage` 与 `gateway/dynamic_security/coverage`，并在 `test/offline-package/test_delivery_hygiene.py` 增加回归断言。
+
 ## [1.23.0] - 2026-11-29
 
 ### 新增

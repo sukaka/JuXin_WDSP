@@ -15,8 +15,8 @@ import (
 // ---------- 版本号解析与比较 ----------
 
 func TestCurrentVersion(t *testing.T) {
-	if CurrentVersion != "1.23.0" {
-		t.Fatalf("CurrentVersion = %q, want 1.23.0", CurrentVersion)
+	if CurrentVersion != "1.23.1" {
+		t.Fatalf("CurrentVersion = %q, want 1.23.1", CurrentVersion)
 	}
 }
 
