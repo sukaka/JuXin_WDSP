@@ -20,6 +20,7 @@ import { ApiError } from '../../api/client'
 import { rulePacksApi } from '../../api/rulePacks'
 import StatusTag from '../../components/StatusTag'
 import { formatBytes, formatDateTime } from '../../utils/format'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 import RulePackJobProgress from './RulePackJobProgress'
 import RulePackPreviewCard from './RulePackPreviewCard'
 import {
@@ -274,7 +275,7 @@ export default function RulePackHistoryDrawer({
               columns={columns}
               dataSource={listQuery.data?.items ?? []}
               scroll={{ x: 1080 }}
-              pagination={{
+              pagination={normalizeTablePagination({
                 current: page,
                 pageSize,
                 total: listQuery.data?.total ?? 0,
@@ -284,7 +285,7 @@ export default function RulePackHistoryDrawer({
                   setPage(p)
                   setPageSize(ps)
                 },
-              }}
+              })}
             />
           )}
         </Space>

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { App as AntdApp } from 'antd'
+import { App as AntdApp, ConfigProvider } from 'antd'
+import zhCN from 'antd/locale/zh_CN'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import NoiseReductionPage from '../NoiseReductionPage'
 import { useAuthStore } from '../../../../stores/auth'
@@ -74,6 +75,34 @@ const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
           events: [
             { event_id: 'e1', source: 'WAF', is_representative: true, created_at: '2026-07-23T00:30:00Z' },
           ],
+        }),
+      ),
+    )
+  }
+  if (url.includes('/ai/noise/sweeps')) {
+    const parsed = new URL(url, 'http://localhost')
+    const page = Number(parsed.searchParams.get('page') ?? '1')
+    const pageSize = Number(parsed.searchParams.get('page_size') ?? '20')
+    return Promise.resolve(
+      jsonResponse(
+        200,
+        envelope({
+          items: [
+            {
+              id: `sweep-${page}`,
+              started_at: '2026-07-23T00:00:00Z',
+              finished_at: '2026-07-23T00:01:00Z',
+              status: 'SUCCEEDED',
+              scanned_events: 100,
+              new_clusters: 2,
+              updated_clusters: 1,
+              ai_analyzed: 2,
+              error: '',
+            },
+          ],
+          page,
+          page_size: pageSize,
+          total: 55,
         }),
       ),
     )
@@ -177,5 +206,39 @@ describe('NoiseReductionPage', () => {
     await screen.findByText('example.com')
     expect(screen.getByRole('button', { name: '立即扫描' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^设\s*置$/ })).toBeInTheDocument()
+  })
+
+  it('扫描历史弹窗支持自定义跳页并按页码拉取服务端数据', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <ConfigProvider locale={zhCN}>
+        <QueryClientProvider client={qc}>
+          <AntdApp>
+            <NoiseReductionPage />
+          </AntdApp>
+        </QueryClientProvider>
+      </ConfigProvider>,
+    )
+
+    await screen.findByText('example.com')
+    fireEvent.click(screen.getByRole('button', { name: '扫描历史' }))
+    expect(await screen.findByText('共 55 条')).toBeInTheDocument()
+
+    const dialog = screen.getByRole('dialog')
+    const jumperInput = dialog.querySelector(
+      '.ant-pagination-options-quick-jumper input',
+    ) as HTMLInputElement | null
+    expect(jumperInput).not.toBeNull()
+
+    fireEvent.change(jumperInput!, { target: { value: '3' } })
+    fireEvent.keyUp(jumperInput!, { key: 'Enter', code: 'Enter', keyCode: 13 })
+
+    await waitFor(() => {
+      const called = fetchMock.mock.calls.some(
+        ([input]) =>
+          String(input).includes('/ai/noise/sweeps') && String(input).includes('page=3'),
+      )
+      expect(called).toBe(true)
+    })
   })
 })

@@ -41,6 +41,7 @@ import SmartTable from '../../components/SmartTable'
 import StatusTag from '../../components/StatusTag'
 import { formatDateTime } from '../../utils/format'
 import { API_ENDPOINT_STATUS_META, API_LEARNING_STATUS_META } from '../../utils/stage8'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 import EndpointTopologyDrawer from './TopologyDetailDrawers'
 import {
   ALL_APPS_KEY,
@@ -1100,19 +1101,18 @@ export default function ApiTopologyPage() {
                         },
                         style: { cursor: 'pointer' },
                       })}
-                      pagination={{
+                      pagination={normalizeTablePagination({
                         current: page,
                         pageSize,
                         pageSizeOptions: ['10', '20', '50'],
                         showSizeChanger: true,
-                        showQuickJumper: filteredEndpoints.length > 50,
                         size: 'small',
                         showTotal: (total) => `共 ${total.toLocaleString()} 个接口`,
                         onChange: (nextPage, nextSize) => {
                           setPage(nextPage)
                           setPageSize(nextSize)
                         },
-                      }}
+                      })}
                     />
                   </div>
                 ) : (

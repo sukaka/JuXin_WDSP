@@ -66,6 +66,7 @@ import {
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
 import { hasPermission } from '../../utils/permission'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 
 const { Text, Paragraph } = Typography
 
@@ -1081,7 +1082,7 @@ export default function BlockPagesPage() {
                     columns={templateColumns}
                     dataSource={listQuery.data?.items ?? []}
                     scroll={{ x: 1050 }}
-                    pagination={{
+                    pagination={normalizeTablePagination({
                       current: page,
                       pageSize,
                       total: listQuery.data?.total ?? 0,
@@ -1091,7 +1092,7 @@ export default function BlockPagesPage() {
                         setPage(p)
                         setPageSize(ps)
                       },
-                    }}
+                    })}
                   />
                 </Space>
               ),

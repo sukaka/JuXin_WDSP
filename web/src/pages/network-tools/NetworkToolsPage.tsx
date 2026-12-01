@@ -29,6 +29,7 @@ import { formatDateTime } from '../../utils/format'
 import { hasPermission } from '../../utils/permission'
 import { isValidIPLiteral } from '../../utils/stage5'
 import { PRE_STYLE } from '../../utils/styles'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 import type { NetworkToolAction, NetworkToolCapturePacket, NetworkToolJob } from '../../types'
 
 /** 动作展示 */
@@ -653,11 +654,11 @@ export default function NetworkToolsPage() {
                   columns={packetColumns}
                   dataSource={capturePackets}
                   scroll={{ x: 820 }}
-                  pagination={{
+                  pagination={normalizeTablePagination({
                     pageSize: 10,
                     showSizeChanger: false,
                     showTotal: (t) => `共 ${t} 个`,
-                  }}
+                  })}
                 />
               </div>
             )}

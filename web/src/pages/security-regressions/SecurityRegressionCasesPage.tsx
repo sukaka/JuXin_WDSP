@@ -19,6 +19,7 @@ import QueryErrorAlert from '../../components/QueryErrorAlert'
 import TableRefreshControl from '../../components/TableRefreshControl'
 import { useBreadcrumbObjectName } from '../../stores/breadcrumb'
 import { DIFF_SUMMARY_KEY_LABELS, REG_FAMILY_LABELS } from '../../utils/i18nLabels'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 import {
   REG_CASE_STATUS_META,
   REG_CRITICALITY_META,
@@ -272,7 +273,7 @@ export default function SecurityRegressionCasesPage() {
               expandedRowRender: (record) => <DiffSummaryView diff={record.diff_summary} />,
               rowExpandable: () => true,
             }}
-            pagination={{
+            pagination={normalizeTablePagination({
               current: page,
               pageSize,
               // 服务端过滤（状态）用真实总数；本页筛选命中数单独在表尾如实展示
@@ -288,7 +289,7 @@ export default function SecurityRegressionCasesPage() {
                   page: String(p),
                   page_size: ps === pageSize ? undefined : String(ps),
                 }),
-            }}
+            })}
           />
         )}
       </Card>

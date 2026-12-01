@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
-import { App as AntdApp } from 'antd'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { App as AntdApp, ConfigProvider } from 'antd'
+import zhCN from 'antd/locale/zh_CN'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import SecurityEventsPage from '../SecurityEventsPage'
 import { useAuthStore } from '../../../stores/auth'
@@ -178,5 +179,45 @@ describe('SecurityEventsPage 导出与选择导出', () => {
     renderPage()
     expect(await screen.findByText('中国 广东省 广州市')).toBeInTheDocument()
     expect(screen.getByText('电信')).toBeInTheDocument()
+  })
+
+  it('多页列表支持自定义输入页码跳转并请求对应页数据', async () => {
+    const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/security-events')) {
+        const parsed = new URL(url, 'http://localhost')
+        const page = Number(parsed.searchParams.get('page') ?? '1')
+        return Promise.resolve(
+          jsonResponse({ items: [SAMPLE_EVENT], page, page_size: 20, total: 3923 }),
+        )
+      }
+      return Promise.reject(new Error(`unexpected url: ${url}`))
+    })
+    vi.stubGlobal('fetch', fetchSpy)
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <ConfigProvider locale={zhCN}>
+        <QueryClientProvider client={qc}>
+          <AntdApp>
+            <SecurityEventsPage />
+          </AntdApp>
+        </QueryClientProvider>
+      </ConfigProvider>,
+    )
+
+    expect(await screen.findByText('共 3923 条')).toBeInTheDocument()
+    const jumperInput = document.querySelector(
+      '.ant-pagination-options-quick-jumper input',
+    ) as HTMLInputElement | null
+    expect(jumperInput).not.toBeNull()
+
+    fireEvent.change(jumperInput!, { target: { value: '194' } })
+    fireEvent.keyUp(jumperInput!, { key: 'Enter', code: 'Enter', keyCode: 13 })
+
+    await waitFor(() => {
+      const called = fetchSpy.mock.calls.some(([input]) => String(input).includes('page=194'))
+      expect(called).toBe(true)
+    })
   })
 })

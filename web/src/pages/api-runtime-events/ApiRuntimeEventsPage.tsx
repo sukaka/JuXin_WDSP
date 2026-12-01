@@ -82,6 +82,8 @@ const EVIDENCE_KEY_LABELS: Record<string, string> = {
   expected: '期望值',
   actual: '实际值',
   rule: '规则',
+  masked_sample: '脱敏样本',
+  value_shape: '值形态特征',
 }
 
 /** 可空文本展示：NULL/空串统一占位符 */
@@ -131,7 +133,8 @@ const detailColumns: ColumnsType<ApiRuntimeEventDetail> = [
     key: 'evidence',
     ellipsis: true,
     render: (_, r) => {
-      const entries = Object.entries(r.evidence ?? {})
+      // 防御性跳过 sealed_sample：密文仅由后端按需揭秘接口消费，运行事件界面绝不渲染
+      const entries = Object.entries(r.evidence ?? {}).filter(([k]) => k !== 'sealed_sample')
       if (entries.length === 0) return '-'
       return (
         <div style={{ fontSize: 12, lineHeight: '20px' }}>

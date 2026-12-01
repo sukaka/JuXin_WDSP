@@ -291,6 +291,59 @@ describe('ApiRuntimeEventsPage', () => {
     fireEvent.click(await screen.findAllByRole('button', { name: /^详\s*情$/ }).then((btns) => btns[1]))
     const drawer = await screen.findByRole('dialog')
     expect(within(drawer).getByText('req-101')).toBeInTheDocument()
+    // 历史事件无此键不渲染
     expect(within(drawer).queryByText('授权实断证据')).toBeNull()
+  })
+
+  it('详情抽屉：敏感数据检测明细展示脱敏样本与值形态中文键，且防御性跳过 sealed_sample 不渲染', async () => {
+    const sensitiveEvent = {
+      ...eventFull,
+      id: 'ev-sens',
+      request_id: 'req-sens-1',
+      details: [
+        {
+          detector: 'sensitive_data',
+          rule_id: 'sensitive.field',
+          category: 'OBSERVE',
+          severity: 'MEDIUM',
+          message: 'sensitive field name observed',
+          evidence: {
+            field: 'json.password',
+            location: 'json',
+            data_type: 'credential',
+            masked_sample: '******',
+            value_shape: 'empty',
+            sealed_sample: 'seal_v1:ss_abc123:SHOULD_NEVER_RENDER_CIPHERTEXT',
+          },
+          score_delta: 0,
+        },
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/api-security/runtime/events')) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              code: 'SUCCESS',
+              message: 'ok',
+              data: { items: [sensitiveEvent], page: 1, page_size: 20, total: 1 },
+            }),
+          )
+        }
+        return Promise.reject(new Error(`unexpected url: ${url}`))
+      }),
+    )
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: /^详\s*情$/ }))
+    const drawer = await screen.findByRole('dialog')
+    expect(within(drawer).getByText('脱敏样本：')).toBeInTheDocument()
+    expect(within(drawer).getByText('******')).toBeInTheDocument()
+    expect(within(drawer).getByText('值形态特征：')).toBeInTheDocument()
+    expect(within(drawer).getByText('empty')).toBeInTheDocument()
+    expect(within(drawer).queryByText(/sealed_sample/)).not.toBeInTheDocument()
+    expect(within(drawer).queryByText(/SHOULD_NEVER_RENDER_CIPHERTEXT/)).not.toBeInTheDocument()
   })
 })

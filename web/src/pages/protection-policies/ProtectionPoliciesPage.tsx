@@ -40,6 +40,7 @@ import useBatchDelete from '../../hooks/useBatchDelete'
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
 import { hasPermission } from '../../utils/permission'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 import { ATTACK_TYPE_META, RULE_SEVERITY_META, RULE_SOURCE_META } from '../../utils/stage4'
 import {
   resolveWafRuleDetail,
@@ -1135,7 +1136,7 @@ export default function ProtectionPoliciesPage() {
                           ),
                         },
                       ]}
-                      pagination={{
+                      pagination={normalizeTablePagination({
                         current: rulePage,
                         pageSize: rulePageSize,
                         total: contentQuery.data?.rules_total ?? 0,
@@ -1145,7 +1146,7 @@ export default function ProtectionPoliciesPage() {
                           setRulePage(p)
                           setRulePageSize(ps)
                         },
-                      }}
+                      })}
                     />
                   </Space>
                 ),

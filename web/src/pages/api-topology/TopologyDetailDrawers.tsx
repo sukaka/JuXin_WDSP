@@ -4,6 +4,7 @@ import type { ApiGraphEdge } from '../../api/apiSecurity'
 import StatusTag from '../../components/StatusTag'
 import { formatDateTime } from '../../utils/format'
 import { API_ENDPOINT_STATUS_META, API_LEARNING_STATUS_META } from '../../utils/stage8'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 import {
   HTTP_METHOD_COLOR,
   truncateMiddle,
@@ -218,7 +219,11 @@ export default function EndpointTopologyDrawer({
                   onClick: () => onSelectEdge(record),
                   style: { cursor: 'pointer' },
                 })}
-                pagination={{ pageSize: 6, hideOnSinglePage: true, showSizeChanger: false }}
+                pagination={normalizeTablePagination({
+                  pageSize: 6,
+                  hideOnSinglePage: true,
+                  showSizeChanger: false,
+                })}
               />
             )}
           </div>
@@ -240,7 +245,11 @@ export default function EndpointTopologyDrawer({
                   onClick: () => onSelectEdge(record),
                   style: { cursor: 'pointer' },
                 })}
-                pagination={{ pageSize: 6, hideOnSinglePage: true, showSizeChanger: false }}
+                pagination={normalizeTablePagination({
+                  pageSize: 6,
+                  hideOnSinglePage: true,
+                  showSizeChanger: false,
+                })}
               />
             )}
           </div>

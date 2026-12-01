@@ -22,6 +22,7 @@ import type { ApiAdmissionDeniedItem, ApplicationItem } from '../../types'
 import { formatDateTime } from '../../utils/format'
 import { hasPermission } from '../../utils/permission'
 import { API_ENDPOINT_STATUS_META } from '../../utils/stage8'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 import PublishHint from './PublishHint'
 
 /** 资产状态展示映射（公共映射 + 本地补充 ZOMBIE 僵尸态，与 api-endpoints 页一致） */
@@ -184,7 +185,7 @@ function DeniedTab({ app, hitsWindowHours }: { app: ApplicationItem; hitsWindowH
         columns={columns}
         dataSource={deniedQuery.data?.items ?? []}
         locale={{ emptyText: '窗口内无准入拦截记录' }}
-        pagination={{
+        pagination={normalizeTablePagination({
           current: page,
           pageSize,
           total: deniedQuery.data?.total ?? 0,
@@ -194,7 +195,7 @@ function DeniedTab({ app, hitsWindowHours }: { app: ApplicationItem; hitsWindowH
             setPage(p)
             setPageSize(ps)
           },
-        }}
+        })}
       />
     </>
   )
@@ -288,7 +289,7 @@ function UnconfirmedTab({ app }: { app: ApplicationItem }) {
         columns={columns}
         dataSource={listQuery.data?.items ?? []}
         locale={{ emptyText: '暂无未确认端点' }}
-        pagination={{
+        pagination={normalizeTablePagination({
           current: page,
           pageSize,
           total: listQuery.data?.total ?? 0,
@@ -298,7 +299,7 @@ function UnconfirmedTab({ app }: { app: ApplicationItem }) {
             setPage(p)
             setPageSize(ps)
           },
-        }}
+        })}
       />
     </>
   )

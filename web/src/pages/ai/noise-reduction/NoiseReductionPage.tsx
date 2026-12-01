@@ -32,6 +32,7 @@ import type { AiNoiseCluster, AiNoiseSettings, AiNoiseSweepRun } from '../../../
 import { useAuthStore } from '../../../stores/auth'
 import { hasPermission } from '../../../utils/permission'
 import { formatDateTime } from '../../../utils/format'
+import { normalizeTablePagination } from '../../../utils/tablePagination'
 import {
   AI_NOISE_SOURCE_META,
   AI_NOISE_STATUS_META,
@@ -79,6 +80,8 @@ export default function NoiseReductionPage() {
   const [pageSize, setPageSize] = useState(20)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [sweepsOpen, setSweepsOpen] = useState(false)
+  const [sweepPage, setSweepPage] = useState(1)
+  const [sweepPageSize, setSweepPageSize] = useState(20)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsForm] = Form.useForm<SettingsFormValues>()
 
@@ -99,8 +102,8 @@ export default function NoiseReductionPage() {
   })
 
   const sweepsQuery = useQuery({
-    queryKey: ['ai-noise-sweeps'],
-    queryFn: () => aiNoiseApi.listSweeps({ page: 1, page_size: 20 }),
+    queryKey: ['ai-noise-sweeps', sweepPage, sweepPageSize],
+    queryFn: () => aiNoiseApi.listSweeps({ page: sweepPage, page_size: sweepPageSize }),
     enabled: sweepsOpen,
   })
 
@@ -322,7 +325,14 @@ export default function NoiseReductionPage() {
               立即扫描
             </Button>
           )}
-          <Button onClick={() => setSweepsOpen(true)}>扫描历史</Button>
+          <Button
+            onClick={() => {
+              setSweepPage(1)
+              setSweepsOpen(true)
+            }}
+          >
+            扫描历史
+          </Button>
           {canManage && <Button onClick={openSettings}>设置</Button>}
         </Space>
       }
@@ -538,11 +548,17 @@ export default function NoiseReductionPage() {
             columns={sweepColumns}
             dataSource={sweepsQuery.data?.items}
             scroll={{ x: 900 }}
-            pagination={{
+            pagination={normalizeTablePagination({
+              current: sweepPage,
+              pageSize: sweepPageSize,
               total: sweepsQuery.data?.total ?? 0,
-              pageSize: 20,
+              showSizeChanger: true,
               showTotal: (t) => `共 ${t} 条`,
-            }}
+              onChange: (p, ps) => {
+                setSweepPage(ps !== sweepPageSize ? 1 : p)
+                setSweepPageSize(ps)
+              },
+            })}
           />
         )}
       </Modal>

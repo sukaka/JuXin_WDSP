@@ -25,6 +25,7 @@ import QueryErrorAlert from '../../components/QueryErrorAlert'
 import StatusTag from '../../components/StatusTag'
 import { formatDateTime } from '../../utils/format'
 import { API_ENDPOINT_STATUS_META } from '../../utils/stage8'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 
 export default function EndpointGroupMembersDrawer({
   group,
@@ -224,13 +225,13 @@ export default function EndpointGroupMembersDrawer({
             ? '暂无接口成员，请从上方选择真实接口添加'
             : '暂无接口成员',
         }}
-        pagination={{
+        pagination={normalizeTablePagination({
           current: page,
           pageSize,
           total: membersQuery.data?.total ?? 0,
           showSizeChanger: true,
           showTotal: (total) => `共 ${total} 个接口`,
-        }}
+        })}
         onChange={(pagination) => {
           const nextPageSize = pagination.pageSize ?? pageSize
           setPage(nextPageSize === pageSize ? (pagination.current ?? 1) : 1)

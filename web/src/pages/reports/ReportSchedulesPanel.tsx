@@ -34,6 +34,7 @@ import useBatchDelete from '../../hooks/useBatchDelete'
 import { useAuthStore } from '../../stores/auth'
 import { formatDateTime } from '../../utils/format'
 import { hasPermission } from '../../utils/permission'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 import {
   CONTENT_SCOPE_META,
   REPORT_AUDIENCE_META,
@@ -487,7 +488,7 @@ export default function ReportSchedulesPanel() {
           columns={columns}
           dataSource={listQuery.data?.items}
           scroll={{ x: 1280 }}
-          pagination={{
+          pagination={normalizeTablePagination({
             current: page,
             pageSize,
             total: listQuery.data?.total ?? 0,
@@ -497,7 +498,7 @@ export default function ReportSchedulesPanel() {
               setPage(p)
               setPageSize(ps)
             },
-          }}
+          })}
         />
       )}
 

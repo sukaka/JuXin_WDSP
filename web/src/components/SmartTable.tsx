@@ -12,12 +12,14 @@ import type { TableProps } from 'antd'
 import type { ColumnType } from 'antd/es/table'
 import { SettingOutlined } from '@ant-design/icons'
 import TableRefreshControl from './TableRefreshControl'
+import { normalizeTablePagination } from '../utils/tablePagination'
 
 /**
  * SmartTable：全系统统一表格增强（不引入新依赖）。
  * - 列宽拖拽：表头右侧拖拽手柄调整列宽；
  * - 列显隐：右上角「列设置」勾选显示列；
  * - 刷新与自动刷新：右上角「刷新」按钮与自定义秒数「自动刷新」开关；
+ * - 自定义跳页：未显式关闭分页时默认开启快速跳页（showQuickJumper: true）；
  * - 传入 storageKey 时，列宽、显隐与自动刷新间隔记忆到 localStorage（跨会话保持）。
  */
 
@@ -148,6 +150,7 @@ export default function SmartTable<T extends object>(props: SmartTableProps<T>) 
     hideRefresh = false,
     defaultRefreshIntervalSeconds,
     scroll,
+    pagination,
     ...rest
   } = props
   const isTableLoading =
@@ -211,6 +214,8 @@ export default function SmartTable<T extends object>(props: SmartTableProps<T>) 
     return totalWidth > scroll.x ? { ...scroll, x: totalWidth } : scroll
   }, [scroll, mergedColumns, widths])
 
+  const mergedPagination = useMemo(() => normalizeTablePagination(pagination), [pagination])
+
   const settingsContent = (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 320, overflow: 'auto' }}>
       {columns.map((c, i) => {
@@ -258,7 +263,13 @@ export default function SmartTable<T extends object>(props: SmartTableProps<T>) 
           <Button size="small" type="text" icon={<SettingOutlined />} aria-label="列设置" />
         </Popover>
       </div>
-      <Table<T> columns={mergedColumns} components={components} scroll={mergedScroll} {...rest} />
+      <Table<T>
+        columns={mergedColumns}
+        components={components}
+        scroll={mergedScroll}
+        pagination={mergedPagination}
+        {...rest}
+      />
     </div>
   )
 }

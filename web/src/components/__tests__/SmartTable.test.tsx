@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { Tooltip } from 'antd'
+import { ConfigProvider, Tooltip } from 'antd'
+import zhCN from 'antd/locale/zh_CN'
 import SmartTable, { extractNodeText } from '../SmartTable'
 
 interface Row {
@@ -219,5 +220,66 @@ describe('SmartTable', () => {
     fireEvent.click(await screen.findByText('重置列宽与显隐'))
     expect(within(remountedTable).queryByText('状态')).not.toBeInTheDocument()
     expect(JSON.parse(localStorage.getItem('smart-table:t-default-hidden')!).h).toEqual(['status'])
+  })
+
+  it('分页列表默认开启自定义跳页，支持回车与失焦跳转并截断越界页码', () => {
+    const onChange = vi.fn()
+    render(
+      <ConfigProvider locale={zhCN}>
+        <SmartTable<Row>
+          rowKey="id"
+          columns={columns}
+          dataSource={data}
+          pagination={{
+            current: 1,
+            pageSize: 20,
+            total: 3923,
+            showSizeChanger: true,
+            showTotal: (t) => `共 ${t} 条`,
+            onChange,
+          }}
+        />
+      </ConfigProvider>,
+    )
+
+    const jumperInput = document.querySelector(
+      '.ant-pagination-options-quick-jumper input',
+    ) as HTMLInputElement | null
+    expect(jumperInput).not.toBeNull()
+    expect(screen.getByText(/跳至/)).toBeInTheDocument()
+
+    // 输入页码并按回车跳转
+    fireEvent.change(jumperInput!, { target: { value: '194' } })
+    fireEvent.keyUp(jumperInput!, { key: 'Enter', code: 'Enter', keyCode: 13 })
+    expect(onChange).toHaveBeenCalledWith(194, 20)
+
+    // 失焦跳转
+    fireEvent.change(jumperInput!, { target: { value: '12' } })
+    fireEvent.blur(jumperInput!)
+    expect(onChange).toHaveBeenCalledWith(12, 20)
+
+    // 超过最大页码（ceil(3923/20)=197）时自动定位到末页
+    fireEvent.change(jumperInput!, { target: { value: '999' } })
+    fireEvent.keyUp(jumperInput!, { key: 'Enter', code: 'Enter', keyCode: 13 })
+    expect(onChange).toHaveBeenCalledWith(197, 20)
+  })
+
+  it('显式指定 showQuickJumper: false 时不展示快速跳页输入框', () => {
+    render(
+      <ConfigProvider locale={zhCN}>
+        <SmartTable<Row>
+          rowKey="id"
+          columns={columns}
+          dataSource={data}
+          pagination={{
+            current: 1,
+            pageSize: 20,
+            total: 100,
+            showQuickJumper: false,
+          }}
+        />
+      </ConfigProvider>,
+    )
+    expect(document.querySelector('.ant-pagination-options-quick-jumper input')).toBeNull()
   })
 })

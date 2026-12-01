@@ -18,6 +18,7 @@ import {
 } from '../../api/apiAssets'
 import { ApiError } from '../../api/client'
 import QueryErrorAlert from '../../components/QueryErrorAlert'
+import { normalizeTablePagination } from '../../utils/tablePagination'
 
 interface Props {
   open: boolean
@@ -217,7 +218,7 @@ export default function CleanupNoiseModal({
         columns={columns}
         dataSource={preview?.items ?? []}
         scroll={{ y: 320 }}
-        pagination={{ pageSize: 10, showSizeChanger: false }}
+        pagination={normalizeTablePagination({ pageSize: 10, showSizeChanger: false })}
         locale={{ emptyText: '未发现符合清理条件的存量静态资源或非 API 噪声' }}
       />
     </Modal>
