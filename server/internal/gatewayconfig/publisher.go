@@ -2194,6 +2194,7 @@ func stripAPIGuardSections(g *GuardConfig) *GuardConfig {
 	cp.APIMaxBatchSize = 0
 	cp.APIMaskRules = nil
 	cp.APIMaskCrypto = nil
+	cp.APISensitiveSampleSeal = nil
 	cp.APIIdentityBlocks = nil
 	cp.APISensitiveValueRules = nil
 	cp.APIRoleBaselines = nil

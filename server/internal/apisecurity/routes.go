@@ -110,6 +110,10 @@ func RegisterRoutes(mux *http.ServeMux, authz func(http.Handler) http.Handler, h
 	// 敏感字段识别结果批量删除（权限与敏感数据类型/脱敏规则同一管理点 api_data.manage）
 	mux.Handle("POST /api/v1/api-security/sensitive-fields/batch-delete",
 		authz(middleware.RequirePermission("api_data.manage")(http.HandlerFunc(h.DeleteSensitiveFields))))
+	// 敏感字段单条按需揭秘（POST 强制走认证+CSRF；Handler 内显式校验 api_data.raw_sample.read+api_runtime.read
+	// 以便越权拒绝同样写入操作审计）
+	mux.Handle("POST /api/v1/api-security/sensitive-fields/{id}/reveal",
+		authz(http.HandlerFunc(h.RevealSensitiveFieldSample)))
 	// 模型成熟度状态机总览（三微模型框架 §四第 10 项，真实表计数推导，只读）
 	mux.Handle("GET /api/v1/api-security/model-maturity",
 		authz(middleware.RequirePermission("api_runtime.read")(http.HandlerFunc(h.ModelMaturity))))

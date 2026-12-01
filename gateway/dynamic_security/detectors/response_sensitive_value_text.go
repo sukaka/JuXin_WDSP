@@ -10,6 +10,7 @@ import (
 
 	dsctx "github.com/jiuzhang-waf/gateway/dynamic_security/context"
 	"github.com/jiuzhang-waf/gateway/dynamic_security/response"
+	"github.com/jiuzhang-waf/gateway/dynamic_security/sampleseal"
 )
 
 const maxResponseBodyXMLPathLen = 512
@@ -19,8 +20,13 @@ type ResponseBodyValueScanner struct {
 	scanner responseSensitiveValueScanner
 }
 
-// NewResponseBodyValueScanner 构造响应值扫描器；同一实例可跨多个 SSE 事件累计预算。
+// NewResponseBodyValueScanner 构造响应值扫描器（无密封器兼容入口）；同一实例可跨多个 SSE 事件累计预算。
 func NewResponseBodyValueScanner(ctx *dsctx.RequestContext, rules []CompiledSensitiveValueRule, limits dsctx.ParseLimits) *ResponseBodyValueScanner {
+	return NewResponseBodyValueScannerWithSealer(ctx, rules, limits, nil)
+}
+
+// NewResponseBodyValueScannerWithSealer 构造带可选样本密封器的响应值扫描器；sealer 为 nil 时保持原 6 键证据契约。
+func NewResponseBodyValueScannerWithSealer(ctx *dsctx.RequestContext, rules []CompiledSensitiveValueRule, limits dsctx.ParseLimits, sealer *sampleseal.Sealer) *ResponseBodyValueScanner {
 	defaults := dsctx.DefaultParseLimits()
 	if limits.MaxJSONDepth <= 0 {
 		limits.MaxJSONDepth = defaults.MaxJSONDepth
@@ -31,7 +37,7 @@ func NewResponseBodyValueScanner(ctx *dsctx.RequestContext, rules []CompiledSens
 	if limits.MaxFieldCount <= 0 {
 		limits.MaxFieldCount = defaults.MaxFieldCount
 	}
-	return &ResponseBodyValueScanner{scanner: responseSensitiveValueScanner{ctx: ctx, rules: rules, limits: limits}}
+	return &ResponseBodyValueScanner{scanner: responseSensitiveValueScanner{ctx: ctx, rules: rules, limits: limits, sealer: sealer}}
 }
 
 func (s *ResponseBodyValueScanner) ScanJSON(body []byte, prefix string) string {

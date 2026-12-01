@@ -323,6 +323,12 @@ func (g *Guard) Provision(ctx caddy.Context) error {
 		}
 		g.apiMaskRules = rules
 		g.apiMaskCrypto = crypto
+		// 敏感数据样本非对称密封公钥装配（仅含公钥无私钥；nil = 降级不产 sealed_sample；非法拒绝加载）
+		sampleSealer, err := compileAPISensitiveSampleSealer(g.APISensitiveSampleSeal)
+		if err != nil {
+			return err
+		}
+		g.apiSensitiveSampleSealer = sampleSealer
 		// 值级敏感检测规则预编译（RE2；非法规则拒绝加载并说明，不静默吞错）
 		if _, err := detectors.CompileSensitiveValueRules(g.APISensitiveValueRules); err != nil {
 			return fmt.Errorf("api_sensitive_value_rules: %w", err)
@@ -435,6 +441,7 @@ func (g *Guard) Provision(ctx caddy.Context) error {
 			zap.Int("known_endpoints", len(g.APIKnownEndpoints)),
 			zap.Int("admission_policies", len(g.apiAdmission)),
 			zap.Int("mask_rules", len(g.APIMaskRules)),
+			zap.Bool("sensitive_sample_seal", g.apiSensitiveSampleSealer != nil),
 			zap.Int("sensitive_value_rules", len(g.APISensitiveValueRules)),
 			zap.Int("role_baselines", len(g.APIRoleBaselines)),
 			zap.Int("field_permissions", len(g.APIFieldPermissions)),
@@ -713,6 +720,9 @@ func (g *Guard) Validate() error {
 			return err
 		}
 		if _, err := compileAPIMaskCrypto(g.APIMaskCrypto, rules); err != nil {
+			return err
+		}
+		if _, err := compileAPISensitiveSampleSealer(g.APISensitiveSampleSeal); err != nil {
 			return err
 		}
 		if _, err := detectors.CompileSensitiveValueRules(g.APISensitiveValueRules); err != nil {

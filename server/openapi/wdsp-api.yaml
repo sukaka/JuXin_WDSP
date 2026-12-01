@@ -15389,6 +15389,7 @@ components:
           type: string
           enum:
           - AUTO
+          - RUNTIME
           - MANUAL
           description: 识别来源
         occurrence_count:
@@ -15407,16 +15408,74 @@ components:
         source_detail:
           type: object
           nullable: true
-          description: 最近一次命中摘要（location / rule_id / event_id / data_type / masked_sample）
+          description: 最近一次命中摘要（location / rule_id / event_id / data_type / masked_sample / value_shape；不含密文与明文）
         masked_sample:
           type: string
-          description: 最新 1 条网关内存脱敏后的值级样本（如 138****8000；凭据类固定 ******；空串表示仅字段名识别）
+          description: 最新 1 条网关内存脱敏后的样本（如 138****8000；凭据类固定 ******；空串表示无标量值/仅字段名识别）
+        has_raw_sample:
+          type: boolean
+          description: 是否存在可供授权管理员按需解密查看的加密原始样本（列表绝不返回明文或密文）
         created_at:
           type: string
           format: date-time
         updated_at:
           type: string
           format: date-time
+    ApiSecSensitiveFieldRevealResponse:
+      type: object
+      description: 单条敏感字段未脱敏原始样本揭秘响应
+      required:
+      - id
+      - endpoint_id
+      - endpoint_key
+      - direction
+      - structured_path
+      - data_type
+      - masked_sample
+      - raw_sample
+      - truncated
+      - revealed_at
+      - audit_recorded
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: 敏感字段记录 ID
+        endpoint_id:
+          type: string
+          format: uuid
+          description: 接口 ID
+        endpoint_key:
+          type: string
+          description: 接口键（METHOD PATH）
+        direction:
+          type: string
+          enum:
+          - REQUEST
+          - RESPONSE
+          description: 报文方向
+        structured_path:
+          type: string
+          description: 结构化字段路径
+        data_type:
+          type: string
+          description: 敏感数据类型
+        masked_sample:
+          type: string
+          description: 对应脱敏样本
+        raw_sample:
+          type: string
+          description: 解密后的未脱敏原始样本（单条按需返回，不缓存）
+        truncated:
+          type: boolean
+          description: 原始样本在网关采集封装时是否因长度上限被截断
+        revealed_at:
+          type: string
+          format: date-time
+          description: 本次揭秘时间（RFC3339）
+        audit_recorded:
+          type: boolean
+          description: 操作审计是否已记录
     ApiSecSensitiveFieldListResponse:
       type: object
       description: 敏感字段分页响应（统一分页结构）
@@ -52855,6 +52914,51 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+    x-source: 07-api-security.yaml
+  /api-security/sensitive-fields/{id}/reveal:
+    post:
+      operationId: apiSecSensitiveFieldReveal
+      tags:
+      - api-security
+      summary: 单条按需查看敏感字段未脱敏原始样本
+      description: '按 ID 解密并返回单条敏感字段的最新非对称密封原始样本（由网关使用管理面公钥封装，私钥仅管理面持有）。 仅支持单条按需揭秘，响应强制 `Cache-Control: no-store`、`Pragma:
+        no-cache`。 所有调用结果（含成功、越权拒绝、记录不存在、无密文样本、密钥不可用、解密失败）均强制记录详细操作审计， 审计日志绝不记录原始明文、密文或私钥。权限：`api_data.raw_sample.read`（且需
+        `api_runtime.read`）'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: 敏感字段记录 ID
+      responses:
+        '200':
+          description: 单条未脱敏原始样本（已记录高危/严重操作审计）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiSecSensitiveFieldRevealResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          description: 密文格式无效、AAD 上下文不匹配或密钥已轮换导致解密失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     x-source: 07-api-security.yaml
   /api-security/model-maturity:
     get:

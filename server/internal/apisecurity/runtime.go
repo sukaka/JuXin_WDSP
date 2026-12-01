@@ -2,6 +2,7 @@
 package apisecurity
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -666,9 +667,39 @@ FROM api_runtime_events`+cond+fmt.Sprintf(" ORDER BY occurred_at DESC LIMIT $%d 
 		if len(fdRaw) > 0 {
 			ev.FinalDecision = json.RawMessage(fdRaw)
 		}
+		ev.Details = stripSealedSampleFromDetails(ev.Details)
 		out = append(out, ev)
 	}
 	return out, total, rows.Err()
+}
+
+// stripSealedSampleFromDetails 在对外返回运行事件 details_json 前剥离所有 evidence.sealed_sample，
+// 防止密封密文泄露到仅需 api_runtime.read 的普通事件列表。非数组或无该键时零拷贝原样返回。
+func stripSealedSampleFromDetails(raw []byte) json.RawMessage {
+	if len(raw) == 0 || !bytes.Contains(raw, []byte("sealed_sample")) {
+		return json.RawMessage(raw)
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return json.RawMessage(raw)
+	}
+	changed := false
+	for _, item := range items {
+		if ev, ok := item["evidence"].(map[string]any); ok {
+			if _, exists := ev["sealed_sample"]; exists {
+				delete(ev, "sealed_sample")
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return json.RawMessage(raw)
+	}
+	cleaned, err := json.Marshal(items)
+	if err != nil {
+		return json.RawMessage(raw)
+	}
+	return json.RawMessage(cleaned)
 }
 
 // ---------- W10-SEC 态势访问维度：访问来源与访问目标排名（任务书 §6.4/§6.5 残余） ----------

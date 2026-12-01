@@ -135,7 +135,7 @@ func findingSubject(rec *Record) (subjectType, subjectID string) {
 
 // safeEvidenceKeys 证据白名单键：字段名/参数名/粗类型词表/约束名等元信息
 // （与 violations.go 的 expected/observed 映射同一纪律）。白名单外的键只保留
-// 键名（keys 列表），值一律丢弃——参数原始值永不落库。
+// 键名（keys 列表），值一律丢弃——参数原始值与 sealed_sample 密文均永不落库。
 var safeEvidenceKeys = map[string]bool{
 	"field": true, "param": true, "name": true, "type": true,
 	"want": true, "got": true, "constraint": true, "location": true,

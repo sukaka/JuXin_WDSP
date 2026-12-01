@@ -66,8 +66,9 @@ type Provider struct {
 	// nil 时不下发运行时键，网关内置默认值兜底）
 	runtimeSettingsLoader GatewayRuntimeSettingsLoader
 	// 响应脱敏规则读取（api_masking_rules 表，迁移 000040；nil 或查询失败时 Warn 跳过）
-	maskRules  MaskRuleLister
-	maskCrypto MaskCryptoLoader
+	maskRules           MaskRuleLister
+	maskCrypto          MaskCryptoLoader
+	sensitiveSampleSeal SensitiveSampleSealLoader
 	// 值级敏感检测规则读取（api_sensitive_data_types 表，迁移 000040；nil 或查询失败时 Warn 跳过）
 	sensitiveValueRules SensitiveValueRuleLister
 	// 角色功能级基线读取（api_role_baselines 表 confirmed 行，迁移 000043；nil 或查询失败时 Warn 跳过）
@@ -616,6 +617,10 @@ func (p *Provider) BuildGuardConfig(ctx context.Context) (*gatewayconfig.GuardCo
 			return nil, loaderErr
 		}
 		cfg.APIMaskCrypto, loaderErr = p.loadAPIMaskCrypto(ctx, cfg.APIMaskRules)
+		if loaderErr != nil {
+			return nil, loaderErr
+		}
+		cfg.APISensitiveSampleSeal, loaderErr = p.loadAPISensitiveSampleSeal(ctx, true)
 		if loaderErr != nil {
 			return nil, loaderErr
 		}
@@ -1216,6 +1221,15 @@ func (p *Provider) replayRuntimeSecrets(ctx context.Context, cfg *gatewayconfig.
 		return err
 	}
 	cfg.APIMaskCrypto = maskCrypto
+	if p.sensitiveSampleSeal != nil {
+		sampleSeal, err := p.loadAPISensitiveSampleSeal(ctx, false)
+		if err != nil {
+			return err
+		}
+		if sampleSeal != nil {
+			cfg.APISensitiveSampleSeal = sampleSeal
+		}
+	}
 	identityBlocks, err := p.loadAPIIdentityBlocks(ctx)
 	if err != nil {
 		return err

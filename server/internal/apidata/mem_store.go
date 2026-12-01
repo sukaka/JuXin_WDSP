@@ -26,6 +26,7 @@ type sensitiveFieldRow struct {
 	OccurrenceCount int
 	SourceDetail    json.RawMessage
 	MaskedSample    string
+	SealedSample    string
 }
 
 // memRuntimeEvent 内存运行时事件（api_runtime_events 镜像，仅保留 sweep/overview 所需列）。
@@ -585,6 +586,9 @@ func (m *MemStore) SweepOnce(_ context.Context) (*SweepResult, error) {
 			if h.MaskedSample != "" {
 				detailMap["masked_sample"] = h.MaskedSample
 			}
+			if h.ValueShape != "" {
+				detailMap["value_shape"] = h.ValueShape
+			}
 			sourceDetail, err := json.Marshal(detailMap)
 			if err != nil {
 				return nil, err
@@ -602,6 +606,7 @@ func (m *MemStore) SweepOnce(_ context.Context) (*SweepResult, error) {
 					LastSeen:        ev.occurredAt,
 					OccurrenceCount: 1, // 与列 DEFAULT 1 的插入语义一致
 					MaskedSample:    h.MaskedSample,
+					SealedSample:    h.SealedSample,
 				}
 				m.fields[key] = row
 			} else {
@@ -619,9 +624,12 @@ func (m *MemStore) SweepOnce(_ context.Context) (*SweepResult, error) {
 				if h.Confidence > row.Confidence {
 					row.Confidence = h.Confidence
 				}
-				// 与 SQL CASE 一致：保留最新 1 条非空脱敏样本，后续字段名命中不覆盖
+				// 与 SQL CASE 一致：保留最新 1 条非空脱敏样本与密文样本，后续无值命中不覆盖
 				if h.MaskedSample != "" {
 					row.MaskedSample = h.MaskedSample
+				}
+				if h.SealedSample != "" {
+					row.SealedSample = h.SealedSample
 				}
 			}
 			row.SourceDetail = sourceDetail

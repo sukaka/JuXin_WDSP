@@ -87,6 +87,7 @@ func TestIsSensitiveSetting(t *testing.T) {
 		{"gateway_runtime", "identity_salt", false, true},
 		{"gateway_runtime", "tls_session_ticket_key", false, true},
 		{"gateway_runtime", "api_file_signature_key", false, true},
+		{"gateway_runtime", "api_sensitive_sample_keyring", false, true},
 		{"api_scan", "signing_key", false, true},
 		{"apm_agent", "ca_material", false, true},
 		{"traffic_agent_ca", "ca_material", false, true},

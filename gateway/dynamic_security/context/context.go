@@ -53,6 +53,9 @@ type ParseLimits struct {
 	// RetainFormScalarValues 为 true 时表单解析额外留存标量值（截断 256 字符，
 	// 仅请求内存活，供值级敏感检测取值；默认 false 零行为变化）
 	RetainFormScalarValues bool
+	// RetainXMLScalarValues 为 true 时 XML 解析额外留存元素文本标量值（截断 256 字符，
+	// 受 MaxFieldCount 约束，仅请求内存活，供敏感字段脱敏与密封取值；默认 false 零行为变化）
+	RetainXMLScalarValues bool
 	// MaxGRPCFrameBytes gRPC 单帧声明长度上限（P2-05 帧结构校验；≤0 由
 	// DefaultGRPCMaxFrameBytes 兜底，发布通道经 api_grpc_max_frame_bytes 下发覆盖）
 	MaxGRPCFrameBytes int

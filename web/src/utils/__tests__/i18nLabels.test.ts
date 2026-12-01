@@ -147,6 +147,11 @@ describe('i18nLabels 核心词表完整性', () => {
     expect(formatAuditObjectType('backup_job')).toBe('备份任务')
     expect(formatAuditModule('')).toBe('-')
     expect(formatAuditAction('CUSTOM_UNKNOWN_ACTION')).toBe('CUSTOM_UNKNOWN_ACTION')
+    expect(AUDIT_ACTION_LABELS.reveal_raw_sample).toBe('查看未脱敏样本')
+    expect(formatAuditAction('reveal_raw_sample')).toBe('查看未脱敏样本')
+    expect(AUDIT_OBJECT_TYPE_LABELS.api_sensitive_field).toBe('敏感字段')
+    expect(formatAuditObjectType('api_sensitive_field')).toBe('敏感字段')
+    expect(PERMISSION_CODE_LABELS['api_data.raw_sample.read']).toBe('查看敏感数据原文')
   })
 
   it('环境、源站错误码、发布失败码与决策原因码完整', () => {

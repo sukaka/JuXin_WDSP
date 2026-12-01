@@ -16,6 +16,7 @@ func TestSyslogSeverityHint(t *testing.T) {
 		{"delete_template", "warning"},
 		{"disable", "warning"},
 		{"DISABLE", "warning"},
+		{"reveal_raw_sample", "warning"},
 		{"create", ""},
 		{"update", ""},
 		{"enable", ""},

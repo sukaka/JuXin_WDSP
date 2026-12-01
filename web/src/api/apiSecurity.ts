@@ -531,12 +531,29 @@ export interface ApiSensitiveField {
   occurrence_count: number
   first_seen?: string | null
   last_seen?: string | null
-  /** 最近一次命中摘要 { location, rule_id, event_id, data_type, masked_sample? } */
+  /** 最近一次命中摘要 { location, rule_id, event_id, data_type, masked_sample?, value_shape? } */
   source_detail?: Record<string, string> | null
-  /** 最新 1 条网关内存脱敏后的值级样本（如 138****8000；空串表示仅字段名识别） */
+  /** 最新 1 条网关内存脱敏后的样本（如 138****8000 / ******；空串表示未捕获到标量值） */
   masked_sample?: string
+  /** 是否已捕获可揭秘的加密原始样本（仅标示存在性，列表接口永不返回密文或明文） */
+  has_raw_sample?: boolean
   created_at: string
   updated_at: string
+}
+
+/** 单条敏感字段未脱敏样本揭秘结果（POST /api-security/sensitive-fields/{id}/reveal） */
+export interface ApiSensitiveFieldRevealResult {
+  id: string
+  endpoint_id: string
+  endpoint_key: string
+  direction: string
+  structured_path: string
+  data_type: string
+  masked_sample: string
+  raw_sample: string
+  truncated: boolean
+  revealed_at: string
+  audit_recorded: boolean
 }
 
 export const apiSensitiveFieldsApi = {
@@ -555,6 +572,14 @@ export const apiSensitiveFieldsApi = {
     )
     return { ...data, items: data.items ?? [] }
   },
+  /** 单条按需查看未脱敏原始样本（权限 api_data.raw_sample.read；服务端强制写入高危操作审计） */
+  revealRawSample: (id: string) =>
+    request<ApiSensitiveFieldRevealResult>(
+      `/api-security/sensitive-fields/${id}/reveal`,
+      {
+        method: 'POST',
+      },
+    ),
   batchDelete: (ids: string[]) =>
     request<{ message: string; deleted: number }>(
       `/api-security/sensitive-fields/batch-delete`,

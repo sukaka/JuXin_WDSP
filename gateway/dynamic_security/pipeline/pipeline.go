@@ -23,6 +23,7 @@ import (
 	"github.com/jiuzhang-waf/gateway/dynamic_security/normalizer"
 	"github.com/jiuzhang-waf/gateway/dynamic_security/parser"
 	"github.com/jiuzhang-waf/gateway/dynamic_security/parser/mcprpc"
+	"github.com/jiuzhang-waf/gateway/dynamic_security/sampleseal"
 )
 
 // Config 管线配置。
@@ -61,6 +62,8 @@ type Config struct {
 	// SensitiveValueRules 值级敏感检测规则（发布通道下发 api_sensitive_value_rules；
 	// nil 时值级检测与 HEADER/PATH 位置扩展关闭，行为与历史版本一致；编译失败返回错误）
 	SensitiveValueRules []detectors.SensitiveValueRule
+	// SensitiveSampleSealer 可选敏感样本公钥密封器（仅含管理面公钥，nil 时不产出 sealed_sample）
+	SensitiveSampleSealer *sampleseal.Sealer
 	// IdentitySalt 身份/来源指纹 HMAC 盐（空 = 未加盐，以固定域分隔前缀代替）
 	IdentitySalt string
 	// CredentialIPSpreadLimit 同凭据滑窗 distinct IP 阈值（≤0 用 detectors.DefaultCredentialIPSpreadLimit）
@@ -219,13 +222,11 @@ func Process(r *http.Request, cfg Config, externalMatches []dsctx.DetectorMatch)
 	if cfg.GRPCMaxFrameBytes > 0 {
 		limits.MaxGRPCFrameBytes = cfg.GRPCMaxFrameBytes
 	}
-	// 参数约束检测与值观测均需要 BODY 标量值（截断留存，仅请求内存活；不入事件明文）
-	// API 动态防护开启时统一保留，供 CollectParamObservations 与 CheckParamConstraints 使用。
+	// 参数约束检测、值观测与敏感样本脱敏/密封均需要请求体标量值（截断 256，仅请求内存活；不入事件明文）
+	// API 动态防护开启时统一保留 JSON/Form/XML 标量值。
 	limits.RetainJSONScalarValues = true
-	// 值级敏感检测需要 FORM 标量值留存（仅配置了值级规则时开启，无规则零变化）
-	if len(cfg.SensitiveValueRules) > 0 {
-		limits.RetainFormScalarValues = true
-	}
+	limits.RetainFormScalarValues = true
+	limits.RetainXMLScalarValues = true
 	reqID := ""
 	if r != nil {
 		reqID = r.Header.Get("X-Request-Id")
@@ -466,7 +467,7 @@ func Process(r *http.Request, cfg Config, externalMatches []dsctx.DetectorMatch)
 			}
 			valueRules = vr
 		}
-		detectors.CheckSensitiveData(ctx, parsed, patterns, valueRules)
+		detectors.CheckSensitiveDataWithSealer(ctx, parsed, patterns, valueRules, cfg.SensitiveSampleSealer)
 		// WP1-A：凭据传输弱点（URL 明文密码与敏感 Cookie 名），请求值只用于内存判定，不落事件
 		detectors.CheckCredentialTransport(ctx, r, parsed, mode)
 		// MCP 内容级检测（W12-GW / P2-04 续，任务书 §154）：method 词表核对 +

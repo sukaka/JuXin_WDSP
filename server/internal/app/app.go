@@ -659,6 +659,10 @@ func newWithVendorKeys(cfg *config.Config, db *pgxpool.Pool, c *cache.Client, ve
 			// 响应脱敏规则（api_masking_rules 表）随发布下发；表缺失/失败时发布侧 Warn 跳过
 			guardProvider.SetMaskRuleLister(guardconfig.NewMaskRuleStore(db))
 			guardProvider.SetMaskCryptoLoader(guardconfig.NewMaskCryptoLoader(settingsSvc.GetString, encSvc.Decrypt))
+			if encSvc != nil {
+				guardProvider.SetSensitiveSampleSealLoader(guardconfig.NewSensitiveSampleSealLoader(
+					settingsSvc.GetString, settingsSvc.CreateStringIfAbsentOrEmpty, encSvc.Encrypt, encSvc.Decrypt))
+			}
 			// 授权基线（api_role_baselines confirmed 行 / api_field_permissions 行）随发布下发；表缺失/失败时 Warn 跳过
 			guardProvider.SetRoleBaselineLister(guardconfig.NewRoleBaselineStore(db))
 			guardProvider.SetFieldPermissionLister(guardconfig.NewFieldPermissionStore(db))
@@ -1999,6 +2003,10 @@ func newWithVendorKeys(cfg *config.Config, db *pgxpool.Pool, c *cache.Client, ve
 		apiModelHandler := apimodels.NewHandler(apiModelStore, auditSvc)
 		apimodels.RegisterRoutes(mux, authz, apiModelHandler)
 		apiSecurityHandler := apisecurity.NewHandler(apisecurity.NewStore(db), auditSvc)
+		if encSvc != nil {
+			apiSecurityHandler.SetSensitiveSampleOpener(apisecurity.NewSampleKeyring(
+				settingsSvc.GetString, settingsSvc.CreateStringIfAbsentOrEmpty, encSvc.Encrypt, encSvc.Decrypt))
+		}
 		// 后端微服务真实 RPC / 服务间调用图谱：汇聚 ClickHouse（OTel + 数据流）与 PG（流量 Agent gRPC）
 		apiSecurityHandler.SetServiceRPCGraphReader(apisecurity.NewServiceRPCGraphReader(db, chManager.ResolveQuerier))
 		// 策略接口：产品设置 + settings 覆盖 + 发布通道（publisher 不可用时发布接口返回 503）

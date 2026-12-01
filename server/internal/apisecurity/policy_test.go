@@ -120,6 +120,7 @@ func TestPolicyRoutesPermission(t *testing.T) {
 		{http.MethodPost, "/api/v1/api-security/policy/publish"},
 		{http.MethodGet, "/api/v1/api-security/sensitive-fields"},
 		{http.MethodPost, "/api/v1/api-security/sensitive-fields/batch-delete"},
+		{http.MethodPost, "/api/v1/api-security/sensitive-fields/00000000-0000-0000-0000-000000000001/reveal"},
 	}
 	muxNoAuth := http.NewServeMux()
 	RegisterRoutes(muxNoAuth, func(next http.Handler) http.Handler { return next }, h)

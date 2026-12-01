@@ -93,6 +93,7 @@ export function formatPermissionModule(mod: string): string {
 
 /** 细粒度权限码中文补充词表（用于权限说明、按钮提示及角色展示兜底） */
 export const PERMISSION_CODE_LABELS: Record<string, string> = {
+  'api_data.raw_sample.read': '查看敏感数据原文',
   'waf_rules.read': '查看防护规则与规则包',
   'waf_rules.sync': '重建本地规则索引（同步 CRS 规则）',
   'waf_rules.pack.manage': '离线规则包更新管理',
@@ -188,6 +189,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   read: '查看',
   READ: '查看',
   read_evidence: '查看证据',
+  reveal_raw_sample: '查看未脱敏样本',
   write: '写入',
   WRITE: '写入',
   enable: '启用',
@@ -363,6 +365,7 @@ export const AUDIT_OBJECT_TYPE_LABELS: Record<string, string> = {
   api_object_relation: '对象授权关系',
   api_scan: 'API 扫描任务',
   api_scan_job: 'API 扫描任务',
+  api_sensitive_field: '敏感字段',
   api_weakness: 'API 弱点',
   apm_diagnostic_session: 'APM 深度诊断会话',
   apm_diagnostics: 'APM 诊断总控',

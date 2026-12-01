@@ -89,8 +89,11 @@ type Parsed struct {
 	FormFields   map[string]string // urlencoded 表单字段名 -> type: string|number|bool
 	// FormValues 可选表单标量值留存（字段名 -> 截断 256 的值；仅当 ParseLimits.RetainFormScalarValues
 	// 为 true 时填充，值只在请求内存活，供值级敏感检测取值，禁止写入事件/日志）
-	FormValues     map[string]string
-	XMLFields      map[string]string // XML 元素路径 -> 叶子类型: string|number|bool
+	FormValues map[string]string
+	XMLFields  map[string]string // XML 元素路径 -> 叶子类型: string|number|bool
+	// XMLValues 可选 XML 标量值留存（元素路径 -> 截断 256 的文本值；仅当 ParseLimits.RetainXMLScalarValues
+	// 为 true 时填充，受 MaxFieldCount 约束，值只在请求内存活，禁止写入事件/日志）
+	XMLValues map[string]string
 	MultipartParts []PartMeta        // multipart part 元数据（按出现顺序；文件前缀有界留存供签名检测）
 	HasFiles       bool              // multipart 中含文件 part
 	// GraphQL 识别（application/graphql 原始查询，或 /graphql 路径 + JSON body 含 query 字段）
@@ -164,6 +167,7 @@ func ParseRequest(r *http.Request, ctx *dsctx.RequestContext) (*Parsed, error) {
 		FormFields:     map[string]string{},
 		FormValues:     map[string]string{},
 		XMLFields:      map[string]string{},
+		XMLValues:      map[string]string{},
 		ContentType:    r.Header.Get("Content-Type"),
 	}
 	// Query（独立配额：query 键数不消耗 Body 侧 FieldCount 预算——

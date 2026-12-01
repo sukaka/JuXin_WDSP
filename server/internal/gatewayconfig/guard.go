@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jiuzhang-waf/gateway/dynamic_security/gqlast"
+	"github.com/jiuzhang-waf/gateway/dynamic_security/sampleseal"
 	"github.com/jiuzhang-waf/server/internal/applications"
 )
 
@@ -1163,6 +1164,9 @@ type GuardConfig struct {
 	APIScanVerification *GuardScanVerification `json:"api_scan_verification,omitempty"`
 	// APIMaskCrypto ENCRYPT/MAP 密钥；快照脱敏并在回滚时按当前设置重放。
 	APIMaskCrypto *GuardMaskCrypto `json:"api_mask_crypto,omitempty"`
+	// APISensitiveSampleSeal 敏感数据样本非对称密封公钥（仅含 kid + P-256 公钥，无私钥材料；
+	// 不参与 api_policy_version 版本戳计算，未配置时不下发，网关降级不密封）。
+	APISensitiveSampleSeal *sampleseal.PublicKeyConfig `json:"api_sensitive_sample_seal,omitempty"`
 	// APIResponseBaselines 响应结构基线（api_response_schemas 表 sample_count≥20 学习行；
 	// 表由迁移 000018/000051 建立，表缺失/查询失败时发布侧 Warn 跳过不下发；
 	// 不下发时网关响应偏离检测零行为，与历史版本一致）
@@ -1689,6 +1693,9 @@ func buildGuardHandler(g *GuardConfig, app AppData, publicPort int) mapT {
 		}
 		if g.APIMaskCrypto != nil && g.APIMaskCrypto.KeyHex != "" {
 			h["api_mask_crypto"] = g.APIMaskCrypto
+		}
+		if g.APISensitiveSampleSeal != nil && g.APISensitiveSampleSeal.KID != "" && g.APISensitiveSampleSeal.PublicKeyB64 != "" {
+			h["api_sensitive_sample_seal"] = g.APISensitiveSampleSeal
 		}
 		// 响应结构基线（api_response_schemas 表达阈值学习行；仅 WDSP 开启且非空时注入）
 		if len(g.APIResponseBaselines) > 0 {

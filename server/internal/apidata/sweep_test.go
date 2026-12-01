@@ -4,8 +4,11 @@ package apidata
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jiuzhang-waf/gateway/dynamic_security/sampleseal"
 )
 
 // sensitiveDetails 构造运行时事件检测明细（镜像 dsctx.DetectorMatch JSON 形状）。
@@ -466,5 +469,166 @@ func TestSweepOnceIgnoresPathFieldNoiseButKeepsPathValueHit(t *testing.T) {
 	rows := store.fieldRows()
 	if len(rows) != 1 || rows[0].StructuredPath != "path.{id}" || rows[0].MaskedSample != "138****8000" {
 		t.Fatalf("unexpected field rows: %+v", rows)
+	}
+}
+
+// TestSweepOnceSealedSampleAndValueShape 验证：
+//  1. 合法 seal_v1 密文写入独立列 SealedSample 且能被对应私钥按 (direction, structured_path) 还原；
+//  2. sealed_sample 与原始明文绝不写入 source_detail；
+//  3. value_shape 仅放行受控枚举（empty/null/object/array/redacted）写入 source_detail，非法文本丢弃；
+//  4. 非法密文或裸 value 键绝不被抄录进 sealed_sample/masked_sample；
+//  5. 后续无值字段名命中不清空已有 masked_sample 与 sealed_sample。
+func TestSweepOnceSealedSampleAndValueShape(t *testing.T) {
+	kp, err := sampleseal.GenerateKeyPair("")
+	if err != nil {
+		t.Fatalf("GenerateKeyPair: %v", err)
+	}
+	sealer, err := sampleseal.NewSealer(kp.KID, kp.PublicKeyB64)
+	if err != nil {
+		t.Fatalf("NewSealer: %v", err)
+	}
+	rawPwd := "P@ssw0rd!2026#Secret"
+	sealedPwd, err := sealer.Seal(rawPwd, "REQUEST", sampleseal.CanonicalStructuredPath("json", "password"))
+	if err != nil {
+		t.Fatalf("Seal pwd: %v", err)
+	}
+	rawPhone := "13800138000"
+	sealedPhone, err := sealer.Seal(rawPhone, "RESPONSE", sampleseal.CanonicalStructuredPath("response_body", "user.phone"))
+	if err != nil {
+		t.Fatalf("Seal phone: %v", err)
+	}
+
+	store := NewMemStore()
+	ctx := context.Background()
+	epKey := "POST /v1/auth/login"
+	store.addEndpoint(epKey)
+	base := time.Now().UTC().Add(-time.Hour)
+
+	store.addRuntimeEvent(epKey, base, sensitiveDetails(t, []map[string]any{
+		{
+			"detector":   "sensitive_data",
+			"rule_id":    "sensitive.field",
+			"confidence": 0.8,
+			"evidence": map[string]string{
+				"field":         "password",
+				"data_type":     "credential",
+				"location":      "json",
+				"direction":     "REQUEST",
+				"masked_sample": "******",
+				"sealed_sample": sealedPwd,
+			},
+		},
+		{
+			"detector":   "sensitive_data",
+			"rule_id":    "sensitive.response_value",
+			"confidence": 1.0,
+			"evidence": map[string]string{
+				"field":         "user.phone",
+				"data_type":     "phone",
+				"location":      "response_body",
+				"direction":     "RESPONSE",
+				"masked_sample": "138****8000",
+				"sealed_sample": sealedPhone,
+			},
+		},
+		{
+			"detector": "sensitive_data",
+			"rule_id":  "sensitive.field",
+			"evidence": map[string]string{
+				"field":         "profile.secret",
+				"data_type":     "credential",
+				"location":      "json",
+				"direction":     "REQUEST",
+				"value_shape":   "object",
+				"sealed_sample": "not-a-valid-seal-plaintext-secret",
+				"value":         "must-never-be-copied",
+			},
+		},
+		{
+			"detector": "sensitive_data",
+			"rule_id":  "sensitive.field",
+			"evidence": map[string]string{
+				"field":       "extra.token",
+				"data_type":   "token",
+				"location":    "header",
+				"direction":   "REQUEST",
+				"value_shape": "arbitrary-untrusted-shape",
+			},
+		},
+	}))
+
+	if _, err := store.SweepOnce(ctx); err != nil {
+		t.Fatalf("sweep1: %v", err)
+	}
+	byPath := map[string]sensitiveFieldRow{}
+	for _, r := range store.fieldRows() {
+		byPath[r.StructuredPath] = r
+		// 铁律：source_detail 绝不含 sealed_sample 或明文
+		sd := string(r.SourceDetail)
+		if strings.Contains(sd, "sealed_sample") || strings.Contains(sd, sealedPwd) ||
+			strings.Contains(sd, sealedPhone) || strings.Contains(sd, rawPwd) || strings.Contains(sd, rawPhone) {
+			t.Fatalf("source_detail leaked sealed/raw sample for %s: %s", r.StructuredPath, sd)
+		}
+	}
+
+	pwdRow := byPath["json.password"]
+	if pwdRow.MaskedSample != "******" || pwdRow.SealedSample != sealedPwd {
+		t.Fatalf("json.password unexpected samples: masked=%q sealed_eq=%v", pwdRow.MaskedSample, pwdRow.SealedSample == sealedPwd)
+	}
+	openedPwd, err := sampleseal.Open(pwdRow.SealedSample, kp.PrivateKeyB64, pwdRow.Direction, pwdRow.StructuredPath)
+	if err != nil || openedPwd.Value != rawPwd || openedPwd.Truncated {
+		t.Fatalf("open json.password = %+v err=%v", openedPwd, err)
+	}
+
+	phoneRow := byPath["response_body.user.phone"]
+	openedPhone, err := sampleseal.Open(phoneRow.SealedSample, kp.PrivateKeyB64, phoneRow.Direction, phoneRow.StructuredPath)
+	if err != nil || openedPhone.Value != rawPhone {
+		t.Fatalf("open response_body.user.phone = %+v err=%v", openedPhone, err)
+	}
+
+	objRow := byPath["json.profile.secret"]
+	if objRow.SealedSample != "" || objRow.MaskedSample != "" {
+		t.Fatalf("malformed sealed_sample / raw value must be ignored: %+v", objRow)
+	}
+	var objDetail map[string]string
+	if err := json.Unmarshal(objRow.SourceDetail, &objDetail); err != nil {
+		t.Fatalf("unmarshal source_detail: %v", err)
+	}
+	if objDetail["value_shape"] != "object" {
+		t.Fatalf("value_shape = %q, want object", objDetail["value_shape"])
+	}
+
+	extraRow := byPath["header.extra.token"]
+	var extraDetail map[string]string
+	if err := json.Unmarshal(extraRow.SourceDetail, &extraDetail); err != nil {
+		t.Fatalf("unmarshal extra source_detail: %v", err)
+	}
+	if _, exists := extraDetail["value_shape"]; exists {
+		t.Fatalf("untrusted value_shape must be dropped: %+v", extraDetail)
+	}
+
+	// 后续无值字段名命中：不得清空既有 masked_sample 与 sealed_sample
+	store.addRuntimeEvent(epKey, base.Add(time.Minute), sensitiveDetails(t, []map[string]any{
+		{
+			"detector": "sensitive_data",
+			"rule_id":  "sensitive.field",
+			"evidence": map[string]string{
+				"field":       "password",
+				"data_type":   "credential",
+				"location":    "json",
+				"direction":   "REQUEST",
+				"value_shape": "empty",
+			},
+		},
+	}))
+	if _, err := store.SweepOnce(ctx); err != nil {
+		t.Fatalf("sweep2: %v", err)
+	}
+	for _, r := range store.fieldRows() {
+		if r.StructuredPath == "json.password" {
+			if r.MaskedSample != "******" || r.SealedSample != sealedPwd {
+				t.Fatalf("subsequent empty hit must preserve masked & sealed samples: %+v", r)
+			}
+		}
 	}
 }

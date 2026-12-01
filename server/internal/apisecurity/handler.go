@@ -59,6 +59,10 @@ type Handler struct {
 	admission AdmissionRepository
 	// 群控观察只读仓储（*Store 自动实现；测试可覆盖为内存实现）
 	groupControl GroupControlRepository
+	// 敏感字段识别结果仓储（*Store 自动实现；测试可覆盖为内存实现）
+	sensitiveFields SensitiveFieldRepository
+	// 敏感字段密封样本解封器（管理面独立持有私钥；nil 时揭秘接口 fail-closed 返 503）
+	sampleOpener SensitiveSampleOpener
 	// 策略接口依赖（Setter 注入，保持 app.go 接线简单；见 policy.go）
 	policySource   PolicySource
 	policySettings PolicySettings
@@ -81,10 +85,18 @@ func NewHandler(store *Store, audit *audits.Service) *Handler {
 		h.risk = store
 		h.admission = store
 		h.groupControl = store
+		h.sensitiveFields = store
 		h.serviceRPCGraph = NewServiceRPCGraphReader(store.db, nil)
 	}
 	return h
 }
+
+// SetSensitiveFieldRepository 覆盖敏感字段仓储（测试注入内存实现；生产无需调用）。
+func (h *Handler) SetSensitiveFieldRepository(r SensitiveFieldRepository) { h.sensitiveFields = r }
+
+// SetSensitiveSampleOpener 注入敏感数据样本解封器（生产由 app 层经加密设置与主密钥装配；
+// 未装配时单条揭秘接口 fail-closed 返回 503 并写失败审计）。
+func (h *Handler) SetSensitiveSampleOpener(o SensitiveSampleOpener) { h.sampleOpener = o }
 
 // SetGraphRepository 覆盖图谱只读仓储（测试注入内存实现；生产无需调用）。
 func (h *Handler) SetGraphRepository(r GraphRepository) { h.graphRepo = r }
@@ -1155,7 +1167,7 @@ func (h *Handler) ListSensitiveFields(w http.ResponseWriter, r *http.Request) {
 	}
 	page := queryInt(r, "page", 1)
 	pageSize := queryPageSize(r, 20)
-	list, total, err := h.store.ListSensitiveFields(r.Context(), endpointID, direction,
+	list, total, err := h.sensitiveFields.ListSensitiveFields(r.Context(), endpointID, direction,
 		strings.TrimSpace(q.Get("data_type")), page, pageSize)
 	if err != nil {
 		response.InternalError(w, r, err)
@@ -1199,7 +1211,7 @@ func (h *Handler) DeleteSensitiveFields(w http.ResponseWriter, r *http.Request) 
 		}
 		ids = append(ids, id)
 	}
-	deleted, err := h.store.DeleteSensitiveFieldsByIDs(r.Context(), ids)
+	deleted, err := h.sensitiveFields.DeleteSensitiveFieldsByIDs(r.Context(), ids)
 	if err != nil {
 		response.InternalError(w, r, err)
 		return

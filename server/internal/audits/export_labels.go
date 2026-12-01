@@ -255,6 +255,7 @@ var auditActionLabels = map[string]string{
 	"update_template":             "更新模板",
 	"delete_template":             "删除模板",
 	"decrypt":                     "解密",
+	"reveal_raw_sample":           "查看未脱敏样本",
 	"deprecate":                   "标记下线",
 	"edit":                        "编辑",
 	"extend":                      "延期",

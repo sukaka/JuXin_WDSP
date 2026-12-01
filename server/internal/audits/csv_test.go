@@ -112,4 +112,23 @@ func TestRenderExportCSVChineseHeadersAndLabels(t *testing.T) {
 	if lines[3] != "2026-11-24T15:30:00Z,auditor,198.51.100.3,custom_unknown_mod,'=raw_action,unknown_obj,,PARTIAL,信息,req-a3" {
 		t.Fatalf("row 3 = %q", lines[3])
 	}
+
+	// 敏感字段单条揭秘操作中文映射
+	revealCSV := renderExportCSV([]Entry{
+		{
+			OccurredAt: ts,
+			Username:   "secops",
+			SourceIP:   "198.51.100.9",
+			Module:     "api_security",
+			Action:     "reveal_raw_sample",
+			ObjectType: "api_sensitive_field",
+			ObjectID:   "sf-1",
+			Result:     ResultSuccess,
+			RiskLevel:  RiskCritical,
+			RequestID:  "req-r1",
+		},
+	})
+	if !strings.Contains(revealCSV, ",API 动态防护,查看未脱敏样本,敏感字段,sf-1,成功,严重,req-r1") {
+		t.Fatalf("reveal CSV missing Chinese labels: %s", revealCSV)
+	}
 }

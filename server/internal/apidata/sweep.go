@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jiuzhang-waf/gateway/dynamic_security/sampleseal"
 )
 
 // sweepBatchSize 单次清扫事件批大小。
@@ -57,12 +58,45 @@ type sweepDetail struct {
 // sweepHit 从一条事件明细中提取的敏感证据命中。
 type sweepHit struct {
 	Direction      string // REQUEST / RESPONSE（证据无方向时默认 REQUEST，兼容历史请求侧明细）
-	StructuredPath string // location + "." + field（区分同名字段的不同位置）
+	StructuredPath string // location + "." + field（与 sampleseal.CanonicalStructuredPath 字节一致）
 	DataType       string
 	RuleID         string
 	Location       string
-	MaskedSample   string // 网关内存脱敏后的值级样本（如 138****8000）；仅字段名命中为空
+	MaskedSample   string // 网关内存脱敏后的样本（如 138****8000、******）；无标量值时为空
+	SealedSample   string // 网关公钥密封后的密文样本（seal_v1:<kid>:<payload>）；绝不落 source_detail
+	ValueShape     string // 无标量值时的受控值形态特征（empty/null/object/array/redacted）
 	Confidence     float64
+}
+
+// allowedValueShapes 无标量值时的值形态白名单（与网关侧约定一致，拒绝未知自由文本）。
+var allowedValueShapes = map[string]bool{
+	"empty":    true,
+	"null":     true,
+	"object":   true,
+	"array":    true,
+	"redacted": true,
+}
+
+// sanitizeValueShape 仅放行受控值形态枚举，非法/未知值返回空串。
+func sanitizeValueShape(raw string) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if allowedValueShapes[v] {
+		return v
+	}
+	return ""
+}
+
+// sanitizeSealedSample 校验网关 evidence.sealed_sample 的版本前缀、长度（≤2048）与结构合法性；
+// 仅消费合法密文，绝不读取或回退复制原始 value。
+func sanitizeSealedSample(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" || len(cleaned) > sampleseal.MaxSealedLen {
+		return ""
+	}
+	if _, err := sampleseal.ParseKID(cleaned); err != nil {
+		return ""
+	}
+	return cleaned
 }
 
 // sanitizeMaskedSample 清理控制字符并按列宽截断脱敏样本（仅消费网关 evidence.masked_sample，绝不读取原始 value）。
@@ -94,22 +128,19 @@ func extractSweepHits(detailsJSON []byte) ([]sweepHit, error) {
 		if d.Detector != "sensitive_data" || d.Evidence == nil {
 			continue
 		}
-		field := d.Evidence["field"]
+		field := strings.TrimSpace(d.Evidence["field"])
 		if field == "" {
 			continue
 		}
-		location := d.Evidence["location"]
+		location := strings.TrimSpace(d.Evidence["location"])
 		if IsIgnoredSensitiveFieldHit(location, field, d.RuleID) {
 			continue
 		}
-		path := field
-		if location != "" {
-			path = location + "." + field
+		path := sampleseal.CanonicalStructuredPath(location, field)
+		if path == "" {
+			continue
 		}
-		if len(path) > maxStructuredPathLen {
-			path = path[:maxStructuredPathLen]
-		}
-		direction := d.Evidence["direction"]
+		direction := sampleseal.CanonicalDirection(d.Evidence["direction"])
 		if direction != "REQUEST" && direction != "RESPONSE" {
 			direction = "REQUEST"
 		}
@@ -124,6 +155,8 @@ func extractSweepHits(detailsJSON []byte) ([]sweepHit, error) {
 			RuleID:         d.RuleID,
 			Location:       location,
 			MaskedSample:   sanitizeMaskedSample(d.Evidence["masked_sample"]),
+			SealedSample:   sanitizeSealedSample(d.Evidence["sealed_sample"]),
+			ValueShape:     sanitizeValueShape(d.Evidence["value_shape"]),
 			Confidence:     confidence,
 		})
 	}
@@ -245,6 +278,10 @@ LIMIT $2`, wm, sweepBatchSize, standardProtocolHeaderNames)
 			if h.MaskedSample != "" {
 				detailMap["masked_sample"] = h.MaskedSample
 			}
+			if h.ValueShape != "" {
+				detailMap["value_shape"] = h.ValueShape
+			}
+			// 严禁把 sealed_sample 写入 source_detail（仅存入独立密文列 api_sensitive_fields.sealed_sample）。
 			sourceDetail, err := json.Marshal(detailMap)
 			if err != nil {
 				return nil, err
@@ -253,12 +290,12 @@ LIMIT $2`, wm, sweepBatchSize, standardProtocolHeaderNames)
 			// occurrence_count 累加；last_seen 取较大者（乱序防御）；首末次时间不回头；
 			// data_type 以最新非空观测为准；detection_source 保留首次来源（MANUAL 行不被改写）；
 			// confidence 取历史与本次观测的较大者（值级验证命中 1.0 可抬升字段名命中 0.8，不反向降级）；
-			// masked_sample 保留最新 1 条非空脱敏样本（后续仅字段名命中不覆盖既有值级样本）。
+			// masked_sample / sealed_sample 各自保留最新 1 条非空观测（后续无值命中不覆盖既有样本）。
 			if _, err := tx.Exec(ctx, `
 INSERT INTO api_sensitive_fields
     (endpoint_id, direction, structured_path, data_type, confidence, detection_source,
-     first_seen, last_seen, occurrence_count, source_detail, masked_sample)
-VALUES ($1, $2, $3, $4, $5, 'RUNTIME', $6, $6, 1, $7, $8)
+     first_seen, last_seen, occurrence_count, source_detail, masked_sample, sealed_sample)
+VALUES ($1, $2, $3, $4, $5, 'RUNTIME', $6, $6, 1, $7, $8, $9)
 ON CONFLICT (endpoint_id, direction, structured_path) DO UPDATE SET
     occurrence_count = api_sensitive_fields.occurrence_count + 1,
     first_seen = LEAST(COALESCE(api_sensitive_fields.first_seen, 'infinity'::timestamptz), EXCLUDED.first_seen),
@@ -267,9 +304,10 @@ ON CONFLICT (endpoint_id, direction, structured_path) DO UPDATE SET
     confidence = GREATEST(api_sensitive_fields.confidence, EXCLUDED.confidence),
     source_detail = EXCLUDED.source_detail,
     masked_sample = CASE WHEN EXCLUDED.masked_sample <> '' THEN EXCLUDED.masked_sample ELSE api_sensitive_fields.masked_sample END,
+    sealed_sample = CASE WHEN EXCLUDED.sealed_sample <> '' THEN EXCLUDED.sealed_sample ELSE api_sensitive_fields.sealed_sample END,
     updated_at = now()`,
 				endpointID, h.Direction, h.StructuredPath, h.DataType, h.Confidence,
-				ev.occurredAt, sourceDetail, h.MaskedSample); err != nil {
+				ev.occurredAt, sourceDetail, h.MaskedSample, h.SealedSample); err != nil {
 				return nil, fmt.Errorf("sensitive sweep upsert: %w", err)
 			}
 			res.FieldsUpserted++

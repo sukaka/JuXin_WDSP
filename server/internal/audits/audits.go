@@ -273,10 +273,10 @@ func syslogPayload(in RecordInput, occurredAt time.Time, before, after, recordHa
 	}
 }
 
-// syslogSeverityHint 计算审计外发的 severity 提示：删除/禁用类操作 → warning，其余 → info。
+// syslogSeverityHint 计算审计外发的 severity 提示：删除/禁用/揭秘敏感原文类操作 → warning，其余 → info。
 func syslogSeverityHint(action string) string {
 	a := strings.ToLower(action)
-	if strings.Contains(a, "delete") || strings.Contains(a, "disable") {
+	if strings.Contains(a, "delete") || strings.Contains(a, "disable") || strings.Contains(a, "reveal") {
 		return "warning"
 	}
 	return ""

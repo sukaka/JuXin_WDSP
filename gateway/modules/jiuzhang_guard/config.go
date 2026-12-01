@@ -17,6 +17,7 @@ import (
 	"github.com/jiuzhang-waf/gateway/dynamic_security/jwtverify"
 	"github.com/jiuzhang-waf/gateway/dynamic_security/pipeline"
 	"github.com/jiuzhang-waf/gateway/dynamic_security/response"
+	"github.com/jiuzhang-waf/gateway/dynamic_security/sampleseal"
 	"github.com/jiuzhang-waf/gateway/dynamic_security/semantic"
 	"github.com/jiuzhang-waf/gateway/modules/jiuzhang_guard/accesscontrol"
 	"github.com/jiuzhang-waf/gateway/modules/jiuzhang_guard/aicrawl"
@@ -254,6 +255,9 @@ type Guard struct {
 	APIMaskRules []maskRuleJSON `json:"api_mask_rules,omitempty"`
 	// APIMaskCrypto ENCRYPT/MAP 密钥；nil = 未配置（含这两种算法时拒绝加载）
 	APIMaskCrypto *maskCryptoJSON `json:"api_mask_crypto,omitempty"`
+	// APISensitiveSampleSeal 敏感样本非对称密封公钥（仅含 kid 与 65B P-256 公钥，无私钥材料；
+	// nil = 未下发，降级仅产出脱敏样本，不产出 sealed_sample；非法配置拒绝加载）
+	APISensitiveSampleSeal *sampleseal.PublicKeyConfig `json:"api_sensitive_sample_seal,omitempty"`
 	// 值级敏感检测规则（发布通道下发 api_sensitive_value_rules；对应管理面
 	// api_sensitive_data_types 表 ENABLED 且 regex 非空的类型；nil/空 = 关闭值级检测，零行为变化）
 	APISensitiveValueRules []detectors.SensitiveValueRule `json:"api_sensitive_value_rules,omitempty"`
@@ -547,6 +551,7 @@ type Guard struct {
 	cleanupErr                error
 	apiMaskRules              map[string][]response.MaskRule          // 按 APIMaskRules 编译（endpoint_key 归组；nil = 无规则）
 	apiMaskCrypto             *response.MaskCrypto                    // 按 APIMaskCrypto 编译（nil = 未配置；密钥不导出）
+	apiSensitiveSampleSealer  *sampleseal.Sealer                      // 按 APISensitiveSampleSeal 编译（仅含公钥；nil = 不密封）
 	apiRoleBaselines          map[string][]detectors.RoleBaseline     // 按 APIRoleBaselines 归组（endpoint_key；nil = 无基线）
 	apiAuthzRelationIndex     map[string][]detectors.ObjectRelation   // 按应用/对象类型/对象引用索引（nil = 无关系）
 	apiFieldPerms             map[string][]detectors.FieldPermission  // 按 APIFieldPermissions 归组（endpoint_key；nil = 无权限行）

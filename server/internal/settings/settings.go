@@ -107,8 +107,9 @@ var SensitiveSettingKeys = map[string]bool{
 	"gateway_runtime:identity_salt":          true,
 	"gateway_runtime:tls_session_ticket_key": true,
 	// 文件签名密钥 / 扫描签名密钥 / Agent CA 材料（密文，由轮换/签发接口运行期写入）
-	"gateway_runtime:api_file_signature_key": true,
-	"gateway_runtime:ai_crawl_labyrinth_key": true,
+	"gateway_runtime:api_file_signature_key":       true,
+	"gateway_runtime:ai_crawl_labyrinth_key":       true,
+	"gateway_runtime:api_sensitive_sample_keyring": true,
 	"api_scan:signing_key":                   true,
 	"api_authz:object_hmac_key":              true,
 	"apm_agent:ca_material":                  true,
@@ -141,6 +142,33 @@ func (s *Service) CreateStringIfAbsent(ctx context.Context, group, key, value, d
 INSERT INTO system_settings (setting_group, setting_key, setting_value, value_type, is_sensitive, description, updated_by)
 VALUES ($1, $2, $3::jsonb, 'string', $4, $5, $6)
 ON CONFLICT (setting_group, setting_key) DO NOTHING`,
+		group, key, string(raw), sensitive, description, operatorID)
+	if err != nil {
+		return false, err
+	}
+	return result.RowsAffected() == 1, nil
+}
+
+// CreateStringIfAbsentOrEmpty 原子地初始化字符串设置：
+//   - 若设置行不存在则插入；
+//   - 若设置行已存在且当前值为 JSON 空串 ""（迁移预置占位行）则仅在仍为空串时原位填充；
+//   - 若已存在非空值则保留现值并返回 false，绝不覆盖既有密文或密钥材料。
+func (s *Service) CreateStringIfAbsentOrEmpty(ctx context.Context, group, key, value, description string, operatorID uuid.UUID) (bool, error) {
+	sensitive := SensitiveSettingKeys[group+":"+key]
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return false, err
+	}
+	result, err := s.db.Exec(ctx, `
+INSERT INTO system_settings (setting_group, setting_key, setting_value, value_type, is_sensitive, description, updated_by)
+VALUES ($1, $2, $3::jsonb, 'string', $4, $5, $6)
+ON CONFLICT (setting_group, setting_key) DO UPDATE
+SET setting_value = EXCLUDED.setting_value,
+    is_sensitive  = EXCLUDED.is_sensitive,
+    updated_by    = EXCLUDED.updated_by,
+    updated_at    = now(),
+    version       = system_settings.version + 1
+WHERE system_settings.setting_value = '""'::jsonb`,
 		group, key, string(raw), sensitive, description, operatorID)
 	if err != nil {
 		return false, err

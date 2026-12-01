@@ -381,6 +381,11 @@ FROM api_runtime_events ORDER BY occurred_at DESC LIMIT $1 OFFSET $2`, pageSize,
 		}
 		var det []dsctx.DetectorMatch
 		_ = json.Unmarshal(details, &det)
+		for i := range det {
+			if det[i].Evidence != nil {
+				delete(det[i].Evidence, "sealed_sample")
+			}
+		}
 		var jwt any
 		if len(jwtRaw) > 0 {
 			var jv events.JWTVerification

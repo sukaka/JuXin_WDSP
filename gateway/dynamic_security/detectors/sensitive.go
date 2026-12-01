@@ -10,6 +10,7 @@ import (
 
 	dsctx "github.com/jiuzhang-waf/gateway/dynamic_security/context"
 	"github.com/jiuzhang-waf/gateway/dynamic_security/parser"
+	"github.com/jiuzhang-waf/gateway/dynamic_security/sampleseal"
 )
 
 // 敏感字段名检测：仅按字段名/路径模式匹配，不触碰任何字段值。
@@ -255,8 +256,15 @@ func compileSensitivePatterns(in []SensitivePattern) ([]CompiledSensitivePattern
 // CheckSensitiveData 敏感字段检测：JSON/Form/XML 字段名命中 → SENSITIVE_FIELD（OBSERVE）；
 // Query 键名命中（URL 明文外泄）→ SENSITIVE_IN_QUERY（BLOCK 类，PROTECT 下可阻断）。
 // valueRules 非空时追加值级检测（QUERY/FORM/JSON_BODY 值 + HEADER/PATH 位置扩展）；
-// valueRules 为空时行为与历史版本完全一致（零变化）。
+// 兼容无密封器入口（不产出 sealed_sample）。
 func CheckSensitiveData(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []CompiledSensitivePattern, valueRules []CompiledSensitiveValueRule) {
+	CheckSensitiveDataWithSealer(ctx, p, patterns, valueRules, nil)
+}
+
+// CheckSensitiveDataWithSealer 在 CheckSensitiveData 基础上注入可选样本密封器（仅含管理面公钥）。
+// 字段名命中提取标量值时产出 masked_sample（及 sealer 非空时的 sealed_sample），无值时记录 value_shape；
+// 值级命中在 sealer 非空时额外附加 sealed_sample，sealer 为 nil 时不增加任何证据键。
+func CheckSensitiveDataWithSealer(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []CompiledSensitivePattern, valueRules []CompiledSensitiveValueRule, sealer *sampleseal.Sealer) {
 	if ctx == nil || p == nil || (len(patterns) == 0 && len(valueRules) == 0) {
 		return
 	}
@@ -267,34 +275,36 @@ func CheckSensitiveData(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []
 			return
 		}
 		if typ, ok := matchSensitive(k, patterns); ok && !IsSensitiveFieldExcluded(k, typ, valueRules) {
+			evidence := map[string]string{
+				"field":     k,
+				"data_type": typ,
+				"location":  "query",
+			}
+			attachSensitiveSample(evidence, typ, "REQUEST", "query", k, p.Query[k], SensitiveValueShapeEmpty, sealer)
 			ctx.AddMatch(dsctx.DetectorMatch{
-				Detector: "sensitive_data",
-				RuleID:   "sensitive.in_query",
-				Category: "BLOCK",
-				Severity: "HIGH",
-				Message:  "sensitive field in url query",
-				Evidence: map[string]string{
-					"field":     k,
-					"data_type": typ,
-					"location":  "query",
-				},
+				Detector:   "sensitive_data",
+				RuleID:     "sensitive.in_query",
+				Category:   "BLOCK",
+				Severity:   "HIGH",
+				Message:    "sensitive field in url query",
+				Evidence:   evidence,
 				ScoreDelta: 40,
 			})
 			n++
 		}
 	}
-	n += scanFieldNames(ctx, p.JSONFields, "json", patterns, valueRules, maxSensitiveMatches-n)
+	n += scanFieldNames(ctx, p, p.JSONFields, "json", patterns, valueRules, maxSensitiveMatches-n, sealer)
 	if n >= maxSensitiveMatches {
 		return
 	}
-	n += scanFieldNames(ctx, p.FormFields, "form", patterns, valueRules, maxSensitiveMatches-n)
+	n += scanFieldNames(ctx, p, p.FormFields, "form", patterns, valueRules, maxSensitiveMatches-n, sealer)
 	if n >= maxSensitiveMatches {
 		return
 	}
-	n += scanFieldNames(ctx, p.XMLFields, "xml", patterns, valueRules, maxSensitiveMatches-n)
+	n += scanFieldNames(ctx, p, p.XMLFields, "xml", patterns, valueRules, maxSensitiveMatches-n, sealer)
 	// 值级检测与 HEADER/PATH 位置扩展：仅随发布通道值级规则开启（无规则下发时零行为变化）
 	if len(valueRules) > 0 {
-		scanValueLevel(ctx, p, patterns, valueRules, maxSensitiveMatches-n)
+		scanValueLevel(ctx, p, patterns, valueRules, maxSensitiveMatches-n, sealer)
 	}
 }
 
@@ -304,7 +314,7 @@ func CheckSensitiveData(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []
 // 仅在路径段实际携带匹配值级正则的敏感取值（如 /user/13800138000/detail）时产出 sensitive.value。
 // 命中产 OBSERVE 明细（QUERY 位置值命中升级 BLOCK 类，与 sensitive.in_query 同一语义）；
 // 证据含 data_type/location/字段名/等级及网关内存脱敏后的 masked_sample，绝不落原始明文。budget 为剩余 match 上限。
-func scanValueLevel(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []CompiledSensitivePattern, rules []CompiledSensitiveValueRule, budget int) {
+func scanValueLevel(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []CompiledSensitivePattern, rules []CompiledSensitiveValueRule, budget int, sealer *sampleseal.Sealer) {
 	if budget <= 0 {
 		return
 	}
@@ -318,7 +328,7 @@ func scanValueLevel(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []Comp
 		}
 		if r, matched, ok := matchValueRulesWithSample(v, "query", k, rules, &scans); ok {
 			addValueMatch(ctx, "sensitive.value_in_query", "BLOCK", "HIGH", 40,
-				"sensitive value in url query", k, "query", r, matched)
+				"sensitive value in url query", k, "query", r, matched, sealer)
 			budget--
 		}
 	}
@@ -330,7 +340,7 @@ func scanValueLevel(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []Comp
 		}
 		if r, matched, ok := matchValueRulesWithSample(v, "json", k, rules, &scans); ok {
 			addValueMatch(ctx, "sensitive.value", "OBSERVE", "MEDIUM", 15,
-				"sensitive value observed", k, "json", r, matched)
+				"sensitive value observed", k, "json", r, matched, sealer)
 			budget--
 		}
 	}
@@ -341,7 +351,7 @@ func scanValueLevel(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []Comp
 		}
 		if r, matched, ok := matchValueRulesWithSample(v, "form", k, rules, &scans); ok {
 			addValueMatch(ctx, "sensitive.value", "OBSERVE", "MEDIUM", 15,
-				"sensitive value observed", k, "form", r, matched)
+				"sensitive value observed", k, "form", r, matched, sealer)
 			budget--
 		}
 	}
@@ -362,17 +372,19 @@ func scanValueLevel(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []Comp
 		}
 		if !isStandardProtocolHeader(name) {
 			if typ, ok := matchSensitive(name, patterns); ok && !IsSensitiveFieldExcluded(name, typ, rules) {
+				evidence := map[string]string{
+					"field":     name,
+					"data_type": typ,
+					"location":  "header",
+				}
+				attachSensitiveSample(evidence, typ, "REQUEST", "header", name, v, SensitiveValueShapeEmpty, sealer)
 				ctx.AddMatch(dsctx.DetectorMatch{
-					Detector: "sensitive_data",
-					RuleID:   "sensitive.field",
-					Category: "OBSERVE",
-					Severity: "MEDIUM",
-					Message:  "sensitive field name observed",
-					Evidence: map[string]string{
-						"field":     name,
-						"data_type": typ,
-						"location":  "header",
-					},
+					Detector:   "sensitive_data",
+					RuleID:     "sensitive.field",
+					Category:   "OBSERVE",
+					Severity:   "MEDIUM",
+					Message:    "sensitive field name observed",
+					Evidence:   evidence,
 					ScoreDelta: 10,
 				})
 				budget--
@@ -383,7 +395,7 @@ func scanValueLevel(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []Comp
 		}
 		if r, matched, ok := matchValueRulesWithSample(v, "header", name, rules, &scans); ok {
 			addValueMatch(ctx, "sensitive.value", "OBSERVE", "MEDIUM", 15,
-				"sensitive value observed", name, "header", r, matched)
+				"sensitive value observed", name, "header", r, matched, sealer)
 			budget--
 		}
 	}
@@ -406,7 +418,7 @@ func scanValueLevel(ctx *dsctx.RequestContext, p *parser.Parsed, patterns []Comp
 		}
 		if r, matched, ok := matchValueRulesWithSample(rawSeg, "path", valueField, rules, &scans); ok {
 			addValueMatch(ctx, "sensitive.value", "OBSERVE", "MEDIUM", 15,
-				"sensitive value observed", valueField, "path", r, matched)
+				"sensitive value observed", valueField, "path", r, matched, sealer)
 			budget--
 		}
 	}
@@ -459,11 +471,11 @@ func MatchSensitiveValueRule(value, location string, rules []CompiledSensitiveVa
 }
 
 // addValueMatch 产出值级命中明细（证据含 data_type/location/字段名/等级与内存脱敏后的
-// masked_sample，绝不落原始明文）。
+// masked_sample，绝不落原始明文；sealer 非空时附加 sealed_sample）。
 // 置信度显式 1.0：值经正则验证，属确定性判定（区别于字段名词表匹配的 0.8 默认，
 // 见 context.go defaultConfidenceByDetector 取值纪律）。
 func addValueMatch(ctx *dsctx.RequestContext, ruleID, category, severity string, score int,
-	message, field, location string, r CompiledSensitiveValueRule, matchedValue string) {
+	message, field, location string, r CompiledSensitiveValueRule, matchedValue string, sealer *sampleseal.Sealer) {
 	evidence := map[string]string{
 		"field":     field,
 		"data_type": r.dataType,
@@ -475,6 +487,7 @@ func addValueMatch(ctx *dsctx.RequestContext, ruleID, category, severity string,
 	if masked := MaskSensitiveSample(r.dataType, matchedValue); masked != "" {
 		evidence["masked_sample"] = masked
 	}
+	attachValueLevelSealedSample(evidence, "REQUEST", location, field, matchedValue, sealer)
 	ctx.AddMatch(dsctx.DetectorMatch{
 		Detector:   "sensitive_data",
 		RuleID:     ruleID,
@@ -488,7 +501,7 @@ func addValueMatch(ctx *dsctx.RequestContext, ruleID, category, severity string,
 }
 
 // scanFieldNames 扫描一类字段名集合，返回产生的 match 数。
-func scanFieldNames(ctx *dsctx.RequestContext, fields map[string]string, location string, patterns []CompiledSensitivePattern, valueRules []CompiledSensitiveValueRule, budget int) int {
+func scanFieldNames(ctx *dsctx.RequestContext, p *parser.Parsed, fields map[string]string, location string, patterns []CompiledSensitivePattern, valueRules []CompiledSensitiveValueRule, budget int, sealer *sampleseal.Sealer) int {
 	if budget <= 0 {
 		return 0
 	}
@@ -498,17 +511,20 @@ func scanFieldNames(ctx *dsctx.RequestContext, fields map[string]string, locatio
 			break
 		}
 		if typ, ok := matchSensitive(name, patterns); ok && !IsSensitiveFieldExcluded(name, typ, valueRules) {
+			evidence := map[string]string{
+				"field":     name,
+				"data_type": typ,
+				"location":  location,
+			}
+			raw, shape := extractRequestFieldSample(p, location, name, fields[name])
+			attachSensitiveSample(evidence, typ, "REQUEST", location, name, raw, shape, sealer)
 			ctx.AddMatch(dsctx.DetectorMatch{
-				Detector: "sensitive_data",
-				RuleID:   "sensitive.field",
-				Category: "OBSERVE",
-				Severity: "MEDIUM",
-				Message:  "sensitive field name observed",
-				Evidence: map[string]string{
-					"field":     name,
-					"data_type": typ,
-					"location":  location,
-				},
+				Detector:   "sensitive_data",
+				RuleID:     "sensitive.field",
+				Category:   "OBSERVE",
+				Severity:   "MEDIUM",
+				Message:    "sensitive field name observed",
+				Evidence:   evidence,
 				ScoreDelta: 10,
 			})
 			n++

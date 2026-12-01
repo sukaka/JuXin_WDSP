@@ -508,9 +508,10 @@ func (g *Guard) finishAPIResponse(w http.ResponseWriter, cw *apiResponseCapture,
 		Identity: detectors.TrackingKey(r, g.IdentitySalt),
 		// mcpguard 结果检查（NG-MCP G1 D7；请求相位已确认 tools/call 时生效；
 		// nil = 无目录且无绑定零行为；值级规则下发原文经响应相位缓存编译复用）
-		MCPGuard:            g.apiMCPGuard,
-		SensitiveValueRules: g.APISensitiveValueRules,
-		LLMSecurityPolicy:   g.llmSecurityPolicyForApp(),
+		MCPGuard:              g.apiMCPGuard,
+		SensitiveValueRules:   g.APISensitiveValueRules,
+		SensitiveSampleSealer: g.apiSensitiveSampleSealer,
+		LLMSecurityPolicy:     g.llmSecurityPolicyForApp(),
 		Exceptions:          g.filterRequestAPIExceptions(r, start),
 	})
 	if err != nil {
@@ -1420,6 +1421,8 @@ func (g *Guard) runAPIProtection(w http.ResponseWriter, r *http.Request, start t
 		IdentitySalt:            g.IdentitySalt,
 		// 值级敏感检测规则（发布通道下发；空 = 关闭值级检测，零行为变化）
 		SensitiveValueRules: g.APISensitiveValueRules,
+		// 敏感样本非对称密封器（仅含管理面公钥；nil = 降级仅产出脱敏样本）
+		SensitiveSampleSealer: g.apiSensitiveSampleSealer,
 		// 授权基线（发布通道下发；按端点选取，nil = 无端点基线，BFLA/字段权限检测零行为）
 		RoleBaselines:    g.apiRoleBaselines[ek],
 		FieldPermissions: g.apiFieldPerms[ek],

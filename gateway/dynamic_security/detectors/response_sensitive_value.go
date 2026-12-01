@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	dsctx "github.com/jiuzhang-waf/gateway/dynamic_security/context"
+	"github.com/jiuzhang-waf/gateway/dynamic_security/sampleseal"
 )
 
 const responseSensitiveValueLocation = "response_body"
@@ -25,15 +26,21 @@ func CompileResponseSensitiveValueRules(in []SensitiveValueRule) ([]CompiledSens
 	return rules, err
 }
 
-// CheckResponseSensitiveValues 检测已解码 JSON 树的标量值，证据与上下文均不留存值。
+// CheckResponseSensitiveValues 检测已解码 JSON 树的标量值，证据与上下文均不留存值（无密封器兼容入口）。
 func CheckResponseSensitiveValues(ctx *dsctx.RequestContext, root any, rules []CompiledSensitiveValueRule, limits dsctx.ParseLimits) {
+	CheckResponseSensitiveValuesWithSealer(ctx, root, rules, limits, nil)
+}
+
+// CheckResponseSensitiveValuesWithSealer 检测已解码 JSON 树的标量值；sealer 非空时追加 sealed_sample，
+// sealer 为 nil 时证据键严格保持原 6 键不变。
+func CheckResponseSensitiveValuesWithSealer(ctx *dsctx.RequestContext, root any, rules []CompiledSensitiveValueRule, limits dsctx.ParseLimits, sealer *sampleseal.Sealer) {
 	if ctx == nil || root == nil || !hasResponseSensitiveValueLocation(rules) {
 		return
 	}
 	if limits.MaxJSONDepth <= 0 {
 		limits = dsctx.DefaultParseLimits()
 	}
-	s := responseSensitiveValueScanner{ctx: ctx, rules: rules, limits: limits}
+	s := responseSensitiveValueScanner{ctx: ctx, rules: rules, limits: limits, sealer: sealer}
 	s.walk(root, "", 0)
 }
 
@@ -50,6 +57,7 @@ type responseSensitiveValueScanner struct {
 	ctx     *dsctx.RequestContext
 	rules   []CompiledSensitiveValueRule
 	limits  dsctx.ParseLimits
+	sealer  *sampleseal.Sealer
 	fields  int
 	matches int
 	scans   int
@@ -134,6 +142,7 @@ func (s *responseSensitiveValueScanner) addMatch(path string, rule CompiledSensi
 	if masked := MaskSensitiveSample(rule.dataType, matchedValue); masked != "" {
 		evidence["masked_sample"] = masked
 	}
+	attachValueLevelSealedSample(evidence, "RESPONSE", responseSensitiveValueLocation, path, matchedValue, s.sealer)
 	s.ctx.AddMatch(dsctx.DetectorMatch{
 		Detector:   "sensitive_data",
 		RuleID:     "sensitive.response_value",

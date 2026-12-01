@@ -17,6 +17,7 @@ import (
 	"github.com/jiuzhang-waf/gateway/dynamic_security/detectors/mcpguard"
 	"github.com/jiuzhang-waf/gateway/dynamic_security/metrics"
 	"github.com/jiuzhang-waf/gateway/dynamic_security/response"
+	"github.com/jiuzhang-waf/gateway/dynamic_security/sampleseal"
 )
 
 // ResponseInput 响应相位输入（由挂点侧的响应捕获提供）。
@@ -73,6 +74,8 @@ type ResponseConfig struct {
 	// 普通 JSON 响应仅消费 location=response_body，复用本相位 jsonRoot；
 	// 文件与 mcpguard 结果检查沿用各自位置编译产物；nil = 对应值级检查零行为）
 	SensitiveValueRules []detectors.SensitiveValueRule
+	// SensitiveSampleSealer 可选敏感样本公钥密封器（仅含管理面公钥，nil 时不产出 sealed_sample）
+	SensitiveSampleSealer *sampleseal.Sealer
 	// LLMSecurityPolicy 当前应用的输出保护策略（nil = LLM 输出内容检测零行为变化）
 	LLMSecurityPolicy *detectors.LLMSecurityPolicy
 	// Exceptions 本请求适用的 API 受限例外（WDSP P0-04；与请求相位 decision.Decide 保持同口径，
@@ -311,18 +314,20 @@ func ProcessResponse(ctx *dsctx.RequestContext, in ResponseInput, cfg ResponseCo
 				continue
 			}
 			rc.SensitiveFields = append(rc.SensitiveFields, dsctx.SensitiveFieldHit{Path: p, DataType: typ})
+			evidence := map[string]string{
+				"field":     p,
+				"data_type": typ,
+				"location":  "response_body",
+				"direction": "RESPONSE",
+			}
+			detectors.AttachResponseFieldSample(evidence, jsonRoot, p, rc.ParsedBody[p], typ, cfg.SensitiveSampleSealer)
 			ctx.AddMatch(dsctx.DetectorMatch{
-				Detector: "sensitive_data",
-				RuleID:   "sensitive.response_field",
-				Category: "OBSERVE",
-				Severity: "MEDIUM",
-				Message:  "sensitive field name observed in response body",
-				Evidence: map[string]string{
-					"field":     p,
-					"data_type": typ,
-					"location":  "response_body",
-					"direction": "RESPONSE",
-				},
+				Detector:   "sensitive_data",
+				RuleID:     "sensitive.response_field",
+				Category:   "OBSERVE",
+				Severity:   "MEDIUM",
+				Message:    "sensitive field name observed in response body",
+				Evidence:   evidence,
 				ScoreDelta: 10,
 			})
 			n++
@@ -352,9 +357,9 @@ func ProcessResponse(ctx *dsctx.RequestContext, in ResponseInput, cfg ResponseCo
 		}
 		if len(valueRules) > 0 {
 			if rc.IsJSON && jsonRoot != nil {
-				detectors.CheckResponseSensitiveValues(ctx, jsonRoot, valueRules, limits)
+				detectors.CheckResponseSensitiveValuesWithSealer(ctx, jsonRoot, valueRules, limits, cfg.SensitiveSampleSealer)
 			} else {
-				scanner := detectors.NewResponseBodyValueScanner(ctx, valueRules, limits)
+				scanner := detectors.NewResponseBodyValueScannerWithSealer(ctx, valueRules, limits, cfg.SensitiveSampleSealer)
 				reason := ""
 				if valueMedia == "XML" {
 					reason = scanner.ScanXML(in.Body)

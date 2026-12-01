@@ -56,6 +56,9 @@ func (p *Parsed) extractXMLFields(raw []byte, limits dsctx.ParseLimits) {
 				return
 			}
 			p.XMLFields[path] = inferScalarType(text)
+			if limits.RetainXMLScalarValues {
+				p.XMLValues[path] = truncateScalarValue(text)
+			}
 			p.FieldCount++
 		}
 	}

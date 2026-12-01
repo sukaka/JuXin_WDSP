@@ -86,10 +86,11 @@ func TestFindingSubject(t *testing.T) {
 // 证据脱敏：白名单键留值，其余键只留键名；键名排序稳定。
 func TestSanitizeEvidence(t *testing.T) {
 	out := sanitizeEvidence(map[string]string{
-		"field":      "password",
-		"want":       "string",
-		"raw_value":  "secret-plaintext", // 非白名单：值必须被丢弃
-		"constraint": "max_len",
+		"field":         "password",
+		"want":          "string",
+		"raw_value":     "secret-plaintext",               // 非白名单：值必须被丢弃
+		"sealed_sample": "seal_v1:ss_abc:CIPHER_MUST_DROP", // 密文样本：值必须被丢弃
+		"constraint":    "max_len",
 	})
 	if out["field"] != "password" || out["want"] != "string" || out["constraint"] != "max_len" {
 		t.Fatalf("safe keys must keep values: %v", out)
@@ -97,8 +98,11 @@ func TestSanitizeEvidence(t *testing.T) {
 	if _, leaked := out["raw_value"]; leaked {
 		t.Fatalf("non-whitelisted value must be dropped: %v", out)
 	}
+	if _, leaked := out["sealed_sample"]; leaked {
+		t.Fatalf("sealed_sample value must never enter findings evidence: %v", out)
+	}
 	keys, ok := out["keys"].([]string)
-	if !ok || len(keys) != 4 || keys[0] != "constraint" || keys[3] != "want" {
+	if !ok || len(keys) != 5 || keys[0] != "constraint" || keys[4] != "want" {
 		t.Fatalf("keys must be sorted names only: %v", out["keys"])
 	}
 	// 空证据仍带空 keys 列表（审计可知网关未上报证据维度）

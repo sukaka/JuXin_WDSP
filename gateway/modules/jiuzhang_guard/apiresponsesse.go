@@ -40,7 +40,7 @@ func (g *Guard) wrapResponseBodySSEResponse(w http.ResponseWriter, rc *dsctx.Req
 		rc.Response = &dsctx.ResponseContext{Streamed: true}
 	}
 	writer := &apiResponseSSEWriter{
-		base: w, rc: rc, scanner: detectors.NewResponseBodyValueScanner(rc, rules, g.apiParseLimits()),
+		base: w, rc: rc, scanner: detectors.NewResponseBodyValueScannerWithSealer(rc, rules, g.apiParseLimits(), g.apiSensitiveSampleSealer),
 	}
 	return writer, writer
 }
