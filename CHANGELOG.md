@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [1.26.0] - 2026-12-01
+
+### 新增与优化
+
+- **API 敏感数据加密样本采集与受审计按需揭秘（迁移 `000260`）**：
+  - 网关侧新增 `gateway/dynamic_security/sampleseal`、`gateway/dynamic_security/detectors/sensitive_sample.go` 与 `gateway/modules/jiuzhang_guard/apisampleseal.go`，在请求/响应及 XML/JSON/SSE 解析链中对命中敏感字段执行本地信封加密（`sampleseal`）封存；
+  - 管理后端新增迁移 `000260_api_sensitive_sample_reveal`、`server/internal/apisecurity/{reveal.go,sample_keyring.go}`、`server/internal/guardconfig/sample_seal.go`，完善 `apidata` 过期样本清扫、`apiruntime` 事件与发现入库、`audits` 高危揭秘审计与 CSV/Syslog 导出、`settings` 开关与 OpenAPI `07-api-security.yaml` / `wdsp-api.yaml`；
+  - 前端 `ApiSensitiveFieldsPage` 默认仅展示脱敏样本与形态特征，按 `api_data.raw_sample.read` 权限提供单条互斥按需揭秘（含 60 秒自动清零、翻页/筛选/关闭抽屉清零及 403/409/503 错误提示）。
+- **全局 `SmartTable` 分页工具统一**：
+  - 新增 `web/src/utils/tablePagination.ts` 与单元测试，统一 `SmartTable` 及 `NoiseReductionPage`、`ApiRuntimeEventsPage`、`ApiTopologyPage`、`BlockPagesPage`、`NetworkToolsPage`、`ProtectionPoliciesPage`、`ReportSchedulesPanel`、`SecurityRegressionCasesPage` 及多个详情抽屉的分页行为。
+
+### 验证与边界
+
+- **Layer 1 自动化测试（全部 PASS）**：Go 后端 9 个包（`apidata`、`apiruntime`、`apisecurity`、`app`、`audits`、`gatewayconfig`、`guardconfig`、`settings`、`upgrades`）+ `tests` 编译 + `cmd/api` 编译、网关 `dynamic_security` 全 28 个包与 `jiuzhang_guard` 样本加密测试全部通过；OpenAPI 对账 0 新增缺失；前端 `tsc -b` 0 错误、ESLint 0 错误、7 个 Vitest 套件（62/62）全通过。
+- **Layer 2 目标机实装验收**：按 `docs/tasks/UPGRADE_INCIDENT_2026-11-17.md`，打 tag 时为 `NOT_RUN`，将于构建 `1.26.0` 签名应用升级包（`api,web,gateway`）后校验 `47.93.143.94` 基线层一致性并交付升级。
+
 ## [1.25.0] - 2026-11-29
 
 ### 新增与优化
