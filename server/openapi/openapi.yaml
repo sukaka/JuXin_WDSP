@@ -322,6 +322,7 @@ paths:
         - { name: application_id, in: query, schema: { type: string, format: uuid }, description: 按站点（应用）过滤 }
         - { name: unassigned, in: query, schema: { type: boolean }, description: true 时仅查未归属端点（application_id 为空） }
         - { name: directory_path, in: query, schema: { type: string }, description: 目录前缀过滤（含子目录，如 /test 命中 /test 与 /test/php） }
+        - { name: has_model, in: query, schema: { type: boolean }, description: true 时仅返回已生成模型版本的端点，并优先按已激活模型排序 }
         - { name: page, in: query, schema: { type: integer, default: 1 } }
         - { name: page_size, in: query, schema: { type: integer, default: 20 } }
       responses:
@@ -1996,6 +1997,7 @@ components:
         protocol_type: { type: string }
         learning_status: { type: string, enum: [NOT_STARTED, LEARNING, PAUSED, LEARNED] }
         current_model_version_id: { type: string, format: uuid, description: 当前激活模型版本（可空） }
+        model_version_count: { type: integer, format: int64, description: 已生成的模型版本数（列表带出，0 时省略） }
         classification_locked: { type: boolean }
         is_api: { type: boolean }
         hit_count: { type: integer, format: int64 }

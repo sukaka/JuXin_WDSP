@@ -60,7 +60,8 @@ export function buildDirectoryTree(flat: DirectoryFlatItem[]): TreeDataNode[] {
   // 顶层节点：根 '/' 或单段路径（如 /api）
   const roots: MutableNode[] = []
   for (const node of byPath.values()) {
-    const depth = node.key === '/' ? 0 : node.key.split('/').filter(Boolean).length
+    const depth =
+      node.key === '/' ? 0 : node.key.split('/').filter(Boolean).length
     if (depth <= 1) {
       roots.push(node)
     }
@@ -79,7 +80,10 @@ export function buildDirectoryTree(flat: DirectoryFlatItem[]): TreeDataNode[] {
 }
 
 /** API 接口资产状态（与 server/internal/apiassets 状态枚举一致） */
-export const API_ENDPOINT_STATUS_META: Record<string, { color: string; label: string }> = {
+export const API_ENDPOINT_STATUS_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   DISCOVERED: { color: 'blue', label: '已发现' },
   CONFIRMED: { color: 'green', label: '已确认' },
   IGNORED: { color: 'default', label: '已忽略' },
@@ -88,7 +92,10 @@ export const API_ENDPOINT_STATUS_META: Record<string, { color: string; label: st
 }
 
 /** API 暴露面（后端词表 INTERNAL/PARTNER/PUBLIC/UNKNOWN 不变，仅界面中文化） */
-export const API_EXPOSURE_META: Record<string, { color: string; label: string }> = {
+export const API_EXPOSURE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   INTERNAL: { color: 'blue', label: '内网' },
   PARTNER: { color: 'purple', label: '合作方' },
   PUBLIC: { color: 'volcano', label: '外网' },
@@ -96,7 +103,10 @@ export const API_EXPOSURE_META: Record<string, { color: string; label: string }>
 }
 
 /** 分类来源（后端词表 AUTO/MANUAL/CONFIG/TRAFFIC_OBSERVED 不变，仅界面中文化） */
-export const API_CLASSIFICATION_SOURCE_META: Record<string, { color: string; label: string }> = {
+export const API_CLASSIFICATION_SOURCE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   AUTO: { color: 'cyan', label: '自动识别' },
   MANUAL: { color: 'purple', label: '人工标记' },
   CONFIG: { color: 'geekblue', label: '配置判定' },
@@ -116,7 +126,10 @@ export function apiClassificationSourceLabel(value: string): string {
 }
 
 /** 暴露面评估置信度（api_exposure_assessments.confidence 词表，与 server/internal/apiexposure 一致） */
-export const EXPOSURE_CONFIDENCE_META: Record<string, { color: string; label: string }> = {
+export const EXPOSURE_CONFIDENCE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   LOW: { color: 'blue', label: '低' },
   MEDIUM: { color: 'orange', label: '中' },
   HIGH: { color: 'green', label: '高' },
@@ -131,12 +144,18 @@ export function exposureConfidenceLabel(value: string): string {
 /** 资产价值评分理由展示：把英文词表键转换为中文，保留冒号后的中文事实说明 */
 export function apiAssetValueReasonLabel(reason: string): string {
   return reason
-    .replace(/^exposure=([A-Za-z_]+)/, (_, raw: string) => `暴露面=${apiExposureLabel(raw)}`)
+    .replace(
+      /^exposure=([A-Za-z_]+)/,
+      (_, raw: string) => `暴露面=${apiExposureLabel(raw)}`,
+    )
     .replace(/^exposure(?=\s)/, '暴露面')
 }
 
 /** API 接口学习状态（与 server/internal/apiassets 学习状态枚举一致） */
-export const API_LEARNING_STATUS_META: Record<string, { color: string; label: string }> = {
+export const API_LEARNING_STATUS_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   NOT_STARTED: { color: 'default', label: '未开始' },
   LEARNING: { color: 'processing', label: '学习中' },
   PAUSED: { color: 'gold', label: '已暂停' },
@@ -144,7 +163,10 @@ export const API_LEARNING_STATUS_META: Record<string, { color: string; label: st
 }
 
 /** API 模型版本状态（与 server/internal/apimodels 状态枚举一致） */
-export const API_MODEL_VERSION_STATUS_META: Record<string, { color: string; label: string }> = {
+export const API_MODEL_VERSION_STATUS_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   CANDIDATE: { color: 'blue', label: '候选' },
   IN_REVIEW: { color: 'purple', label: '评审中' },
   FORMAL: { color: 'green', label: '正式' },
@@ -154,7 +176,10 @@ export const API_MODEL_VERSION_STATUS_META: Record<string, { color: string; labe
 }
 
 /** 敏感字段数据类型 */
-export const API_SENSITIVE_TYPE_META: Record<string, { color: string; label: string }> = {
+export const API_SENSITIVE_TYPE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   phone: { color: 'volcano', label: '手机号' },
   id_card: { color: 'magenta', label: '身份证号' },
   bank_card: { color: 'red', label: '银行卡号' },
@@ -168,7 +193,10 @@ export const API_SENSITIVE_TYPE_META: Record<string, { color: string; label: str
 }
 
 /** 风险发现严重级别 */
-export const API_FINDING_SEVERITY_META: Record<string, { color: string; label: string }> = {
+export const API_FINDING_SEVERITY_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   CRITICAL: { color: 'magenta', label: '严重' },
   HIGH: { color: 'red', label: '高' },
   MEDIUM: { color: 'orange', label: '中' },
@@ -178,31 +206,51 @@ export const API_FINDING_SEVERITY_META: Record<string, { color: string; label: s
 }
 
 /** 风险/弱点/扫描发现严重级别筛选下拉选项（排除 NONE；后端仅接受 CRITICAL/HIGH/MEDIUM/LOW/INFO） */
-export const API_FINDING_SEVERITY_FILTER_OPTIONS = Object.entries(API_FINDING_SEVERITY_META)
+export const API_FINDING_SEVERITY_FILTER_OPTIONS = Object.entries(
+  API_FINDING_SEVERITY_META,
+)
   .filter(([value]) => value !== 'NONE')
   .map(([value, meta]) => ({ value, label: meta.label }))
 
 /** 风险发现类型（覆盖网关全量检测器、API 准入、授权决策、流程防护、文件安全、LLM/MCP、gRPC/GraphQL 与 WAF 规则） */
-export const API_FINDING_TYPE_META: Record<string, { color: string; label: string }> = {
+export const API_FINDING_TYPE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   // 生命周期与 API 准入
   SHADOW: { color: 'volcano', label: '影子 API' },
   ZOMBIE: { color: 'magenta', label: '僵尸 API' },
   DEPRECATED: { color: 'orange', label: '已下线 API' },
   ADMISSION_UNCONFIRMED: { color: 'volcano', label: '未确认 API 准入命中' },
-  ADMISSION_UNKNOWN_ENDPOINT: { color: 'volcano', label: '未发现 API 准入命中' },
-  ADMISSION_UNCONFIRMED_ENDPOINT: { color: 'volcano', label: '未确认 API 准入命中' },
+  ADMISSION_UNKNOWN_ENDPOINT: {
+    color: 'volcano',
+    label: '未发现 API 准入命中',
+  },
+  ADMISSION_UNCONFIRMED_ENDPOINT: {
+    color: 'volcano',
+    label: '未确认 API 准入命中',
+  },
   // 越权与授权（BOLA / BFLA / 字段权限 / 多租户）
   BOLA: { color: 'red', label: '对象级越权' },
   BFLA: { color: 'red', label: '功能级越权' },
-  BOLA_UNAUTHENTICATED_OBJECT_ACCESS: { color: 'red', label: '未认证对象越权访问' },
+  BOLA_UNAUTHENTICATED_OBJECT_ACCESS: {
+    color: 'red',
+    label: '未认证对象越权访问',
+  },
   MASS_ASSIGNMENT: { color: 'red', label: '批量赋值' },
   AUTHZ_BFLA_ANONYMOUS: { color: 'red', label: '匿名功能级越权' },
   AUTHZ_BFLA_ROLE_MISMATCH: { color: 'red', label: '角色功能级越权' },
   AUTHZ_FORBIDDEN_FIELD: { color: 'red', label: '请求含禁止字段（批量赋值）' },
   AUTHZ_SERVER_GENERATED_WRITE: { color: 'red', label: '篡改服务端生成字段' },
   AUTHZ_READONLY_WRITE: { color: 'red', label: '写入只读或管理员字段' },
-  AUTHZ_RESPONSE_FORBIDDEN_FIELD: { color: 'volcano', label: '响应含禁止字段（过度暴露）' },
-  AUTHZ_RESPONSE_SENSITIVE_FIELD: { color: 'magenta', label: '响应含已确认敏感字段' },
+  AUTHZ_RESPONSE_FORBIDDEN_FIELD: {
+    color: 'volcano',
+    label: '响应含禁止字段（过度暴露）',
+  },
+  AUTHZ_RESPONSE_SENSITIVE_FIELD: {
+    color: 'magenta',
+    label: '响应含已确认敏感字段',
+  },
   AUTHZ_WATERMARK_REGRESSION: { color: 'red', label: '授权快照水位回退' },
   AUTHZ_BOLA_001: { color: 'red', label: '对象级越权（BOLA）' },
   AUTHZ_BOLA_002: { color: 'orange', label: '对象授权证据不足' },
@@ -235,7 +283,10 @@ export const API_FINDING_TYPE_META: Record<string, { color: string; label: strin
   SCHEMA_PARAM_REGEX: { color: 'volcano', label: '参数格式不匹配' },
   SCHEMA_PARAM_NULLABLE: { color: 'orange', label: '参数不允许为空' },
   SCHEMA_PARAM_EMPTY: { color: 'orange', label: '参数不允许空值' },
-  SCHEMA_PARAM_CONSTRAINT_INVALID: { color: 'orange', label: '参数约束不可执行' },
+  SCHEMA_PARAM_CONSTRAINT_INVALID: {
+    color: 'orange',
+    label: '参数约束不可执行',
+  },
   SCHEMA_RELATION_REQUIRES: { color: 'purple', label: '关联必填参数缺失' },
   SCHEMA_RELATION_MUTEX: { color: 'purple', label: '互斥参数同时出现' },
   SCHEMA_RELATION_COOCCURS: { color: 'purple', label: '共现参数关系偏离' },
@@ -243,11 +294,20 @@ export const API_FINDING_TYPE_META: Record<string, { color: string; label: strin
   SCHEMA_RELATION_NOT_EQUALS: { color: 'purple', label: '参数不等约束违例' },
   SCHEMA_RELATION_GREATER_THAN: { color: 'purple', label: '参数大于约束违例' },
   SCHEMA_RELATION_LESS_THAN: { color: 'purple', label: '参数小于约束违例' },
-  SCHEMA_RELATION_TIME_BEFORE: { color: 'purple', label: '时间先后约束违例（早于）' },
-  SCHEMA_RELATION_TIME_AFTER: { color: 'purple', label: '时间先后约束违例（晚于）' },
+  SCHEMA_RELATION_TIME_BEFORE: {
+    color: 'purple',
+    label: '时间先后约束违例（早于）',
+  },
+  SCHEMA_RELATION_TIME_AFTER: {
+    color: 'purple',
+    label: '时间先后约束违例（晚于）',
+  },
   SCHEMA_RELATION_COUNT_MATCHES: { color: 'purple', label: '数组数量约束违例' },
   SCHEMA_RELATION_SUM_MATCHES: { color: 'purple', label: '参数求和约束违例' },
-  RESPONSE_SCHEMA_NEW_STATUS: { color: 'orange', label: '响应出现未学习状态码' },
+  RESPONSE_SCHEMA_NEW_STATUS: {
+    color: 'orange',
+    label: '响应出现未学习状态码',
+  },
   RESPONSE_SCHEMA_NEW_FIELD: { color: 'orange', label: '响应出现未学习字段' },
   RESPONSE_SCHEMA_MISSING_FIELD: { color: 'gold', label: '响应缺少基线字段' },
   // 敏感数据、响应与服务端泄露
@@ -258,7 +318,10 @@ export const API_FINDING_TYPE_META: Record<string, { color: string; label: strin
   SENSITIVE_VALUE: { color: 'magenta', label: '请求含敏感数据值' },
   SENSITIVE_RESPONSE_FIELD: { color: 'magenta', label: '响应含敏感字段名' },
   SENSITIVE_RESPONSE_VALUE: { color: 'magenta', label: '响应包含敏感数据' },
-  SENSITIVE_RESPONSE_BODY_UNCHECKED: { color: 'orange', label: '响应敏感检测未完成' },
+  SENSITIVE_RESPONSE_BODY_UNCHECKED: {
+    color: 'orange',
+    label: '响应敏感检测未完成',
+  },
   SERVER_VERSION_DISCLOSURE: { color: 'orange', label: '服务端版本信息泄露' },
   SERVER_ERROR_DISCLOSURE: { color: 'volcano', label: '服务端错误详情泄露' },
   RESPONSE_MASK_FAILED: { color: 'red', label: '响应脱敏失败' },
@@ -267,8 +330,14 @@ export const API_FINDING_TYPE_META: Record<string, { color: string; label: strin
   RESPONSE_MASK_PLAN: { color: 'cyan', label: '已生成响应脱敏计划' },
   RESPONSE_FAIL_CLOSED: { color: 'red', label: '响应安全抑制（故障关闭）' },
   RESPONSE_ERROR_SIGNATURE: { color: 'orange', label: '响应异常错误特征' },
-  REQUEST_BODY_PRESERVE_SKIPPED: { color: 'volcano', label: '请求体超限跳过检测' },
-  REQUEST_BODY_TOO_LARGE_FAIL_CLOSED: { color: 'red', label: '请求体超限触发保护' },
+  REQUEST_BODY_PRESERVE_SKIPPED: {
+    color: 'volcano',
+    label: '请求体超限跳过检测',
+  },
+  REQUEST_BODY_TOO_LARGE_FAIL_CLOSED: {
+    color: 'red',
+    label: '请求体超限触发保护',
+  },
   // 行为、频率、配额与业务流程
   BEHAVIOR_ANOMALY: { color: 'volcano', label: '行为异常' },
   BEHAVIOR_RATE_SPIKE: { color: 'volcano', label: '访问速率突增' },
@@ -293,7 +362,10 @@ export const API_FINDING_TYPE_META: Record<string, { color: string; label: strin
   FLOWGUARD_VIOLATION: { color: 'red', label: '强流程状态违例' },
   FLOWGUARD_UNKNOWN: { color: 'orange', label: '强流程评估未知' },
   FLOWGUARD_STEP_CONFIRMED: { color: 'green', label: '强流程步骤已确认' },
-  FLOWGUARD_COMMIT_REJECTED: { color: 'volcano', label: '强流程令牌过期拒提交' },
+  FLOWGUARD_COMMIT_REJECTED: {
+    color: 'volcano',
+    label: '强流程令牌过期拒提交',
+  },
   FLOWGUARD_STEP_ACCEPTED_202: { color: 'blue', label: '强流程异步受理待完成' },
   FLOWGUARD_STEP_UNKNOWN: { color: 'orange', label: '强流程结果未知待对账' },
   // 认证、凭据与机器身份
@@ -313,27 +385,51 @@ export const API_FINDING_TYPE_META: Record<string, { color: string; label: strin
   AUTH_CREDENTIAL_REVOKED: { color: 'red', label: '已吊销凭据复用' },
   AUTH_CREDENTIAL_IP_SPREAD: { color: 'volcano', label: '凭据多来源 IP 使用' },
   AUTH_CREDENTIAL_CONCURRENCY: { color: 'volcano', label: '凭据异常并发使用' },
-  AUTH_CREDENTIAL_UNUSUAL_HOUR: { color: 'orange', label: '凭据非常规时段活跃' },
+  AUTH_CREDENTIAL_UNUSUAL_HOUR: {
+    color: 'orange',
+    label: '凭据非常规时段活跃',
+  },
   AUTH_CREDENTIAL_UA_CHANGE: { color: 'orange', label: '凭据客户端类型变更' },
   AUTH_ENV_ANOMALY_STACK: { color: 'red', label: '凭据多项环境异常叠加' },
-  CREDENTIAL_COOKIE_SENSITIVE: { color: 'volcano', label: 'Cookie 携带敏感凭据' },
+  CREDENTIAL_COOKIE_SENSITIVE: {
+    color: 'volcano',
+    label: 'Cookie 携带敏感凭据',
+  },
   IDENTITY_TOKEN_PRESENT: { color: 'blue', label: '携带认证请求头' },
   IDENTITY_COOKIE_PRESENT: { color: 'blue', label: '携带 Cookie 会话头' },
-  IDENTITY_HMAC_SIGNATURE_PRESENT: { color: 'blue', label: '携带 HMAC 签名凭据' },
+  IDENTITY_HMAC_SIGNATURE_PRESENT: {
+    color: 'blue',
+    label: '携带 HMAC 签名凭据',
+  },
   MACHINEID_FAILED: { color: 'red', label: '机器身份验证失败' },
-  MACHINEID_DEPENDENCY_UNAVAILABLE: { color: 'orange', label: '机器身份校验依赖不可用' },
-  MACHINEID_BODY_UNAVAILABLE: { color: 'orange', label: '机器身份内容摘要不可用' },
+  MACHINEID_DEPENDENCY_UNAVAILABLE: {
+    color: 'orange',
+    label: '机器身份校验依赖不可用',
+  },
+  MACHINEID_BODY_UNAVAILABLE: {
+    color: 'orange',
+    label: '机器身份内容摘要不可用',
+  },
   ID_COVERAGE_V1: { color: 'default', label: '机器身份校验覆盖观测' },
   // 文件安全
   FILE_DOUBLE_EXTENSION: { color: 'red', label: '文件双扩展名风险' },
   FILE_COMPLIANCE_VIOLATION: { color: 'volcano', label: '文件合规违规' },
   FILE_SENSITIVE_CONTENT: { color: 'magenta', label: '文件含敏感内容' },
-  FILE_SENSITIVE_CONTENT_NOT_INSPECTED: { color: 'orange', label: '文件敏感检测未完成' },
-  FILE_CONTENT_TYPE_MISMATCH: { color: 'volcano', label: '文件签名与声明类型不符' },
+  FILE_SENSITIVE_CONTENT_NOT_INSPECTED: {
+    color: 'orange',
+    label: '文件敏感检测未完成',
+  },
+  FILE_CONTENT_TYPE_MISMATCH: {
+    color: 'volcano',
+    label: '文件签名与声明类型不符',
+  },
   FILE_CONTENT_UNRECOGNIZED: { color: 'orange', label: '文件签名无法识别' },
   FILE_CONTENT_NOT_INSPECTED: { color: 'default', label: '文件内容签名未检测' },
   FILE_BULK_DOWNLOAD: { color: 'red', label: '同身份文件批量下载' },
-  FILE_DOWNLOAD_BLOCK_UNAVAILABLE: { color: 'orange', label: '文件下载阻断未生效' },
+  FILE_DOWNLOAD_BLOCK_UNAVAILABLE: {
+    color: 'orange',
+    label: '文件下载阻断未生效',
+  },
   FILE_WATERMARK_APPLIED: { color: 'cyan', label: '已添加文件水印' },
   FILE_SIGNATURE_EMBEDDED: { color: 'cyan', label: '已嵌入文件签名' },
   // 扫描器、WebShell、镜像、资源与报文解析
@@ -345,10 +441,19 @@ export const API_FINDING_TYPE_META: Record<string, { color: string; label: strin
   MIRROR_CAPTURE: { color: 'default', label: '镜像流量旁路观测' },
   WAF_DOWNSTREAM_INTERCEPT: { color: 'red', label: 'WAF 下游阻断' },
   PARSER_DUPLICATE_JSON_KEY: { color: 'orange', label: 'JSON 重复键解析异常' },
-  PARSER_DUPLICATE_QUERY_PARAM: { color: 'orange', label: '查询参数重复解析异常' },
+  PARSER_DUPLICATE_QUERY_PARAM: {
+    color: 'orange',
+    label: '查询参数重复解析异常',
+  },
   PARSER_DUPLICATE_HEADER: { color: 'orange', label: '请求头重复解析异常' },
-  PARSER_DUPLICATE_FORM_PARAM: { color: 'orange', label: '表单参数重复解析异常' },
-  PARSER_FIELD_COUNT_CAPPED: { color: 'orange', label: '请求字段数量超解析上限' },
+  PARSER_DUPLICATE_FORM_PARAM: {
+    color: 'orange',
+    label: '表单参数重复解析异常',
+  },
+  PARSER_FIELD_COUNT_CAPPED: {
+    color: 'orange',
+    label: '请求字段数量超解析上限',
+  },
   // gRPC 与 GraphQL
   GRPC_OBSERVED: { color: 'default', label: 'gRPC 报文帧观测' },
   GRPC_MALFORMED_FRAME: { color: 'volcano', label: 'gRPC 异常报文帧' },
@@ -359,11 +464,20 @@ export const API_FINDING_TYPE_META: Record<string, { color: string; label: strin
   GRPC_NO_UNARY_MESSAGE: { color: 'default', label: 'gRPC 请求无消息帧' },
   GRPC_READ_ERROR: { color: 'orange', label: 'gRPC 报文帧读取失败' },
   GRPC_STREAMING_OBSERVED: { color: 'orange', label: 'gRPC 流式调用检测降级' },
-  GRPC_UNSUPPORTED_ENCODING: { color: 'volcano', label: 'gRPC 不支持的压缩编码' },
-  GRPC_COMPRESSION_BUDGET_EXCEEDED: { color: 'red', label: 'gRPC 解压预算超限' },
+  GRPC_UNSUPPORTED_ENCODING: {
+    color: 'volcano',
+    label: 'gRPC 不支持的压缩编码',
+  },
+  GRPC_COMPRESSION_BUDGET_EXCEEDED: {
+    color: 'red',
+    label: 'gRPC 解压预算超限',
+  },
   GRPC_FIELD_VIOLATION: { color: 'red', label: 'gRPC 消息结构违规' },
   GRPC_ENUM_OUT_OF_RANGE: { color: 'red', label: 'gRPC 枚举值越界' },
-  GRPC_FIELD_VIOLATION_SUMMARY: { color: 'orange', label: 'gRPC 结构违例已截断' },
+  GRPC_FIELD_VIOLATION_SUMMARY: {
+    color: 'orange',
+    label: 'gRPC 结构违例已截断',
+  },
   GRPCGUARD_MALFORMED_FRAME: { color: 'red', label: 'gRPC 报文帧畸形' },
   GRPCGUARD_BUDGET_EXCEEDED: { color: 'red', label: 'gRPC 报文帧预算超限' },
   GQL_ADMISSION: { color: 'volcano', label: 'GraphQL 准入拒绝' },
@@ -377,11 +491,17 @@ export const API_FINDING_TYPE_META: Record<string, { color: string; label: strin
   LLM_TOPIC_VIOLATION: { color: 'volcano', label: 'LLM 提示词命中禁止主题' },
   LLM_PII_DETECTED: { color: 'magenta', label: 'LLM 提示词含敏感信息' },
   LLM_PROMPT_SIZE_EXCEEDED: { color: 'orange', label: 'LLM 提示词长度超限' },
-  LLM_OUTPUT_TOKEN_BUDGET_EXCEEDED: { color: 'volcano', label: 'LLM 输出 Token 超预算' },
+  LLM_OUTPUT_TOKEN_BUDGET_EXCEEDED: {
+    color: 'volcano',
+    label: 'LLM 输出 Token 超预算',
+  },
   LLM_OUTPUT_CONTENT_VIOLATION: { color: 'volcano', label: 'LLM 输出内容违规' },
   LLM_OUTPUT_PII_DETECTED: { color: 'magenta', label: 'LLM 输出含敏感信息' },
   LLM_OUTPUT_NOT_INSPECTED: { color: 'default', label: 'LLM 输出未完整检测' },
-  LLM_OUTPUT_PARTIALLY_INSPECTED: { color: 'default', label: 'LLM 输出部分检测' },
+  LLM_OUTPUT_PARTIALLY_INSPECTED: {
+    color: 'default',
+    label: 'LLM 输出部分检测',
+  },
   LLM_MCP_UNKNOWN_METHOD: { color: 'cyan', label: 'MCP 未知扩展方法' },
   LLM_MCP_SENSITIVE_ARG: { color: 'magenta', label: 'MCP 参数含敏感信息' },
   MCP_SUBJECT_UNTRUSTED: { color: 'red', label: 'MCP 调用主体未通过可信认证' },
@@ -394,14 +514,27 @@ export const API_FINDING_TYPE_META: Record<string, { color: string; label: strin
   MCP_HIGH_RISK_DENIED: { color: 'red', label: 'MCP 高风险工具默认拒绝' },
   MCP_UNSUPPORTED_SHAPE: { color: 'orange', label: 'MCP 不支持的批处理格式' },
   MCP_BUDGET_EXCEEDED: { color: 'volcano', label: 'MCP 消息结构超预算' },
-  MCP_RESULT_SCHEMA_VIOLATION: { color: 'red', label: 'MCP 工具返回 Schema 违规' },
-  MCP_RESULT_SENSITIVE_VALUE: { color: 'magenta', label: 'MCP 工具返回含敏感数据' },
+  MCP_RESULT_SCHEMA_VIOLATION: {
+    color: 'red',
+    label: 'MCP 工具返回 Schema 违规',
+  },
+  MCP_RESULT_SENSITIVE_VALUE: {
+    color: 'magenta',
+    label: 'MCP 工具返回含敏感数据',
+  },
   MCP_RESULT_BLOCKED_MIDSTREAM: { color: 'red', label: 'MCP 流式返回中途阻断' },
   MCP_COVERAGE_V1: { color: 'default', label: 'MCP 工具调用覆盖观测' },
-  MCPGUARD_DEPENDENCY_UNAVAILABLE: { color: 'orange', label: 'MCP 防护依赖不可用' },
+  MCPGUARD_DEPENDENCY_UNAVAILABLE: {
+    color: 'orange',
+    label: 'MCP 防护依赖不可用',
+  },
 }
 
-const FINDING_TYPE_PREFIX_FALLBACKS: { prefix: string; color: string; label: string }[] = [
+const FINDING_TYPE_PREFIX_FALLBACKS: {
+  prefix: string
+  color: string
+  label: string
+}[] = [
   { prefix: 'RESPONSE_SCHEMA_', color: 'orange', label: '响应模型偏离' },
   { prefix: 'RESPONSE_', color: 'orange', label: '响应安全异常' },
   { prefix: 'REQUEST_', color: 'volcano', label: '请求安全异常' },
@@ -439,7 +572,12 @@ const FINDING_TYPE_PREFIX_FALLBACKS: { prefix: string; color: string; label: str
 ]
 
 /** WAF 规则 ID 号段 → 中文风险分类（覆盖 Coraza 核心、OWASP CRS 4.x、扩展规则包与九章内置规则） */
-const WAF_RULE_ID_CATEGORY_RANGES: Array<{ min: number; max: number; color: string; label: string }> = [
+const WAF_RULE_ID_CATEGORY_RANGES: Array<{
+  min: number
+  max: number
+  color: string
+  label: string
+}> = [
   { min: 200000, max: 200999, color: 'orange', label: 'WAF 报文解析异常' },
   { min: 911000, max: 911999, color: 'orange', label: 'WAF HTTP 方法限制' },
   { min: 913000, max: 913999, color: 'cyan', label: 'WAF 扫描器检测' },
@@ -484,7 +622,10 @@ const WAF_RULE_ID_CATEGORY_RANGES: Array<{ min: number; max: number; color: stri
   { min: 9000000, max: 9000999, color: 'red', label: 'WAF 九章内置规则' },
 ]
 
-function getWafNumericFindingTypeMeta(ruleId: number): { color: string; label: string } {
+function getWafNumericFindingTypeMeta(ruleId: number): {
+  color: string
+  label: string
+} {
   for (const range of WAF_RULE_ID_CATEGORY_RANGES) {
     if (ruleId >= range.min && ruleId <= range.max) {
       return { color: range.color, label: `${range.label}（${ruleId}）` }
@@ -493,15 +634,21 @@ function getWafNumericFindingTypeMeta(ruleId: number): { color: string; label: s
   return { color: 'red', label: `WAF 规则命中（${ruleId}）` }
 }
 
-/** 查询风险发现类型展示元数据（支持精确命中、WAF_<规则号> 分类与动态前缀兜底，未知原样返回） */
-export function getApiFindingTypeMeta(type: string): { color: string; label: string } {
+/** 查询风险发现类型展示元数据（支持精确命中、Parser 规则码别名、WAF_<规则号> 分类与动态前缀兜底，未知原样返回） */
+export function getApiFindingTypeMeta(type: string): {
+  color: string
+  label: string
+} {
   if (!type) return { color: 'default', label: '-' }
   const direct = API_FINDING_TYPE_META[type]
   if (direct) return direct
   const upper = type.trim().toUpperCase()
   if (API_FINDING_TYPE_META[upper]) return API_FINDING_TYPE_META[upper]
+  const parserRuleLabel = lookupParserRuleCodeLabel(upper)
+  if (parserRuleLabel) return { color: 'orange', label: parserRuleLabel }
   const normalized = upper.replace(/[.\-\s]+/g, '_')
-  if (API_FINDING_TYPE_META[normalized]) return API_FINDING_TYPE_META[normalized]
+  if (API_FINDING_TYPE_META[normalized])
+    return API_FINDING_TYPE_META[normalized]
   const wafMatch = /^WAF_(\d+)$/.exec(normalized)
   if (wafMatch) {
     return getWafNumericFindingTypeMeta(Number(wafMatch[1]))
@@ -518,7 +665,10 @@ export function getApiFindingTypeMeta(type: string): { color: string; label: str
  * 风险发现处置状态（七态状态机，与 server 端 risk.go / 迁移 000042 词表一致）；
  * 未命中时 StatusTag 原样展示后端返回值。
  */
-export const API_FINDING_STATUS_META: Record<string, { color: string; label: string }> = {
+export const API_FINDING_STATUS_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   NEW: { color: 'red', label: '待确认' },
   CONFIRMED: { color: 'blue', label: '已确认' },
   IN_PROGRESS: { color: 'processing', label: '处理中' },
@@ -529,7 +679,10 @@ export const API_FINDING_STATUS_META: Record<string, { color: string; label: str
 }
 
 /** Schema 违例类型（覆盖通用违例码与网关 schema.* 规则 ID） */
-export const API_VIOLATION_TYPE_META: Record<string, { color: string; label: string }> = {
+export const API_VIOLATION_TYPE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   undefined_field: { color: 'orange', label: '未定义字段' },
   type_mismatch: { color: 'red', label: '类型不匹配' },
   missing_field: { color: 'gold', label: '缺失字段' },
@@ -546,36 +699,60 @@ export const API_VIOLATION_TYPE_META: Record<string, { color: string; label: str
   'schema.param_regex': { color: 'volcano', label: '参数格式不匹配' },
   'schema.param_nullable': { color: 'orange', label: '参数不允许为空' },
   'schema.param_empty': { color: 'orange', label: '参数不允许空值' },
-  'schema.param_constraint_invalid': { color: 'volcano', label: '参数约束校验失败' },
+  'schema.param_constraint_invalid': {
+    color: 'volcano',
+    label: '参数约束校验失败',
+  },
   'schema.relation_requires': { color: 'purple', label: '关联必填依赖缺失' },
   'schema.relation_mutex': { color: 'purple', label: '互斥参数同时出现' },
   'schema.relation_cooccurs': { color: 'purple', label: '共现参数不完整' },
   'schema.relation_equals': { color: 'purple', label: '参数相等约束违例' },
   'schema.relation_not_equals': { color: 'purple', label: '参数不等约束违例' },
-  'schema.relation_greater_than': { color: 'purple', label: '参数大于约束违例' },
+  'schema.relation_greater_than': {
+    color: 'purple',
+    label: '参数大于约束违例',
+  },
   'schema.relation_less_than': { color: 'purple', label: '参数小于约束违例' },
-  'schema.relation_time_after': { color: 'purple', label: '时间先后约束违例（晚于）' },
-  'schema.relation_time_before': { color: 'purple', label: '时间先后约束违例（早于）' },
+  'schema.relation_time_after': {
+    color: 'purple',
+    label: '时间先后约束违例（晚于）',
+  },
+  'schema.relation_time_before': {
+    color: 'purple',
+    label: '时间先后约束违例（早于）',
+  },
   'schema.relation_sum_matches': { color: 'purple', label: '参数求和校验违例' },
-  'schema.relation_count_matches': { color: 'purple', label: '参数数量校验违例' },
+  'schema.relation_count_matches': {
+    color: 'purple',
+    label: '参数数量校验违例',
+  },
 }
 
 /** 规范对比差异类型 */
-export const API_SPEC_DIFF_TYPE_META: Record<string, { color: string; label: string }> = {
+export const API_SPEC_DIFF_TYPE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   MISSING_IN_RUNTIME: { color: 'volcano', label: '运行时缺失' },
   MISSING_IN_SPEC: { color: 'orange', label: '规范缺失' },
   CHANGED: { color: 'gold', label: '定义变更' },
 }
 
 /** API 防护模式 */
-export const API_PROTECTION_MODE_META: Record<string, { color: string; label: string }> = {
+export const API_PROTECTION_MODE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   OFF: { color: 'default', label: '关闭' },
   OBSERVE: { color: 'gold', label: '观察' },
   PROTECT: { color: 'green', label: '防护' },
 }
 
 /** 三微模型成熟度阶段（与 server 端模型成熟度状态机一致）：配色按成熟度递进京蓝→金→绿 */
-export const MODEL_MATURITY_STAGE_META: Record<string, { color: string; label: string }> = {
+export const MODEL_MATURITY_STAGE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   LEARNING: { color: 'geekblue', label: '学习中' },
   CANDIDATE: { color: 'gold', label: '候选' },
   CONFIRMED: { color: 'green', label: '已确认' },
@@ -583,18 +760,22 @@ export const MODEL_MATURITY_STAGE_META: Record<string, { color: string; label: s
 }
 
 /** 运行时处置动作（final_action / action_taken，与 server/internal/apiruntime 一致） */
-export const API_ACTION_META: Record<string, { color: string; label: string }> = {
-  ALLOW: { color: 'green', label: '放行' },
-  BLOCK: { color: 'red', label: '阻断' },
-  TEMP_BLOCK: { color: 'red', label: '临时封禁' },
-  RATE_LIMIT: { color: 'orange', label: '限速' },
-  MASK_RESPONSE: { color: 'cyan', label: '响应脱敏' },
-  LOG: { color: 'default', label: '仅记录' },
-  OBSERVE: { color: 'gold', label: '仅观察' },
-}
+export const API_ACTION_META: Record<string, { color: string; label: string }> =
+  {
+    ALLOW: { color: 'green', label: '放行' },
+    BLOCK: { color: 'red', label: '阻断' },
+    TEMP_BLOCK: { color: 'red', label: '临时封禁' },
+    RATE_LIMIT: { color: 'orange', label: '限速' },
+    MASK_RESPONSE: { color: 'cyan', label: '响应脱敏' },
+    LOG: { color: 'default', label: '仅记录' },
+    OBSERVE: { color: 'gold', label: '仅观察' },
+  }
 
 /** 产品形态（apisecurity 策略接口 edition 字段；ENTERPRISE/STANDARD 为兼容值） */
-export const API_POLICY_EDITION_META: Record<string, { color: string; label: string }> = {
+export const API_POLICY_EDITION_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   waf: { color: 'blue', label: 'WAF 版' },
   wdsp: { color: 'purple', label: 'Web 动态防护版' },
   api: { color: 'geekblue', label: 'API 安全版' },
@@ -603,14 +784,20 @@ export const API_POLICY_EDITION_META: Record<string, { color: string; label: str
 }
 
 /** 认证类型（身份画像 auth_type，与 server/internal/apiassets 词表一致） */
-export const API_AUTH_TYPE_META: Record<string, { color: string; label: string }> = {
+export const API_AUTH_TYPE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   bearer_or_basic: { color: 'blue', label: '令牌/基本认证' },
   api_key: { color: 'geekblue', label: 'API Key' },
   cookie_session: { color: 'purple', label: 'Cookie 会话' },
 }
 
 /** 运行时检测器（details.detector，与 server 端 dsctx.DetectorMatch 一致） */
-export const API_DETECTOR_META: Record<string, { color: string; label: string }> = {
+export const API_DETECTOR_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   waf: { color: 'red', label: 'WAF 检测' },
   WAF: { color: 'red', label: 'WAF 检测' },
   admission: { color: 'volcano', label: 'API 准入检测' },
@@ -646,13 +833,19 @@ export const API_DETECTOR_META: Record<string, { color: string; label: string }>
 }
 
 /** 风险主体类型（finding.subject_type，与 server/internal/apiruntime 一致） */
-export const API_SUBJECT_TYPE_META: Record<string, { color: string; label: string }> = {
+export const API_SUBJECT_TYPE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   IDENTITY: { color: 'blue', label: '认证身份' },
   IP: { color: 'geekblue', label: 'IP 主体' },
 }
 
 /** 参数语义类型（与 server/internal/apimodels 语义推断词表一致） */
-export const API_SEMANTIC_TYPE_META: Record<string, { color: string; label: string }> = {
+export const API_SEMANTIC_TYPE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   id: { color: 'blue', label: 'ID' },
   uuid: { color: 'blue', label: 'UUID' },
   email: { color: 'orange', label: '邮箱' },
@@ -668,7 +861,10 @@ export const API_SEMANTIC_TYPE_META: Record<string, { color: string; label: stri
 
 /** 接口协议类型（api_endpoints.protocol_type，与网关分类器打标词表一致——任务书 §9 十三值
  *  另含历史值 REST/GRPC/WEBSOCKET；协议名为专有名词保持英文） */
-export const API_PROTOCOL_META: Record<string, { color: string; label: string }> = {
+export const API_PROTOCOL_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   REST_JSON: { color: 'blue', label: 'REST/JSON' },
   REST_XML: { color: 'geekblue', label: 'REST/XML' },
   FORM_API: { color: 'gold', label: 'Form 表单' },
@@ -689,13 +885,19 @@ export const API_PROTOCOL_META: Record<string, { color: string; label: string }>
 }
 
 /** 参数方向（api_parameter_models.direction，与 server 端词表一致） */
-export const API_PARAM_DIRECTION_META: Record<string, { color: string; label: string }> = {
+export const API_PARAM_DIRECTION_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   REQUEST: { color: 'blue', label: '请求' },
   RESPONSE: { color: 'purple', label: '响应' },
 }
 
 /** 参数位置（api_parameter_models.location，与 server 端词表一致） */
-export const API_PARAM_LOCATION_META: Record<string, { color: string; label: string }> = {
+export const API_PARAM_LOCATION_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   QUERY: { color: 'geekblue', label: '查询参数' },
   HEADER: { color: 'gold', label: '请求头' },
   BODY: { color: 'volcano', label: '请求体' },
@@ -704,7 +906,10 @@ export const API_PARAM_LOCATION_META: Record<string, { color: string; label: str
 }
 
 /** 参数基础类型（模型扁平 Schema 类型词表） */
-export const API_BASE_TYPE_META: Record<string, { color: string; label: string }> = {
+export const API_BASE_TYPE_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   string: { color: 'blue', label: '字符串' },
   number: { color: 'geekblue', label: '数字' },
   integer: { color: 'geekblue', label: '整数' },
@@ -715,7 +920,10 @@ export const API_BASE_TYPE_META: Record<string, { color: string; label: string }
 }
 
 /** 常见国家/地区码（ISO 3166-1 alpha-2）；未覆盖的码原样展示 */
-export const API_COUNTRY_META: Record<string, { color: string; label: string }> = {
+export const API_COUNTRY_META: Record<
+  string,
+  { color: string; label: string }
+> = {
   CN: { color: 'default', label: '中国' },
   HK: { color: 'default', label: '中国香港' },
   MO: { color: 'default', label: '中国澳门' },
@@ -746,10 +954,13 @@ export const API_COUNTRY_META: Record<string, { color: string; label: string }> 
  */
 export const API_FINDING_TITLE_LABELS: Record<string, string> = {
   // 生命周期与准入
-  'endpoint not in known baseline (shadow candidate)': '接口不在已知基线中（影子 API 候选）',
+  'endpoint not in known baseline (shadow candidate)':
+    '接口不在已知基线中（影子 API 候选）',
   'deprecated api still called': '已下线接口仍被调用',
-  'endpoint not in admission baseline (never discovered)': '接口不在准入基线中（从未发现的影子 API）',
-  'endpoint in baseline but not confirmed for admission': '接口已发现但尚未确认准入',
+  'endpoint not in admission baseline (never discovered)':
+    '接口不在准入基线中（从未发现的影子 API）',
+  'endpoint in baseline but not confirmed for admission':
+    '接口已发现但尚未确认准入',
   // 认证与凭据
   'api request without credential': 'API 请求未携带认证凭据',
   'x-api-key too short': 'X-API-Key 长度过短',
@@ -767,47 +978,72 @@ export const API_FINDING_TITLE_LABELS: Record<string, string> = {
   'credential-shaped value in url query': 'URL 查询参数中疑似包含凭据值',
   'sensitive cookie name observed': 'Cookie 中检测到敏感凭据字段',
   'credential used across multiple applications': '同一凭据跨多个应用复用',
-  'credential used from multiple user-agent families in window': '同一凭据短时间内跨多类客户端使用',
+  'credential used from multiple user-agent families in window':
+    '同一凭据短时间内跨多类客户端使用',
   'credential used from multiple source ips': '同一凭据从多个来源 IP 访问',
   'credential used by concurrent requests': '同一凭据存在异常并发请求',
   'credential active in unusual hour vs own baseline': '凭据在非常规时段活跃',
   'credential user-agent family changed': '凭据客户端类型发生变更',
-  'multiple environment anomalies for same credential': '同一凭据触发多项环境异常',
-  'multiple verified principals used the same passive device fingerprint': '多个已认证账号共用同一设备指纹（疑似群控）',
+  'multiple environment anomalies for same credential':
+    '同一凭据触发多项环境异常',
+  'multiple verified principals used the same passive device fingerprint':
+    '多个已认证账号共用同一设备指纹（疑似群控）',
   // 越权与字段权限
   'object access without credential': '未携带认证凭据访问对象资源',
-  'many distinct object identifiers accessed in a short window': '短时间内高频访问大量不同对象标识（疑似枚举）',
-  'sequential access across distinct object identifiers': '按顺序遍历访问多个不同对象标识（疑似对象枚举）',
-  'anonymous access to endpoint with confirmed role baseline': '匿名访问已确认角色基线的接口',
-  'request role has no allowed baseline for endpoint+method': '当前请求角色无该接口调用基线权限',
-  'forbidden field present in request body (mass assignment)': '请求体包含禁止写入字段（疑似批量赋值）',
+  'many distinct object identifiers accessed in a short window':
+    '短时间内高频访问大量不同对象标识（疑似枚举）',
+  'sequential access across distinct object identifiers':
+    '按顺序遍历访问多个不同对象标识（疑似对象枚举）',
+  'anonymous access to endpoint with confirmed role baseline':
+    '匿名访问已确认角色基线的接口',
+  'request role has no allowed baseline for endpoint+method':
+    '当前请求角色无该接口调用基线权限',
+  'forbidden field present in request body (mass assignment)':
+    '请求体包含禁止写入字段（疑似批量赋值）',
   'server-generated field provided by client': '客户端传入了服务端生成字段',
   'read-only field written in request body': '请求体尝试写入只读字段',
-  'admin-only field written by non-designated role': '非指定角色尝试写入管理员专用字段',
-  'forbidden field present in response body (excessive data exposure)': '响应体包含禁止返回字段（疑似过度数据暴露）',
-  'confirmed-sensitive field present in response body': '响应体包含已确认的敏感字段',
-  'incoming authz snapshot watermark below applied, config load rejected': '下发授权快照水位低于当前已生效水位，配置加载已拒绝',
+  'admin-only field written by non-designated role':
+    '非指定角色尝试写入管理员专用字段',
+  'forbidden field present in response body (excessive data exposure)':
+    '响应体包含禁止返回字段（疑似过度数据暴露）',
+  'confirmed-sensitive field present in response body':
+    '响应体包含已确认的敏感字段',
+  'incoming authz snapshot watermark below applied, config load rejected':
+    '下发授权快照水位低于当前已生效水位，配置加载已拒绝',
   // Schema / 参数关系 / 响应偏离 / 敏感数据
   'undefined field vs formal model': '请求包含正式模型未定义的字段',
   'required parameter missing': '缺少必填参数',
   'parameter constraint violated': '参数值违反模型约束',
-  'parameter constraint cannot be executed (observed only)': '参数约束暂无法执行校验（仅观察）',
+  'parameter constraint cannot be executed (observed only)':
+    '参数约束暂无法执行校验（仅观察）',
   'credential header present (redacted)': '检测到认证请求头（已脱敏）',
   'cookie header present (redacted)': '检测到 Cookie 请求头（已脱敏）',
-  'required companion parameter missing (requires relation)': '缺少关联必填参数（REQUIRES 依赖关系违例）',
-  'mutually exclusive parameters co-occur (mutex relation)': '互斥参数同时出现（MUTEX 互斥关系违例）',
-  'co-occurrence relation deviated (observe only)': '参数共现关系偏离基线（仅观察）',
+  'required companion parameter missing (requires relation)':
+    '缺少关联必填参数（REQUIRES 依赖关系违例）',
+  'mutually exclusive parameters co-occur (mutex relation)':
+    '互斥参数同时出现（MUTEX 互斥关系违例）',
+  'co-occurrence relation deviated (observe only)':
+    '参数共现关系偏离基线（仅观察）',
   'equal-value relation violated (equals relation)': '参数相等关系约束违例',
-  'distinct-value relation violated (not_equals relation)': '参数不等关系约束违例',
-  'numeric order relation violated (greater_than relation)': '参数大于关系约束违例',
-  'numeric order relation violated (less_than relation)': '参数小于关系约束违例',
-  'time order relation violated (time_before relation)': '时间先后关系约束违例（早于）',
-  'time order relation violated (time_after relation)': '时间先后关系约束违例（晚于）',
-  'array count relation violated (count_matches relation)': '数组数量关系约束违例',
+  'distinct-value relation violated (not_equals relation)':
+    '参数不等关系约束违例',
+  'numeric order relation violated (greater_than relation)':
+    '参数大于关系约束违例',
+  'numeric order relation violated (less_than relation)':
+    '参数小于关系约束违例',
+  'time order relation violated (time_before relation)':
+    '时间先后关系约束违例（早于）',
+  'time order relation violated (time_after relation)':
+    '时间先后关系约束违例（晚于）',
+  'array count relation violated (count_matches relation)':
+    '数组数量关系约束违例',
   'array sum relation violated (sum_matches relation)': '参数求和关系约束违例',
-  'response status not covered by learned response schema baseline': '响应状态码未覆盖在已学习响应基线中',
-  'response field not present in learned response schema baseline': '响应体出现未学习的新字段',
-  'learned baseline field missing from response': '响应体缺少已学习基线中的字段',
+  'response status not covered by learned response schema baseline':
+    '响应状态码未覆盖在已学习响应基线中',
+  'response field not present in learned response schema baseline':
+    '响应体出现未学习的新字段',
+  'learned baseline field missing from response':
+    '响应体缺少已学习基线中的字段',
   'sensitive field in url query': 'URL 查询参数包含敏感字段',
   'sensitive value in url query': 'URL 查询参数中检测到敏感数据值',
   'sensitive field name observed': '检测到敏感字段名',
@@ -817,11 +1053,16 @@ export const API_FINDING_TITLE_LABELS: Record<string, string> = {
   'response body value inspection incomplete': '响应体敏感值检测未完全覆盖',
   'response error signature observed': '响应中检测到异常错误特征',
   'response transform plan generated': '已生成响应脱敏转换计划',
-  'response suppressed: cannot process safely under fail-closed policy': '响应已抑制：严格防护策略下无法安全处理',
-  'partial content (206/content-range) suppressed under fail-closed policy to prevent response control bypass': '分段响应（206/Content-Range）已在严格防护策略下抑制，防止绕过响应控制',
-  'response mask skipped: partial content (206/content-range), original delivered': '已跳过响应脱敏：分段响应（206/Content-Range）按原样放行',
-  'response mask transform failed, suppressed by fail-closed policy': '响应脱敏转换失败，已在严格防护策略下抑制响应',
-  'response mask transform failed, original delivered (fail-open)': '响应脱敏转换失败，已按原样放行',
+  'response suppressed: cannot process safely under fail-closed policy':
+    '响应已抑制：严格防护策略下无法安全处理',
+  'partial content (206/content-range) suppressed under fail-closed policy to prevent response control bypass':
+    '分段响应（206/Content-Range）已在严格防护策略下抑制，防止绕过响应控制',
+  'response mask skipped: partial content (206/content-range), original delivered':
+    '已跳过响应脱敏：分段响应（206/Content-Range）按原样放行',
+  'response mask transform failed, suppressed by fail-closed policy':
+    '响应脱敏转换失败，已在严格防护策略下抑制响应',
+  'response mask transform failed, original delivered (fail-open)':
+    '响应脱敏转换失败，已按原样放行',
   'response fields masked': '响应体敏感字段已完成脱敏',
   'server implementation header observed': '响应头暴露服务端实现信息',
   'server error details observed in response': '响应体暴露服务端错误详情',
@@ -837,40 +1078,60 @@ export const API_FINDING_TITLE_LABELS: Record<string, string> = {
   'per-object access rate exceeded': '单对象访问频率超限',
   'pagination size exceeded': '分页拉取大小超限',
   'batch size exceeded': '批量请求数量超限',
-  'anonymous principal reached non-first flow step': '匿名主体访问非首步业务流程节点',
-  'flow step reached without observed predecessors': '跳过前置步骤直接访问业务流程节点',
+  'anonymous principal reached non-first flow step':
+    '匿名主体访问非首步业务流程节点',
+  'flow step reached without observed predecessors':
+    '跳过前置步骤直接访问业务流程节点',
   'flow step sequence regression': '业务流程步骤顺序回退异常',
   'duplicate submit within short window': '短时间内重复提交业务请求',
-  'object state transition violates declared flow': '对象状态流转违反已声明的业务流程',
-  'flow step call rate exceeds baseline within short window': '流程步骤调用速率超出短窗基线',
-  'flow call rate exceeds baseline within short window': '业务流程调用速率超出短窗基线',
+  'object state transition violates declared flow':
+    '对象状态流转违反已声明的业务流程',
+  'flow step call rate exceeds baseline within short window':
+    '流程步骤调用速率超出短窗基线',
+  'flow call rate exceeds baseline within short window':
+    '业务流程调用速率超出短窗基线',
   'flow step executed after cancellation': '取消操作后仍继续执行流程步骤',
   'strong flow step violates reservation state': '强流程步骤违反预留状态约束',
-  'strong flow evaluation unknown (fail-open, disclosed)': '强流程评估结果未知（已放行并披露）',
+  'strong flow evaluation unknown (fail-open, disclosed)':
+    '强流程评估结果未知（已放行并披露）',
   'strong flow step confirmed by success rule': '强流程步骤已按成功规则确认',
-  'strong flow commit rejected (stale fencing token, newer state preserved)': '强流程提交被拒绝（令牌已过期，已保留最新状态）',
-  'strong flow step accepted (202 pending completion, not auto-confirmed)': '强流程步骤已受理（202 待完成，未自动确认）',
-  'strong flow step outcome unknown (f04: not auto-released, pending reconciliation)': '强流程步骤结果未知（未自动释放，待对账）',
-  'strong flow response-phase action rejected (fencing)': '强流程响应阶段动作被拒绝（令牌校验未通过）',
+  'strong flow commit rejected (stale fencing token, newer state preserved)':
+    '强流程提交被拒绝（令牌已过期，已保留最新状态）',
+  'strong flow step accepted (202 pending completion, not auto-confirmed)':
+    '强流程步骤已受理（202 待完成，未自动确认）',
+  'strong flow step outcome unknown (f04: not auto-released, pending reconciliation)':
+    '强流程步骤结果未知（未自动释放，待对账）',
+  'strong flow response-phase action rejected (fencing)':
+    '强流程响应阶段动作被拒绝（令牌校验未通过）',
   // 文件 / 扫描 / WebShell / WAF / 镜像
-  'double file extension observed (inner extension may disguise real type)': '检测到文件双扩展名（内层扩展名可能伪装真实类型）',
+  'double file extension observed (inner extension may disguise real type)':
+    '检测到文件双扩展名（内层扩展名可能伪装真实类型）',
   'file signature is not recognized': '无法识别文件内容签名',
   'file signature differs from declared type': '文件实际签名与声明类型不一致',
   'file content signature was not inspected': '未检测文件内容签名',
   'sensitive value observed in file text': '上传文件文本中检测到敏感数据',
-  'file text was not fully inspected for sensitive values': '文件文本敏感数据检测未完全覆盖',
-  'file compliance download block not enforced: response already streamed (fail-open)': '文件合规下载阻断未生效：响应已开始流式输出（已放行）',
+  'file text was not fully inspected for sensitive values':
+    '文件文本敏感数据检测未完全覆盖',
+  'file compliance download block not enforced: response already streamed (fail-open)':
+    '文件合规下载阻断未生效：响应已开始流式输出（已放行）',
   'inline html watermark applied': '已为内联 HTML 页面添加水印',
   'download file watermark applied': '已为下载文件添加水印',
   'download file signature embedded': '已为下载文件嵌入防篡改签名',
-  'api scan header observed (no verification key configured, presence only)': '检测到主动扫描标记头（未配置验签密钥，仅作存在标记）',
-  'api scan traffic identified (signature verified)': '识别到已验签的主动扫描流量',
-  'scan header present with invalid signature (forgery suspect)': '扫描标记头签名无效（疑似伪造扫描流量）',
-  'encrypted webshell c&c session suspected (behavioral multi-signal heuristic)': '疑似加密 WebShell/远控通信会话',
-  'request blocked by downstream waf (coraza interruption)': '请求已被下游 WAF 引擎阻断',
-  'request passively reconstructed from mirrored traffic (span/tap); detect-only, enforcement not possible': '旁路镜像流量（SPAN/TAP）被动还原请求：仅检测观测，无法阻断',
+  'api scan header observed (no verification key configured, presence only)':
+    '检测到主动扫描标记头（未配置验签密钥，仅作存在标记）',
+  'api scan traffic identified (signature verified)':
+    '识别到已验签的主动扫描流量',
+  'scan header present with invalid signature (forgery suspect)':
+    '扫描标记头签名无效（疑似伪造扫描流量）',
+  'encrypted webshell c&c session suspected (behavioral multi-signal heuristic)':
+    '疑似加密 WebShell/远控通信会话',
+  'request blocked by downstream waf (coraza interruption)':
+    '请求已被下游 WAF 引擎阻断',
+  'request passively reconstructed from mirrored traffic (span/tap); detect-only, enforcement not possible':
+    '旁路镜像流量（SPAN/TAP）被动还原请求：仅检测观测，无法阻断',
   'failed to parse request body.': '请求体解析失败',
-  'multipart request body failed strict validation.': 'Multipart 请求体严格校验失败',
+  'multipart request body failed strict validation.':
+    'Multipart 请求体严格校验失败',
   // LLM / MCP / gRPC / GraphQL / 管线
   'prompt injection pattern observed': '检测到 LLM 提示词注入特征',
   'llm model not in allowed list': '调用了未在允许列表中的 LLM 模型',
@@ -878,52 +1139,99 @@ export const API_FINDING_TITLE_LABELS: Record<string, string> = {
   'llm prompt contains a sensitive data pattern': 'LLM 提示词包含敏感数据特征',
   'llm prompt exceeds the configured size budget': 'LLM 提示词超出长度预算上限',
   'llm prompt matches a harmful content rule': 'LLM 提示词命中违规内容规则',
-  'llm requested output token limit exceeds the application budget': 'LLM 请求的输出 Token 上限超出应用预算',
+  'llm requested output token limit exceeds the application budget':
+    'LLM 请求的输出 Token 上限超出应用预算',
   'llm output matches a harmful content rule': 'LLM 输出命中违规内容规则',
   'llm output contains a sensitive data pattern': 'LLM 输出包含敏感数据特征',
-  'llm output content was not available for complete inspection': 'LLM 输出内容未能完整检测',
-  'llm output inspection reached the text budget': 'LLM 输出检测达到文本长度上限',
-  'mcp json-rpc method not in known vocabulary': 'MCP JSON-RPC 方法不在已知词表中',
-  'sensitive value observed in mcp tool call arguments': 'MCP 工具调用参数中检测到敏感数据',
+  'llm output content was not available for complete inspection':
+    'LLM 输出内容未能完整检测',
+  'llm output inspection reached the text budget':
+    'LLM 输出检测达到文本长度上限',
+  'mcp json-rpc method not in known vocabulary':
+    'MCP JSON-RPC 方法不在已知词表中',
+  'sensitive value observed in mcp tool call arguments':
+    'MCP 工具调用参数中检测到敏感数据',
   'mcp tool call budget exceeded': 'MCP 工具调用配额超限',
   'mcp candidate coverage': 'MCP 候选流量覆盖观测',
-  'mcp batch shape (removed in frozen protocol revision): pass through in observe mode': '检测到已废弃的 MCP 批处理格式（观察模式放行）',
-  'mcp protect binding endpoint not covered by jwt trust chain (fail-open, disclosed)': 'MCP 防护绑定接口未纳入 JWT 信任链覆盖（已放行并披露）',
-  'mcp sse result check degraded to passthrough (budget)': 'MCP SSE 返回结果检测超预算降级为透传',
-  'mcp tool result blocked midstream (event withheld, connection closed, forwarded bytes disclosed honestly)': 'MCP 工具流式返回结果已中途阻断（当前事件已拦截并关闭连接）',
+  'mcp batch shape (removed in frozen protocol revision): pass through in observe mode':
+    '检测到已废弃的 MCP 批处理格式（观察模式放行）',
+  'mcp protect binding endpoint not covered by jwt trust chain (fail-open, disclosed)':
+    'MCP 防护绑定接口未纳入 JWT 信任链覆盖（已放行并披露）',
+  'mcp sse result check degraded to passthrough (budget)':
+    'MCP SSE 返回结果检测超预算降级为透传',
+  'mcp tool result blocked midstream (event withheld, connection closed, forwarded bytes disclosed honestly)':
+    'MCP 工具流式返回结果已中途阻断（当前事件已拦截并关闭连接）',
+  'mcp session id reused by a different principal':
+    'MCP 会话 ID 被不同主体复用（疑似会话劫持）',
+  'unregistered mcp tool advertised in tools/list response':
+    'tools/list 响应中广播了未登记的 MCP 工具',
+  'semantic firewall blocked high-confidence malicious content':
+    '本地语义防火墙阻断高置信恶意内容',
+  'semantic firewall observed high-confidence malicious content':
+    '本地语义防火墙观测到高置信恶意内容',
+  'semantic firewall observed suspicious content':
+    '本地语义防火墙观测到可疑内容',
   'grpc frames observed': '观测到 gRPC 报文帧',
   'grpc malformed frame': 'gRPC 报文帧格式异常',
   'grpc frame budget exceeded': 'gRPC 报文帧超出预算上限',
   'grpc compression budget exceeded': 'gRPC 压缩报文解压超出预算上限',
-  'grpc compressed frame observed while compression not allowed': '未允许压缩时检测到 gRPC 压缩帧',
+  'grpc compressed frame observed while compression not allowed':
+    '未允许压缩时检测到 gRPC 压缩帧',
   'grpc message decode failed': 'gRPC 消息解码失败',
   'grpc sensitive field value observed': 'gRPC 消息中检测到敏感字段值',
   'grpc unary coverage': 'gRPC 一元调用覆盖观测',
   'grpc request carries no message frame': 'gRPC 请求未携带消息帧',
-  'grpc message decode failed (not a violation, fail-open)': 'gRPC 消息解码失败（不计违规，已放行）',
-  'grpc compressed message stream corrupt (not a violation, fail-open)': 'gRPC 压缩消息流损坏（不计违规，已放行）',
+  'grpc message decode failed (not a violation, fail-open)':
+    'gRPC 消息解码失败（不计违规，已放行）',
+  'grpc compressed message stream corrupt (not a violation, fail-open)':
+    'gRPC 压缩消息流损坏（不计违规，已放行）',
   'grpc frame source read error (fail-open)': 'gRPC 帧源读取失败（已放行）',
-  'grpc gzip stream corrupt (not a violation, fail-open)': 'gRPC gzip 流损坏（不计违规，已放行）',
-  'grpc streaming call detected: deep inspection degraded (not covered, not passed)': '检测到 gRPC 流式调用：深度检测已降级',
+  'grpc gzip stream corrupt (not a violation, fail-open)':
+    'gRPC gzip 流损坏（不计违规，已放行）',
+  'grpc streaming call detected: deep inspection degraded (not covered, not passed)':
+    '检测到 gRPC 流式调用：深度检测已降级',
   'grpc encoding not implemented': '暂不支持的 gRPC 编码格式',
   'grpc message structure violation': 'gRPC 消息结构违反约束',
   'grpc structure violations truncated': 'gRPC 结构违例明细已截断',
-  'machine identity dependency unavailable (fail-open observe / 503 protect, not a proof failure)': '机器身份校验依赖不可用（观察模式放行 / 防护模式返回 503）',
-  'machine identity content-digest not evaluated (body unreadable/over budget, not invalid)': '机器身份内容摘要未评估（请求体不可读或超限）',
+  'machine identity dependency unavailable (fail-open observe / 503 protect, not a proof failure)':
+    '机器身份校验依赖不可用（观察模式放行 / 防护模式返回 503）',
+  'machine identity content-digest not evaluated (body unreadable/over budget, not invalid)':
+    '机器身份内容摘要未评估（请求体不可读或超限）',
   'machine identity coverage': '机器身份校验覆盖观测',
-  'api request body exceeds preserve limit or read failed: metadata-only inspection performed': 'API 请求体超出缓存上限或读取失败（仅执行元数据检测）',
-  'api request phase skipped: request body exceeds preserve limit or read failed (fail-open)': '已跳过 API 请求检测阶段：请求体超出缓存上限或读取失败（已放行）',
-  'request body exceeds inspection limit under fail-closed or body-dependent protect policy': '请求体超出检测上限（防护策略触发保护）',
+  'api request body exceeds preserve limit or read failed: metadata-only inspection performed':
+    'API 请求体超出缓存上限或读取失败（仅执行元数据检测）',
+  'api request phase skipped: request body exceeds preserve limit or read failed (fail-open)':
+    '已跳过 API 请求检测阶段：请求体超出缓存上限或读取失败（已放行）',
+  'request body exceeds inspection limit under fail-closed or body-dependent protect policy':
+    '请求体超出检测上限（防护策略触发保护）',
   'graphql request body exceeds inspection limit': 'GraphQL 请求体超出检测上限',
-  'trusted graphql document (digest allowlisted), cost check bypassed': '受信任的 GraphQL 文档（摘要白名单已跳过复杂度检查）',
+  'trusted graphql document (digest allowlisted), cost check bypassed':
+    '受信任的 GraphQL 文档（摘要白名单已跳过复杂度检查）',
 }
 
-const PARSER_LOCATION_ZH: Record<string, string> = {
+/** 报文解析规则码 → 中文规则名（gateway/dynamic_security/detectors/parserambiguity.go） */
+export const PARSER_RULE_CODE_ZH: Record<string, string> = {
+  'PARSER-DUP-JSON-001': 'JSON 重复键解析异常',
+  'PARSER-DUP-QUERY-001': '查询参数重复解析异常',
+  'PARSER-DUP-HEADER-001': '请求头重复解析异常',
+  'PARSER-DUP-FORM-001': '表单参数重复解析异常',
+  'PARSER-FIELD-CAP-001': '请求字段数量超解析上限',
+}
+
+function lookupParserRuleCodeLabel(raw: string): string | undefined {
+  const upper = raw.trim().toUpperCase()
+  if (PARSER_RULE_CODE_ZH[upper]) return PARSER_RULE_CODE_ZH[upper]
+  const dashed = upper.replace(/[._\s]+/g, '-')
+  return PARSER_RULE_CODE_ZH[dashed]
+}
+
+/** 报文解析参数位置 → 中文名 */
+export const PARSER_LOCATION_ZH: Record<string, string> = {
   query: '查询',
   body: '请求体',
-  json: 'JSON ',
+  json: 'JSON',
   header: '请求头',
-  cookie: 'Cookie ',
+  cookie: 'Cookie',
   form: '表单',
 }
 
@@ -964,7 +1272,10 @@ export interface ApiFindingTitleContext {
   detail?: unknown
 }
 
-function extractNumericWafRuleId(trimmedTitle: string, context?: ApiFindingTitleContext): number | null {
+function extractNumericWafRuleId(
+  trimmedTitle: string,
+  context?: ApiFindingTitleContext,
+): number | null {
   const fromSlug = (raw?: string | null): number | null => {
     if (!raw) return null
     const m = /^WAF_(\d+)$/i.exec(raw.trim())
@@ -976,7 +1287,11 @@ function extractNumericWafRuleId(trimmedTitle: string, context?: ApiFindingTitle
   const byTitleSlug = fromSlug(trimmedTitle)
   if (byTitleSlug) return byTitleSlug
 
-  if (context?.ruleId !== undefined && context?.ruleId !== null && context?.ruleId !== '') {
+  if (
+    context?.ruleId !== undefined &&
+    context?.ruleId !== null &&
+    context?.ruleId !== ''
+  ) {
     const rawId = String(context.ruleId).trim()
     const isWaf =
       !context.detector ||
@@ -988,10 +1303,18 @@ function extractNumericWafRuleId(trimmedTitle: string, context?: ApiFindingTitle
     }
   }
 
-  if (context?.detail && typeof context.detail === 'object' && !Array.isArray(context.detail)) {
+  if (
+    context?.detail &&
+    typeof context.detail === 'object' &&
+    !Array.isArray(context.detail)
+  ) {
     const rec = context.detail as Record<string, unknown>
-    const det = typeof rec.detector === 'string' ? rec.detector.trim().toLowerCase() : ''
-    const rid = rec.rule_id !== undefined && rec.rule_id !== null ? String(rec.rule_id).trim() : ''
+    const det =
+      typeof rec.detector === 'string' ? rec.detector.trim().toLowerCase() : ''
+    const rid =
+      rec.rule_id !== undefined && rec.rule_id !== null
+        ? String(rec.rule_id).trim()
+        : ''
     if (det === 'waf' && /^\d+$/.test(rid)) {
       const n = Number(rid)
       if (n > 0) return n
@@ -1008,7 +1331,10 @@ function hasCjkText(s: string): boolean {
  * 将网关检测器/WAF 规则产出的英文风险标题/检测消息格式化为中文展示文案；
  * 已经是中文或未命中映射的文案原样返回，不伪造语义。
  */
-export function formatApiFindingTitle(title?: string | null, context?: ApiFindingTitleContext): string {
+export function formatApiFindingTitle(
+  title?: string | null,
+  context?: ApiFindingTitleContext,
+): string {
   if (!title) return ''
   const trimmed = title.trim()
   if (!trimmed) return ''
@@ -1022,9 +1348,12 @@ export function formatApiFindingTitle(title?: string | null, context?: ApiFindin
   }
 
   // 动态模板：filecomp.go `file compliance rule matched (%s %q)`
-  const fileCompliance = /^file compliance rule matched\s*\((\S+)\s+"([^"]*)"\)$/i.exec(trimmed)
+  const fileCompliance =
+    /^file compliance rule matched\s*\((\S+)\s+"([^"]*)"\)$/i.exec(trimmed)
   if (fileCompliance) {
-    const matchKind = FILE_COMPLIANCE_MATCH_ZH[fileCompliance[1].toUpperCase()] ?? fileCompliance[1]
+    const matchKind =
+      FILE_COMPLIANCE_MATCH_ZH[fileCompliance[1].toUpperCase()] ??
+      fileCompliance[1]
     return `命中文件合规规则（${matchKind} "${fileCompliance[2]}"）`
   }
 
@@ -1037,7 +1366,10 @@ export function formatApiFindingTitle(title?: string | null, context?: ApiFindin
   }
 
   // 动态模板：graphql.go `graphql budget exceeded: %s (cost=%d budget=%d)`
-  const gqlBudget = /^graphql budget exceeded:\s*(.+?)\s*\(cost=(\d+)\s+budget=(\d+)\)$/i.exec(trimmed)
+  const gqlBudget =
+    /^graphql budget exceeded:\s*(.+?)\s*\(cost=(\d+)\s+budget=(\d+)\)$/i.exec(
+      trimmed,
+    )
   if (gqlBudget) {
     const rawReason = gqlBudget[1].trim()
     const reasonZh = GQL_BUDGET_REASON_ZH[rawReason] ?? rawReason
@@ -1045,16 +1377,35 @@ export function formatApiFindingTitle(title?: string | null, context?: ApiFindin
   }
 
   // 动态模板：parserambiguity.go `%s %s: duplicate %s parameter %q (x%d)`
-  const dupParam = /^([A-Z0-9-]+)\s+[^:]+:\s*duplicate\s+(\S+)\s+parameter\s+"([^"]+)"\s+\(x(\d+)\)$/i.exec(trimmed)
+  const dupParam =
+    /^([A-Z0-9-]+)\s+[^:]+:\s*duplicate\s+(\S+)\s+parameter\s+"([^"]+)"\s+\(x(\d+)\)$/i.exec(
+      trimmed,
+    )
   if (dupParam) {
-    const loc = PARSER_LOCATION_ZH[dupParam[2].toLowerCase()] ?? `${dupParam[2]} `
-    return `检测到重复的${loc}参数「${dupParam[3]}」（共 ${dupParam[4]} 次，规则 ${dupParam[1]}）`
+    const locKey = dupParam[2].toLowerCase()
+    const locLabel = PARSER_LOCATION_ZH[locKey]
+    const target =
+      locKey === 'json'
+        ? ' JSON 键'
+        : locKey === 'cookie'
+          ? ' Cookie 参数'
+          : `${locLabel ?? `${dupParam[2]} `}参数`
+    return `检测到重复的${target}「${dupParam[3]}」（共 ${dupParam[4]} 次）`
   }
 
   // 动态模板：parserambiguity.go `PARSER-FIELD-CAP-001 %s: field count cap reached (%s), excess fields not parsed`
-  const fieldCap = /^PARSER-FIELD-CAP-001\s+[^:]+:\s*field count cap reached\s*\(([^)]+)\),\s*excess fields not parsed$/i.exec(trimmed)
+  const fieldCap =
+    /^PARSER-FIELD-CAP-001\s+[^:]+:\s*field count cap reached\s*\(([^)]+)\),\s*excess fields not parsed$/i.exec(
+      trimmed,
+    )
   if (fieldCap) {
-    return `请求字段数量达到解析上限（${fieldCap[1]}），超出字段未解析`
+    const locs = fieldCap[1]
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => PARSER_LOCATION_ZH[s.toLowerCase()] ?? s)
+      .join('、')
+    return `请求字段数量达到解析上限（${locs || fieldCap[1]}），超出字段未解析`
   }
 
   // CRS 980170 异常评分汇总英文长日志
@@ -1069,7 +1420,10 @@ export function formatApiFindingTitle(title?: string | null, context?: ApiFindin
     if (coreTitle) return coreTitle
     const isSlugTitle = /^WAF_\d+$/i.test(trimmed)
     if (isSlugTitle) {
-      return CRS_RULE_NAMES_ZH[wafRuleId] ?? getWafNumericFindingTypeMeta(wafRuleId).label
+      return (
+        CRS_RULE_NAMES_ZH[wafRuleId] ??
+        getWafNumericFindingTypeMeta(wafRuleId).label
+      )
     }
     const localized = ruleMessageZh({ rule_id: wafRuleId, message: trimmed })
     if (localized && hasCjkText(localized)) {
@@ -1083,9 +1437,13 @@ export function formatApiFindingTitle(title?: string | null, context?: ApiFindin
     }
   }
 
-  // 兜底：部分检测器（如 authzdecide / mcpguard / machineid）不传 Message 时，
-  // 服务端以 finding_type 作为标题落库（如 AUTHZ_BOLA_001、MCP_TOOL_NOT_IN_CATALOG、MACHINEID_FAILED）
+  // 兜底：部分检测器（如 authzdecide / mcpguard / machineid / parser）不传 Message 时，
+  // 服务端以 finding_type 或规则码作为标题落库（如 AUTHZ_BOLA_001、PARSER-DUP-HEADER-001、MACHINEID_FAILED）
   if (/^[A-Za-z][A-Za-z0-9._-]{1,63}$/.test(trimmed)) {
+    const parserRuleLabel = lookupParserRuleCodeLabel(trimmed)
+    if (parserRuleLabel) {
+      return parserRuleLabel
+    }
     const normalized = trimmed.toUpperCase().replace(/[.-]+/g, '_')
     const exactTypeMeta = API_FINDING_TYPE_META[normalized]
     if (exactTypeMeta) {

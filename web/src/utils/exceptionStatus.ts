@@ -1,5 +1,7 @@
-import type { ExceptionItem } from '../types'
+import type { ExceptionItem, ExceptionPublishState } from '../types'
 import { EXCEPTION_ACTION_META } from './stage4'
+
+export type { ExceptionPublishState } from '../types'
 
 /**
  * 例外派生状态（P0-04 §8）：由草稿字段 + 有效期时间 + （可获得的）发布/节点回执数据计算。
@@ -31,21 +33,13 @@ export const EXCEPTION_DERIVED_STATUS_META: Record<
   DISABLED: { color: 'default', label: '已停用' },
 }
 
-/** 发布/节点回执数据（来自既有发布数据；无数据时为 undefined） */
-export interface ExceptionPublishState {
-  /** 发布侧状态：NOT_PUBLISHED / PUBLISHING / PUBLISHED / PARTIAL */
-  state?: string | null
-  /** 目标节点总数（有节点回执明细时非空） */
-  nodes_total?: number | null
-  /** 已回执（实际生效）节点数 */
-  nodes_acknowledged?: number | null
-}
-
 export interface ExceptionStatusInput {
   /** 后端原始状态（ENABLED / DISABLED / EXPIRED / DRAFT…） */
   status?: string | null
   /** 校验状态（VALID / NEEDS_REVIEW） */
   validation_status?: string | null
+  /** 是否临时例外；明确为 false 时忽略历史遗留的失效时间 */
+  is_temporary?: boolean | null
   /** 失效时间（RFC3339；半开区间上界，now >= until 即过期） */
   effective_until?: string | null
   /** 发布/节点回执数据；取不到时传 undefined，不得伪造 */
@@ -63,19 +57,26 @@ export interface ExceptionStatusInput {
  * 5. 非 ENABLED（DRAFT 等）→ DRAFT
  * 6. ENABLED 后按发布/节点回执推导；无回执数据一律 ENABLED_NOT_PUBLISHED（「未发布/未知」）
  */
-export function computeExceptionDerivedStatus(input: ExceptionStatusInput): ExceptionDerivedStatus {
+export function computeExceptionDerivedStatus(
+  input: ExceptionStatusInput,
+): ExceptionDerivedStatus {
   const now = input.now ?? Date.now()
-  const until = input.effective_until ? Date.parse(input.effective_until) : Number.NaN
+  const until =
+    input.is_temporary !== false && input.effective_until
+      ? Date.parse(input.effective_until)
+      : Number.NaN
   const untilMs = Number.isNaN(until) ? null : until
 
-  if (input.status === 'ENABLED' && untilMs !== null && now >= untilMs) return 'EXPIRED'
+  if (input.status === 'ENABLED' && untilMs !== null && now >= untilMs)
+    return 'EXPIRED'
   if (input.status === 'EXPIRED') return 'EXPIRED'
   if (input.validation_status === 'NEEDS_REVIEW') return 'NEEDS_REVIEW'
   if (input.status === 'DISABLED') return 'DISABLED'
   if (input.status !== 'ENABLED') return 'DRAFT'
 
   const pub = input.publish
-  if (!pub || !pub.state || pub.state === 'NOT_PUBLISHED') return 'ENABLED_NOT_PUBLISHED'
+  if (!pub || !pub.state || pub.state === 'NOT_PUBLISHED')
+    return 'ENABLED_NOT_PUBLISHED'
   if (pub.state === 'PUBLISHING') return 'PUBLISHING'
 
   const total = pub.nodes_total
@@ -93,13 +94,15 @@ export function deriveExceptionStatus(
   record: Pick<
     ExceptionItem,
     'status' | 'validation_status' | 'effective_until'
-  >,
+  > &
+    Partial<Pick<ExceptionItem, 'is_temporary'>>,
   publish?: ExceptionPublishState | null,
   now?: number,
 ): ExceptionDerivedStatus {
   return computeExceptionDerivedStatus({
     status: record.status,
     validation_status: record.validation_status,
+    is_temporary: record.is_temporary,
     effective_until: record.effective_until,
     publish,
     now,
@@ -107,10 +110,16 @@ export function deriveExceptionStatus(
 }
 
 /** P0-04 §3：WAF 引擎不支持新启用的历史动作（禁止整请求 DetectionOnly 替代语义） */
-export const UNSUPPORTED_WAF_ACTIONS: readonly string[] = ['LOG_ONLY', 'ADJUST_SCORE']
+export const UNSUPPORTED_WAF_ACTIONS: readonly string[] = [
+  'LOG_ONLY',
+  'ADJUST_SCORE',
+]
 
 /** 动作是否支持新启用（按目标引擎；历史记录保留可读但拒绝启用） */
-export function isActionSupportedForNewEnable(engine: string | undefined, action: string): boolean {
+export function isActionSupportedForNewEnable(
+  engine: string | undefined,
+  action: string,
+): boolean {
   if ((engine ?? 'WAF') === 'API') return action === 'OBSERVE_RULE'
   return !UNSUPPORTED_WAF_ACTIONS.includes(action)
 }
@@ -124,7 +133,10 @@ export function isActionSupportedForNewEnable(engine: string | undefined, action
 export function getExceptionEnableBlockers(
   record: Pick<
     ExceptionItem,
-    'validation_status' | 'unsupported_reasons' | 'target_engine' | 'exception_action'
+    | 'validation_status'
+    | 'unsupported_reasons'
+    | 'target_engine'
+    | 'exception_action'
   >,
 ): string[] {
   const blockers: string[] = []
@@ -136,9 +148,17 @@ export function getExceptionEnableBlockers(
         : '待审查记录禁止启用，请先补全范围与规则配置',
     )
   }
-  if (!isActionSupportedForNewEnable(record.target_engine, record.exception_action)) {
-    const actionLabel = EXCEPTION_ACTION_META[record.exception_action]?.label ?? record.exception_action
-    const recommendedLabel = EXCEPTION_ACTION_META.REMOVE_VAR_DETECTION?.label ?? '移除变量检测'
+  if (
+    !isActionSupportedForNewEnable(
+      record.target_engine,
+      record.exception_action,
+    )
+  ) {
+    const actionLabel =
+      EXCEPTION_ACTION_META[record.exception_action]?.label ??
+      record.exception_action
+    const recommendedLabel =
+      EXCEPTION_ACTION_META.REMOVE_VAR_DETECTION?.label ?? '移除变量检测'
     blockers.push(
       `动作「${actionLabel}」不支持新启用，请改为精确目标排除（如「${recommendedLabel}」）`,
     )

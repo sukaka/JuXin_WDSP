@@ -37,7 +37,9 @@ describe('computeExceptionDerivedStatus', () => {
   })
 
   it('后端原始状态 EXPIRED → EXPIRED（与有效期无关）', () => {
-    expect(computeExceptionDerivedStatus({ status: 'EXPIRED', now: NOW })).toBe('EXPIRED')
+    expect(computeExceptionDerivedStatus({ status: 'EXPIRED', now: NOW })).toBe(
+      'EXPIRED',
+    )
   })
 
   it('DISABLED 优先于时间：停用记录即使已过有效期仍显示 DISABLED', () => {
@@ -90,19 +92,31 @@ describe('computeExceptionDerivedStatus', () => {
   })
 
   it('非 ENABLED 且非 DISABLED/EXPIRED → DRAFT', () => {
-    expect(computeExceptionDerivedStatus({ status: 'DRAFT', now: NOW })).toBe('DRAFT')
-    expect(computeExceptionDerivedStatus({ status: undefined, now: NOW })).toBe('DRAFT')
+    expect(computeExceptionDerivedStatus({ status: 'DRAFT', now: NOW })).toBe(
+      'DRAFT',
+    )
+    expect(computeExceptionDerivedStatus({ status: undefined, now: NOW })).toBe(
+      'DRAFT',
+    )
   })
 
   it('ENABLED 无发布数据 → ENABLED_NOT_PUBLISHED（未发布/未知，不假装全节点一致）', () => {
     expect(computeExceptionDerivedStatus({ status: 'ENABLED', now: NOW })).toBe(
       'ENABLED_NOT_PUBLISHED',
     )
-    expect(computeExceptionDerivedStatus({ status: 'ENABLED', publish: null, now: NOW })).toBe(
-      'ENABLED_NOT_PUBLISHED',
-    )
     expect(
-      computeExceptionDerivedStatus({ status: 'ENABLED', publish: {}, now: NOW }),
+      computeExceptionDerivedStatus({
+        status: 'ENABLED',
+        publish: null,
+        now: NOW,
+      }),
+    ).toBe('ENABLED_NOT_PUBLISHED')
+    expect(
+      computeExceptionDerivedStatus({
+        status: 'ENABLED',
+        publish: {},
+        now: NOW,
+      }),
     ).toBe('ENABLED_NOT_PUBLISHED')
     expect(
       computeExceptionDerivedStatus({
@@ -170,9 +184,24 @@ describe('computeExceptionDerivedStatus', () => {
     ).toBe('ENABLED_NOT_PUBLISHED')
   })
 
+  it('is_temporary=false 时忽略历史遗留的 effective_until，不误判 EXPIRED', () => {
+    expect(
+      computeExceptionDerivedStatus({
+        status: 'ENABLED',
+        is_temporary: false,
+        effective_until: '2026-09-01T00:00:00Z',
+        now: NOW,
+      }),
+    ).toBe('ENABLED_NOT_PUBLISHED')
+  })
+
   it('effective_until 为空（永久例外）不判 EXPIRED', () => {
     expect(
-      computeExceptionDerivedStatus({ status: 'ENABLED', effective_until: null, now: NOW }),
+      computeExceptionDerivedStatus({
+        status: 'ENABLED',
+        effective_until: null,
+        now: NOW,
+      }),
     ).toBe('ENABLED_NOT_PUBLISHED')
   })
 })
@@ -181,14 +210,22 @@ describe('deriveExceptionStatus', () => {
   it('从记录字段透传计算', () => {
     expect(
       deriveExceptionStatus(
-        { status: 'ENABLED', validation_status: 'VALID', effective_until: null },
+        {
+          status: 'ENABLED',
+          validation_status: 'VALID',
+          effective_until: null,
+        },
         { state: 'PUBLISHED', nodes_total: 1, nodes_acknowledged: 1 },
         NOW,
       ),
     ).toBe('EFFECTIVE')
     expect(
       deriveExceptionStatus(
-        { status: 'ENABLED', validation_status: 'NEEDS_REVIEW', effective_until: null },
+        {
+          status: 'ENABLED',
+          validation_status: 'NEEDS_REVIEW',
+          effective_until: null,
+        },
         undefined,
         NOW,
       ),
@@ -200,7 +237,9 @@ describe('isActionSupportedForNewEnable', () => {
   it('WAF：REMOVE_RULE/REMOVE_RULE_TAG/REMOVE_VAR_DETECTION 支持，LOG_ONLY/ADJUST_SCORE 拒绝', () => {
     expect(isActionSupportedForNewEnable('WAF', 'REMOVE_RULE')).toBe(true)
     expect(isActionSupportedForNewEnable('WAF', 'REMOVE_RULE_TAG')).toBe(true)
-    expect(isActionSupportedForNewEnable('WAF', 'REMOVE_VAR_DETECTION')).toBe(true)
+    expect(isActionSupportedForNewEnable('WAF', 'REMOVE_VAR_DETECTION')).toBe(
+      true,
+    )
     expect(isActionSupportedForNewEnable('WAF', 'LOG_ONLY')).toBe(false)
     expect(isActionSupportedForNewEnable('WAF', 'ADJUST_SCORE')).toBe(false)
   })

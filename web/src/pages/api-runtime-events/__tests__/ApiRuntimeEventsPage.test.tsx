@@ -1,5 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from 'vitest'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { App as AntdApp } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -122,7 +136,12 @@ const eventLegacy = {
   jwt_verification: null,
 }
 
-const eventsData = { items: [eventFull, eventLegacy], page: 1, page_size: 20, total: 2 }
+const eventsData = {
+  items: [eventFull, eventLegacy],
+  page: 1,
+  page_size: 20,
+  total: 2,
+}
 
 function renderPage() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -154,12 +173,22 @@ describe('ApiRuntimeEventsPage', () => {
       vi.fn((input: RequestInfo | URL) => {
         const url = String(input)
         if (url.includes('/api-security/runtime/events')) {
-          return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: eventsData }))
+          return Promise.resolve(
+            jsonResponse(200, {
+              code: 'SUCCESS',
+              message: 'ok',
+              data: eventsData,
+            }),
+          )
         }
         return Promise.reject(new Error(`unexpected url: ${url}`))
       }),
     )
-    useAuthStore.setState({ user: makeUser(['api_runtime.read']), csrfToken: null, initialized: true })
+    useAuthStore.setState({
+      user: makeUser(['api_runtime.read']),
+      csrfToken: null,
+      initialized: true,
+    })
   })
 
   afterEach(() => {
@@ -184,7 +213,10 @@ describe('ApiRuntimeEventsPage', () => {
     renderPage()
     await screen.findByText('GET /v1/users/{id}')
 
-    triggerSearch('接口键（精确匹配，如 GET /v1/users/{id}）', 'GET /v1/users/{id}')
+    triggerSearch(
+      '接口键（精确匹配，如 GET /v1/users/{id}）',
+      'GET /v1/users/{id}',
+    )
     await waitFor(() => {
       const urls = (fetch as Mock).mock.calls.map((c) => String(c[0]))
       expect(urls.some((u) => u.includes('endpoint_key='))).toBe(true)
@@ -192,10 +224,14 @@ describe('ApiRuntimeEventsPage', () => {
 
     // 最终动作下拉：antd 6 占位符 class 为 .ant-select-placeholder，据此与表头消歧
     const candidates = screen.getAllByText('最终动作')
-    const ph = candidates.find((el) => el.closest('.ant-select-placeholder')) ?? candidates[0]
+    const ph =
+      candidates.find((el) => el.closest('.ant-select-placeholder')) ??
+      candidates[0]
     fireEvent.mouseDown(ph)
     const options = await screen.findAllByText('阻断')
-    const option = options.find((el) => el.closest('.ant-select-item-option-content'))
+    const option = options.find((el) =>
+      el.closest('.ant-select-item-option-content'),
+    )
     expect(option).toBeTruthy()
     fireEvent.click(option as HTMLElement)
     await waitFor(() => {
@@ -206,16 +242,24 @@ describe('ApiRuntimeEventsPage', () => {
     triggerSearch('身份指纹（精确匹配）', 'fp-user-1')
     await waitFor(() => {
       const urls = (fetch as Mock).mock.calls.map((c) => String(c[0]))
-      expect(urls.some((u) => u.includes('identity_fingerprint=fp-user-1'))).toBe(true)
+      expect(
+        urls.some((u) => u.includes('identity_fingerprint=fp-user-1')),
+      ).toBe(true)
     })
   })
 
   it('详情抽屉：审计维度新字段（原始路径/响应状态码/模型版本/策略版本）+ 检测明细表格化', async () => {
     renderPage()
-    fireEvent.click(await screen.findAllByRole('button', { name: /^详\s*情$/ }).then((btns) => btns[0]))
+    fireEvent.click(
+      await screen
+        .findAllByRole('button', { name: /^详\s*情$/ })
+        .then((btns) => btns[0]),
+    )
     const drawer = await screen.findByRole('dialog')
     expect(within(drawer).getByText('req-100')).toBeInTheDocument()
-    expect(within(drawer).getByText('/v1/users/1?debug=true')).toBeInTheDocument()
+    expect(
+      within(drawer).getByText('/v1/users/1?debug=true'),
+    ).toBeInTheDocument()
     expect(within(drawer).getByText('10.0.0.1')).toBeInTheDocument()
     expect(within(drawer).getByText('200')).toBeInTheDocument()
     expect(within(drawer).getAllByText('mv-3').length).toBeGreaterThanOrEqual(1)
@@ -229,12 +273,18 @@ describe('ApiRuntimeEventsPage', () => {
     expect(within(drawer).getByText('未知字段 debug')).toBeInTheDocument()
     expect(within(drawer).getByText('字段：')).toBeInTheDocument()
     expect(within(drawer).getByText('检测明细')).toBeInTheDocument()
-    expect(within(drawer).queryByText('检测明细（details）')).not.toBeInTheDocument()
+    expect(
+      within(drawer).queryByText('检测明细（details）'),
+    ).not.toBeInTheDocument()
   })
 
   it('详情抽屉：旧版事件（details 为 NULL）显示匿名身份与「无检测明细」', async () => {
     renderPage()
-    fireEvent.click(await screen.findAllByRole('button', { name: /^详\s*情$/ }).then((btns) => btns[1]))
+    fireEvent.click(
+      await screen
+        .findAllByRole('button', { name: /^详\s*情$/ })
+        .then((btns) => btns[1]),
+    )
     const drawer = await screen.findByRole('dialog')
     expect(within(drawer).getByText('req-101')).toBeInTheDocument()
     // 身份指纹与认证方式均显示「匿名」
@@ -244,11 +294,17 @@ describe('ApiRuntimeEventsPage', () => {
 
   it('详情抽屉：携带 jwt_verification 的事件渲染「JWT 验证信息」区块（状态/原因/版本/主体/租户/时间）', async () => {
     renderPage()
-    fireEvent.click(await screen.findAllByRole('button', { name: /^详\s*情$/ }).then((btns) => btns[0]))
+    fireEvent.click(
+      await screen
+        .findAllByRole('button', { name: /^详\s*情$/ })
+        .then((btns) => btns[0]),
+    )
     const drawer = await screen.findByRole('dialog')
     expect(within(drawer).getByText('JWT 验证信息')).toBeInTheDocument()
     // VERIFIED 状态标签与 VALID 原因文案均为「验证通过」，原始原因码收进 Tooltip
-    expect(within(drawer).getAllByText('验证通过').length).toBeGreaterThanOrEqual(2)
+    expect(
+      within(drawer).getAllByText('验证通过').length,
+    ).toBeGreaterThanOrEqual(2)
     expect(within(drawer).queryByText('VALID')).not.toBeInTheDocument()
     expect(within(drawer).getByText('jwt-pv-7')).toBeInTheDocument()
     expect(within(drawer).getByText('ks-3')).toBeInTheDocument()
@@ -259,7 +315,11 @@ describe('ApiRuntimeEventsPage', () => {
 
   it('详情抽屉：历史事件 jwt_verification 为 NULL 时不渲染「JWT 验证信息」区块（空态不显示）', async () => {
     renderPage()
-    fireEvent.click(await screen.findAllByRole('button', { name: /^详\s*情$/ }).then((btns) => btns[1]))
+    fireEvent.click(
+      await screen
+        .findAllByRole('button', { name: /^详\s*情$/ })
+        .then((btns) => btns[1]),
+    )
     const drawer = await screen.findByRole('dialog')
     expect(within(drawer).getByText('req-101')).toBeInTheDocument()
     expect(within(drawer).queryByText('JWT 验证信息')).toBeNull()
@@ -268,27 +328,50 @@ describe('ApiRuntimeEventsPage', () => {
   it('详情抽屉：final_decision.authz_enforcement 渲染「授权实断证据」区块（D7：八因子逐项/已实断/四要素回执）；历史事件无此键不渲染', async () => {
     renderPage()
     // 含证据事件（btns[0]）
-    fireEvent.click(await screen.findAllByRole('button', { name: /^详\s*情$/ }).then((btns) => btns[0]))
+    fireEvent.click(
+      await screen
+        .findAllByRole('button', { name: /^详\s*情$/ })
+        .then((btns) => btns[0]),
+    )
     const drawer = await screen.findByRole('dialog')
     expect(within(drawer).getByText('授权实断证据')).toBeInTheDocument()
     expect(within(drawer).getByText('实断证据')).toBeInTheDocument()
     expect(within(drawer).getByText('已实断')).toBeInTheDocument()
     expect(within(drawer).getByText('实断违规')).toBeInTheDocument()
-    expect(within(drawer).getByText('对象级越权（他人属主）')).toBeInTheDocument()
+    expect(
+      within(drawer).getByText('对象级越权（他人属主）'),
+    ).toBeInTheDocument()
     // 八因子逐项对错图标（中文名渲染；全真即全 success）
-    for (const label of ['可信身份', '模型适用', '关系有效', '无冲突', '租户一致', '证据新鲜', '他人属主', '排他所有权']) {
+    for (const label of [
+      '可信身份',
+      '模型适用',
+      '关系有效',
+      '无冲突',
+      '租户一致',
+      '证据新鲜',
+      '他人属主',
+      '排他所有权',
+    ]) {
       expect(within(drawer).getByText(label)).toBeInTheDocument()
     }
     // 版本/租约/四要素回执
-    expect(within(drawer).getByText('zhang.lei@example.com')).toBeInTheDocument()
+    expect(
+      within(drawer).getByText('zhang.lei@example.com'),
+    ).toBeInTheDocument()
     expect(within(drawer).getByText('人工确认')).toBeInTheDocument()
     expect(within(drawer).getByText('JWT 可信验证')).toBeInTheDocument()
-    expect(within(drawer).getByText('objref:74a55c5af21c3efa')).toBeInTheDocument()
+    expect(
+      within(drawer).getByText('objref:74a55c5af21c3efa'),
+    ).toBeInTheDocument()
   })
 
   it('详情抽屉：历史事件 final_decision 为 NULL 时不渲染「授权实断证据」区块（空态不显示）', async () => {
     renderPage()
-    fireEvent.click(await screen.findAllByRole('button', { name: /^详\s*情$/ }).then((btns) => btns[1]))
+    fireEvent.click(
+      await screen
+        .findAllByRole('button', { name: /^详\s*情$/ })
+        .then((btns) => btns[1]),
+    )
     const drawer = await screen.findByRole('dialog')
     expect(within(drawer).getByText('req-101')).toBeInTheDocument()
     // 历史事件无此键不渲染
@@ -328,7 +411,12 @@ describe('ApiRuntimeEventsPage', () => {
             jsonResponse(200, {
               code: 'SUCCESS',
               message: 'ok',
-              data: { items: [sensitiveEvent], page: 1, page_size: 20, total: 1 },
+              data: {
+                items: [sensitiveEvent],
+                page: 1,
+                page_size: 20,
+                total: 1,
+              },
             }),
           )
         }
@@ -344,6 +432,65 @@ describe('ApiRuntimeEventsPage', () => {
     expect(within(drawer).getByText('值形态特征：')).toBeInTheDocument()
     expect(within(drawer).getByText('empty')).toBeInTheDocument()
     expect(within(drawer).queryByText(/sealed_sample/)).not.toBeInTheDocument()
-    expect(within(drawer).queryByText(/SHOULD_NEVER_RENDER_CIPHERTEXT/)).not.toBeInTheDocument()
+    expect(
+      within(drawer).queryByText(/SHOULD_NEVER_RENDER_CIPHERTEXT/),
+    ).not.toBeInTheDocument()
+  })
+
+  it('详情抽屉：报文解析重复头明细信息与证据全部中文化，不暴露英文规则码 PARSER-DUP-HEADER-001', async () => {
+    const parserEvent = {
+      ...eventFull,
+      id: 'ev-parser',
+      request_id: 'req-parser-1',
+      details: [
+        {
+          detector: 'api_parser',
+          rule_id: 'parser.duplicate_header',
+          category: 'OBSERVE',
+          severity: 'MEDIUM',
+          message:
+            'PARSER-DUP-HEADER-001 v1.0.0: duplicate header parameter "connection" (x2)',
+          evidence: {
+            parameter_name: 'connection',
+            location: 'header',
+            value_count: '2',
+            rule_code: 'PARSER-DUP-HEADER-001',
+          },
+          score_delta: 20,
+        },
+      ],
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/api-security/runtime/events')) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              code: 'SUCCESS',
+              message: 'ok',
+              data: { items: [parserEvent], page: 1, page_size: 20, total: 1 },
+            }),
+          )
+        }
+        return Promise.reject(new Error(`unexpected url: ${url}`))
+      }),
+    )
+
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: /^详\s*情$/ }))
+    const drawer = await screen.findByRole('dialog')
+    expect(
+      within(drawer).getByText(
+        '检测到重复的请求头参数「connection」（共 2 次）',
+      ),
+    ).toBeInTheDocument()
+    expect(within(drawer).getByText('参数名：')).toBeInTheDocument()
+    expect(within(drawer).getByText('出现次数：')).toBeInTheDocument()
+    expect(within(drawer).getByText('请求头')).toBeInTheDocument()
+    expect(within(drawer).getByText('请求头重复解析异常')).toBeInTheDocument()
+    expect(
+      within(drawer).queryByText(/PARSER-DUP-HEADER-001/),
+    ).not.toBeInTheDocument()
   })
 })

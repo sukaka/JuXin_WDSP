@@ -1,6 +1,20 @@
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from 'vitest'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import { MemoryRouter, useNavigate } from 'react-router-dom'
 import { App as AntdApp } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ApiModelsPage from '../ApiModelsPage'
@@ -80,16 +94,25 @@ const listData = {
   total: 2,
 }
 
-function renderPage() {
+function renderPage(initialEntries?: string[]) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={initialEntries}>
         <AntdApp>
           <ApiModelsPage />
         </AntdApp>
       </MemoryRouter>
     </QueryClientProvider>,
+  )
+}
+
+function NavHelper({ to, label }: { to: string; label: string }) {
+  const navigate = useNavigate()
+  return (
+    <button type="button" onClick={() => navigate(to)}>
+      {label}
+    </button>
   )
 }
 
@@ -100,10 +123,22 @@ describe('ApiModelsPage', () => {
       vi.fn((input: RequestInfo | URL) => {
         const url = String(input)
         if (url.includes('/api-security/endpoints/e1/models')) {
-          return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }))
+          return Promise.resolve(
+            jsonResponse(200, {
+              code: 'SUCCESS',
+              message: 'ok',
+              data: listData,
+            }),
+          )
         }
         if (url.includes('/api-security/endpoints')) {
-          return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: endpointsData }))
+          return Promise.resolve(
+            jsonResponse(200, {
+              code: 'SUCCESS',
+              message: 'ok',
+              data: endpointsData,
+            }),
+          )
         }
         return Promise.reject(new Error(`unexpected url: ${url}`))
       }),
@@ -115,7 +150,11 @@ describe('ApiModelsPage', () => {
   })
 
   it('渲染列表：中文状态 Tag、哈希截断与分页总数', async () => {
-    useAuthStore.setState({ user: makeUser(['api_model.read']), csrfToken: null, initialized: true })
+    useAuthStore.setState({
+      user: makeUser(['api_model.read']),
+      csrfToken: null,
+      initialized: true,
+    })
     renderPage()
     expect(await screen.findByText('候选')).toBeInTheDocument()
     expect(screen.getByText('正式')).toBeInTheDocument()
@@ -124,11 +163,19 @@ describe('ApiModelsPage', () => {
   })
 
   it('无 edit 权限：不显示「创建候选」与行内「确认冻结」', async () => {
-    useAuthStore.setState({ user: makeUser(['api_model.read']), csrfToken: null, initialized: true })
+    useAuthStore.setState({
+      user: makeUser(['api_model.read']),
+      csrfToken: null,
+      initialized: true,
+    })
     renderPage()
     await screen.findByText('候选')
-    expect(screen.queryByRole('button', { name: /创\s*建\s*候\s*选/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /确\s*认\s*冻\s*结/ })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /创\s*建\s*候\s*选/ }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /确\s*认\s*冻\s*结/ }),
+    ).not.toBeInTheDocument()
   })
 
   it('有 edit 权限无 confirm 权限：显示「创建候选」，不显示「确认冻结」', async () => {
@@ -139,8 +186,12 @@ describe('ApiModelsPage', () => {
     })
     renderPage()
     await screen.findByText('候选')
-    expect(screen.getByRole('button', { name: /创\s*建\s*候\s*选/ })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: /确\s*认\s*冻\s*结/ })).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /创\s*建\s*候\s*选/ }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /确\s*认\s*冻\s*结/ }),
+    ).not.toBeInTheDocument()
   })
 
   it('有 confirm 权限：候选行显示「确认冻结」，二次确认后 POST confirm', async () => {
@@ -153,43 +204,72 @@ describe('ApiModelsPage', () => {
       const url = String(input)
       if (url.includes('/api-security/models/m1/confirm')) {
         return Promise.resolve(
-          jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: { version: {}, message: '已确认冻结为正式模型' } }),
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: { version: {}, message: '已确认冻结为正式模型' },
+          }),
         )
       }
       if (url.includes('/api-security/endpoints/e1/models')) {
-        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }))
+        return Promise.resolve(
+          jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }),
+        )
       }
       if (url.includes('/api-security/endpoints')) {
-        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: endpointsData }))
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: endpointsData,
+          }),
+        )
       }
       return Promise.reject(new Error(`unexpected url: ${url}`))
     })
     renderPage()
     await screen.findByText('候选')
-    expect(screen.queryByRole('button', { name: /创\s*建\s*候\s*选/ })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /创\s*建\s*候\s*选/ }),
+    ).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /确\s*认\s*冻\s*结/ }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: /^O\s*K$|^确\s*定$/ }))
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: /^O\s*K$|^确\s*定$/ }),
+    )
     await waitFor(() => {
-      expect((fetch as Mock).mock.calls.some((c) => String(c[0]).includes('/api-security/models/m1/confirm'))).toBe(true)
+      expect(
+        (fetch as Mock).mock.calls.some((c) =>
+          String(c[0]).includes('/api-security/models/m1/confirm'),
+        ),
+      ).toBe(true)
     })
   })
 
   it('生命周期按钮按权限与状态显隐：候选行可评审/拒绝，正式行可激活/归档', async () => {
     useAuthStore.setState({
-      user: makeUser(['api_model.read', 'api_model.review', 'api_model.activate', 'api_model.archive']),
+      user: makeUser([
+        'api_model.read',
+        'api_model.review',
+        'api_model.activate',
+        'api_model.archive',
+      ]),
       csrfToken: null,
       initialized: true,
     })
     renderPage()
     await screen.findByText('候选')
     // m1 为 CANDIDATE：提交评审/拒绝各 1；m2 为 FORMAL：激活/归档各 1
-    expect(screen.getAllByRole('button', { name: /提\s*交\s*评\s*审/ })).toHaveLength(1)
+    expect(
+      screen.getAllByRole('button', { name: /提\s*交\s*评\s*审/ }),
+    ).toHaveLength(1)
     expect(screen.getAllByRole('button', { name: /^拒\s*绝$/ })).toHaveLength(1)
     expect(screen.getAllByRole('button', { name: /^激\s*活$/ })).toHaveLength(1)
     expect(screen.getAllByRole('button', { name: /^归\s*档$/ })).toHaveLength(1)
     // 无 api_learning.start 权限：不显示「重新学习」
-    expect(screen.queryByRole('button', { name: /重\s*新\s*学\s*习/ })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /重\s*新\s*学\s*习/ }),
+    ).not.toBeInTheDocument()
   })
 
   it('提交评审：弹窗填写意见后 POST submit-review（携带 comment）', async () => {
@@ -202,14 +282,26 @@ describe('ApiModelsPage', () => {
       const url = String(input)
       if (url.includes('/api-security/models/m1/submit-review')) {
         return Promise.resolve(
-          jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: { version: {}, message: '已提交评审' } }),
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: { version: {}, message: '已提交评审' },
+          }),
         )
       }
       if (url.includes('/api-security/endpoints/e1/models')) {
-        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }))
+        return Promise.resolve(
+          jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }),
+        )
       }
       if (url.includes('/api-security/endpoints')) {
-        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: endpointsData }))
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: endpointsData,
+          }),
+        )
       }
       return Promise.reject(new Error(`unexpected url: ${url}`))
     })
@@ -217,12 +309,20 @@ describe('ApiModelsPage', () => {
     await screen.findByText('候选')
     fireEvent.click(screen.getByRole('button', { name: /提\s*交\s*评\s*审/ }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: '请复核字段' } })
-    fireEvent.click(within(dialog).getByRole('button', { name: /提\s*交\s*评\s*审/ }))
+    fireEvent.change(within(dialog).getByRole('textbox'), {
+      target: { value: '请复核字段' },
+    })
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: /提\s*交\s*评\s*审/ }),
+    )
     await waitFor(() => {
-      const call = (fetch as Mock).mock.calls.find((c) => String(c[0]).includes('/api-security/models/m1/submit-review'))
+      const call = (fetch as Mock).mock.calls.find((c) =>
+        String(c[0]).includes('/api-security/models/m1/submit-review'),
+      )
       expect(call).toBeTruthy()
-      expect(JSON.parse(String(call?.[1]?.body))).toEqual({ comment: '请复核字段' })
+      expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+        comment: '请复核字段',
+      })
     })
   })
 
@@ -236,15 +336,23 @@ describe('ApiModelsPage', () => {
     await screen.findByText('正式')
     fireEvent.click(screen.getByRole('button', { name: /^激\s*活$/ }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: /^O\s*K$|^确\s*定$/ }))
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: /^O\s*K$|^确\s*定$/ }),
+    )
     await waitFor(() => {
-      const call = (fetch as Mock).mock.calls.find((c) => String(c[0]).includes('/api-security/models/m2/activate'))
+      const call = (fetch as Mock).mock.calls.find((c) =>
+        String(c[0]).includes('/api-security/models/m2/activate'),
+      )
       expect(call).toBeTruthy()
     })
   })
 
   it('对比抽屉：选择对比版本后展示字段级差异', async () => {
-    useAuthStore.setState({ user: makeUser(['api_model.read']), csrfToken: null, initialized: true })
+    useAuthStore.setState({
+      user: makeUser(['api_model.read']),
+      csrfToken: null,
+      initialized: true,
+    })
     ;(fetch as Mock).mockImplementation((input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('/api-security/models/m1/diff/m2')) {
@@ -256,31 +364,47 @@ describe('ApiModelsPage', () => {
               id: 'd1',
               model_version_id: 'm1',
               other_version_id: 'm2',
-              diff: { added: ['name'], removed: [], type_changed: [{ field: 'id', from: 'number', to: 'string' }] },
+              diff: {
+                added: ['name'],
+                removed: [],
+                type_changed: [{ field: 'id', from: 'number', to: 'string' }],
+              },
               created_at: '2026-07-21T02:00:00Z',
             },
           }),
         )
       }
       if (url.includes('/api-security/endpoints/e1/models')) {
-        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }))
+        return Promise.resolve(
+          jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }),
+        )
       }
       if (url.includes('/api-security/endpoints')) {
-        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: endpointsData }))
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: endpointsData,
+          }),
+        )
       }
       return Promise.reject(new Error(`unexpected url: ${url}`))
     })
     renderPage()
     await screen.findByText('候选')
     fireEvent.click(screen.getAllByRole('button', { name: /^对\s*比$/ })[0])
-    const drawer = await screen.findByText('版本对比：v3（POST /v1/orders/{id}）')
+    const drawer = await screen.findByText(
+      '版本对比：v3（POST /v1/orders/{id}）',
+    )
     expect(drawer).toBeInTheDocument()
     const drawerEl = document.querySelector('.ant-drawer') as HTMLElement
     fireEvent.mouseDown(within(drawerEl).getByRole('combobox'))
     fireEvent.click(await screen.findByText('v2 · 正式 · 00112233'))
     await waitFor(() => {
       expect(
-        (fetch as Mock).mock.calls.some((c) => String(c[0]).includes('/api-security/models/m1/diff/m2')),
+        (fetch as Mock).mock.calls.some((c) =>
+          String(c[0]).includes('/api-security/models/m1/diff/m2'),
+        ),
       ).toBe(true)
     })
     expect(await within(drawerEl).findByText('新增字段')).toBeInTheDocument()
@@ -290,7 +414,11 @@ describe('ApiModelsPage', () => {
   })
 
   it('策略溯源抽屉：展示该模型版本编译产生的运行时策略', async () => {
-    useAuthStore.setState({ user: makeUser(['api_model.read']), csrfToken: null, initialized: true })
+    useAuthStore.setState({
+      user: makeUser(['api_model.read']),
+      csrfToken: null,
+      initialized: true,
+    })
     ;(fetch as Mock).mockImplementation((input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes('/api-security/models/m2/runtime')) {
@@ -317,20 +445,34 @@ describe('ApiModelsPage', () => {
         )
       }
       if (url.includes('/api-security/endpoints/e1/models')) {
-        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }))
+        return Promise.resolve(
+          jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }),
+        )
       }
       if (url.includes('/api-security/endpoints')) {
-        return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: endpointsData }))
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: endpointsData,
+          }),
+        )
       }
       return Promise.reject(new Error(`unexpected url: ${url}`))
     })
     renderPage()
     await screen.findByText('正式')
-    fireEvent.click(screen.getAllByRole('button', { name: /策\s*略\s*溯\s*源/ })[1])
-    expect(await screen.findByText('策略溯源：v2（POST /v1/orders/{id}）')).toBeInTheDocument()
+    fireEvent.click(
+      screen.getAllByRole('button', { name: /策\s*略\s*溯\s*源/ })[1],
+    )
+    expect(
+      await screen.findByText('策略溯源：v2（POST /v1/orders/{id}）'),
+    ).toBeInTheDocument()
     await waitFor(() => {
       expect(
-        (fetch as Mock).mock.calls.some((c) => String(c[0]).includes('/api-security/models/m2/runtime')),
+        (fetch as Mock).mock.calls.some((c) =>
+          String(c[0]).includes('/api-security/models/m2/runtime'),
+        ),
       ).toBe(true)
     })
     expect(await screen.findByText('v1')).toBeInTheDocument()
@@ -347,7 +489,9 @@ describe('ApiModelsPage', () => {
     await screen.findByText('候选')
     fireEvent.click(screen.getByRole('button', { name: /重\s*新\s*学\s*习/ }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: /^O\s*K$|^确\s*定$/ }))
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: /^O\s*K$|^确\s*定$/ }),
+    )
     await waitFor(() => {
       const call = (fetch as Mock).mock.calls.find((c) =>
         String(c[0]).includes('/api-security/endpoints/e1/learning/start'),
@@ -355,5 +499,268 @@ describe('ApiModelsPage', () => {
       expect(call).toBeTruthy()
       expect(call?.[1]?.method).toBe('POST')
     })
+  })
+
+  it('支持 URL ?endpoint_id= 深链定位（列表内接口）', async () => {
+    useAuthStore.setState({
+      user: makeUser(['api_model.read']),
+      csrfToken: null,
+      initialized: true,
+    })
+    const ep2 = {
+      ...endpointsData.items[0],
+      id: 'e2',
+      normalized_path: '/v1/invoices',
+      endpoint_key: 'GET /v1/invoices',
+    }
+    const listData2 = {
+      items: [
+        {
+          ...listData.items[0],
+          id: 'm-e2',
+          api_endpoint_id: 'e2',
+          endpoint_key: 'GET /v1/invoices',
+          version_number: 5,
+        },
+      ],
+      page: 1,
+      page_size: 20,
+      total: 1,
+    }
+    const requestedUrls: string[] = []
+    ;(fetch as Mock).mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input)
+      requestedUrls.push(url)
+      if (url.includes('/api-security/endpoints/e2/models')) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: listData2,
+          }),
+        )
+      }
+      if (url.includes('/api-security/endpoints?')) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: {
+              items: [endpointsData.items[0], ep2],
+              page: 1,
+              page_size: 100,
+              total: 2,
+            },
+          }),
+        )
+      }
+      return Promise.reject(new Error(`unexpected url: ${url}`))
+    })
+
+    renderPage(['/api-models?endpoint_id=e2'])
+
+    expect(await screen.findByText('v5')).toBeInTheDocument()
+    expect(
+      requestedUrls.some((u) =>
+        u.includes('/api-security/endpoints/e2/models'),
+      ),
+    ).toBe(true)
+    expect(
+      requestedUrls.some((u) =>
+        u.includes('/api-security/endpoints/e1/models'),
+      ),
+    ).toBe(false)
+  })
+
+  it('深链超出前 100 条接口时通过 GET /endpoints/{id} 回补，选择器、重新学习与创建候选均正常展示接口键', async () => {
+    useAuthStore.setState({
+      user: makeUser([
+        'api_model.read',
+        'api_model.edit',
+        'api_learning.start',
+      ]),
+      csrfToken: null,
+      initialized: true,
+    })
+    const extraEp = {
+      ...endpointsData.items[0],
+      id: 'e-extra-101',
+      normalized_path: '/v1/billing/invoices/{id}',
+      endpoint_key: 'PUT /v1/billing/invoices/{id}',
+    }
+    const extraModels = {
+      items: [
+        {
+          ...listData.items[0],
+          id: 'm-extra',
+          api_endpoint_id: 'e-extra-101',
+          endpoint_key: 'PUT /v1/billing/invoices/{id}',
+          version_number: 1,
+        },
+      ],
+      page: 1,
+      page_size: 20,
+      total: 1,
+    }
+    ;(fetch as Mock).mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api-security/endpoints/e-extra-101/learning/start')) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: {
+              job: { id: 'j9', status: 'RUNNING' },
+              message: '学习任务已启动',
+            },
+          }),
+        )
+      }
+      if (url.includes('/api-security/endpoints/e-extra-101/models')) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: extraModels,
+          }),
+        )
+      }
+      if (url.includes('/api-security/endpoints/e-extra-101')) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: { endpoint: extraEp, daily_requests: 6 },
+          }),
+        )
+      }
+      if (url.includes('/api-security/endpoints?')) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: endpointsData,
+          }),
+        )
+      }
+      return Promise.reject(new Error(`unexpected url: ${url}`))
+    })
+
+    renderPage(['/api-models?endpoint_id=e-extra-101'])
+
+    // 选择器加载回补后的接口键，而非原始 UUID
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /重\s*新\s*学\s*习/ }),
+      ).toBeEnabled()
+    })
+    expect(screen.queryByText('e-extra-101')).not.toBeInTheDocument()
+
+    // 重新学习：正常弹窗显示接口键并触发 POST learning/start
+    fireEvent.click(screen.getByRole('button', { name: /重\s*新\s*学\s*习/ }))
+    const dialog = await screen.findByRole('dialog')
+    expect(
+      within(dialog).getByText(
+        /确定为接口「PUT \/v1\/billing\/invoices\/\{id\}」启动新一轮学习吗/,
+      ),
+    ).toBeInTheDocument()
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: /^O\s*K$|^确\s*定$/ }),
+    )
+    await waitFor(() => {
+      const call = (fetch as Mock).mock.calls.find((c) =>
+        String(c[0]).includes(
+          '/api-security/endpoints/e-extra-101/learning/start',
+        ),
+      )
+      expect(call).toBeTruthy()
+      expect(call?.[1]?.method).toBe('POST')
+    })
+
+    // 创建候选抽屉：目标接口展示真实接口键（非 -）
+    fireEvent.click(screen.getByRole('button', { name: /创\s*建\s*候\s*选/ }))
+    const drawerTitle = await screen.findByText('创建候选版本')
+    expect(drawerTitle).toBeInTheDocument()
+    const drawerEl = document.querySelector('.ant-drawer') as HTMLElement
+    expect(
+      within(drawerEl).getByText('PUT /v1/billing/invoices/{id}'),
+    ).toBeInTheDocument()
+  })
+
+  it('挂载后 URL ?endpoint_id= 变化时同步切换接口并重新加载模型版本', async () => {
+    useAuthStore.setState({
+      user: makeUser(['api_model.read']),
+      csrfToken: null,
+      initialized: true,
+    })
+    const ep2 = {
+      ...endpointsData.items[0],
+      id: 'e2',
+      endpoint_key: 'DELETE /v1/sessions',
+    }
+    const listData2 = {
+      items: [
+        {
+          ...listData.items[1],
+          id: 'm-e2',
+          api_endpoint_id: 'e2',
+          endpoint_key: 'DELETE /v1/sessions',
+          version_number: 7,
+        },
+      ],
+      page: 1,
+      page_size: 20,
+      total: 1,
+    }
+    ;(fetch as Mock).mockImplementation((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api-security/endpoints/e1/models')) {
+        return Promise.resolve(
+          jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: listData }),
+        )
+      }
+      if (url.includes('/api-security/endpoints/e2/models')) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: listData2,
+          }),
+        )
+      }
+      if (url.includes('/api-security/endpoints?')) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            code: 'SUCCESS',
+            message: 'ok',
+            data: {
+              items: [endpointsData.items[0], ep2],
+              page: 1,
+              page_size: 100,
+              total: 2,
+            },
+          }),
+        )
+      }
+      return Promise.reject(new Error(`unexpected url: ${url}`))
+    })
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/api-models?endpoint_id=e1']}>
+          <AntdApp>
+            <NavHelper to="/api-models?endpoint_id=e2" label="切到e2" />
+            <ApiModelsPage />
+          </AntdApp>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText('v3')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '切到e2' }))
+    expect(await screen.findByText('v7')).toBeInTheDocument()
   })
 })

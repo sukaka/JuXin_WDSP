@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   Button,
@@ -11,7 +11,7 @@ import {
   Tag,
   Typography,
 } from 'antd'
-import type { FormInstance } from 'antd'
+import type { DescriptionsProps, FormInstance } from 'antd'
 import type { NamePath } from 'antd/es/form/interface'
 import { apiFindingsApi, type ApiFinding } from '../api/apiSecurity'
 import QueryErrorAlert from './QueryErrorAlert'
@@ -75,18 +75,32 @@ function FindingActionModal<T extends Record<string, string>>({
       onOk={() => form.submit()}
       destroyOnHidden
     >
-      <Form<T> form={form} layout="vertical" onFinish={onFinish} preserve={false}>
+      <Form<T>
+        form={form}
+        layout="vertical"
+        onFinish={onFinish}
+        preserve={false}
+      >
         {/* keyof T & string 与 antd NamePath 条件类型不兼容；表单键恒为字符串，收窄为默认 NamePath */}
         <Form.Item
           name={fieldName as NamePath}
           label={fieldLabel}
           rules={[
-            { required: true, whitespace: true, message: `请输入${fieldLabel}` },
+            {
+              required: true,
+              whitespace: true,
+              message: `请输入${fieldLabel}`,
+            },
             // 后端上限 512 字符（riskNoteMaxRunes），前端收紧到 500 留余量
             { max: 500, message: `${fieldLabel}不超过 500 字` },
           ]}
         >
-          <Input.TextArea rows={4} maxLength={500} showCount placeholder={placeholder} />
+          <Input.TextArea
+            rows={4}
+            maxLength={500}
+            showCount
+            placeholder={placeholder}
+          />
         </Form.Item>
       </Form>
     </Modal>
@@ -109,11 +123,30 @@ export function ApiFindingInlineActions({
       {availableFindingActions(record.status)
         .filter((a) => a === 'confirm' || a === 'start')
         .map((action) => (
-          <Button key={action} type="link" size="small" onClick={() => onAction(record, action)}>
+          <Button
+            key={action}
+            type="link"
+            size="small"
+            onClick={() => onAction(record, action)}
+          >
             {FINDING_ACTION_LABEL[action]}
           </Button>
         ))}
     </>
+  )
+}
+
+const CODE_VALUE_STYLE: CSSProperties = {
+  overflowWrap: 'anywhere',
+  wordBreak: 'break-all',
+}
+
+function renderCodeValue(value?: string | null, emptyText = '-'): ReactNode {
+  if (!value) return emptyText
+  return (
+    <Typography.Text code copyable={{ text: value }} style={CODE_VALUE_STYLE}>
+      {value}
+    </Typography.Text>
   )
 }
 
@@ -149,65 +182,148 @@ export function ApiFindingDetailDrawer({
       })
     : ''
 
+  const descriptionItems: DescriptionsProps['items'] = finding
+    ? [
+        {
+          key: 'finding_type',
+          label: '风险类型',
+          span: 2,
+          children: <FindingTypeTag value={finding.finding_type} />,
+        },
+        {
+          key: 'severity',
+          label: '严重级别',
+          children: (
+            <StatusTag
+              value={finding.severity}
+              map={API_FINDING_SEVERITY_META}
+            />
+          ),
+        },
+        {
+          key: 'status',
+          label: '处置状态',
+          children: (
+            <StatusTag value={finding.status} map={API_FINDING_STATUS_META} />
+          ),
+        },
+        {
+          key: 'endpoint_key',
+          label: '接口',
+          span: 2,
+          children: renderCodeValue(finding.endpoint_key),
+        },
+        {
+          key: 'request_id',
+          label: '请求 ID',
+          span: 2,
+          children: renderCodeValue(finding.request_id),
+        },
+        {
+          key: 'endpoint_id',
+          label: '接口 ID',
+          span: 2,
+          children: renderCodeValue(finding.endpoint_id),
+        },
+        {
+          key: 'id',
+          label: '发现 ID',
+          span: 2,
+          children: renderCodeValue(finding.id),
+        },
+        {
+          key: 'first_seen_at',
+          label: '首次发现',
+          children: formatDateTime(finding.first_seen_at),
+        },
+        {
+          key: 'last_seen_at',
+          label: '最近发现',
+          children: formatDateTime(finding.last_seen_at),
+        },
+        ...(detail
+          ? [
+              {
+                key: 'risk_score',
+                label: '风险分',
+                children: detail.risk_score ?? '-',
+              },
+              {
+                key: 'count',
+                label: '累计命中',
+                children: detail.count,
+              },
+              {
+                key: 'subject_type',
+                label: '主体类型',
+                children: detail.subject_type ? (
+                  <StatusTag
+                    value={detail.subject_type}
+                    map={API_SUBJECT_TYPE_META}
+                  />
+                ) : (
+                  '-'
+                ),
+              },
+              {
+                key: 'model_version',
+                label: '模型版本',
+                children: detail.model_version || '-',
+              },
+              {
+                key: 'subject_id',
+                label: '主体标识',
+                span: 2,
+                children: renderCodeValue(detail.subject_id, '匿名主体'),
+              },
+              {
+                key: 'policy_version',
+                label: '策略版本',
+                span: 2,
+                children: renderCodeValue(detail.policy_version),
+              },
+            ]
+          : []),
+        {
+          key: 'title',
+          label: '标题',
+          span: 2,
+          children: displayTitle,
+        },
+      ]
+    : []
+
   return (
     <Drawer
       title={finding ? `风险详情：${displayTitle}` : '风险详情'}
       extra={drawerExtra}
       open={finding !== null}
       onClose={onClose}
-      width={720}
+      size={760}
     >
       {finding ? (
         <>
-          <Descriptions column={2} size="small" style={{ marginBottom: 16 }}>
-            <Descriptions.Item label="风险类型">
-              <FindingTypeTag value={finding.finding_type} />
-            </Descriptions.Item>
-            <Descriptions.Item label="严重级别">
-              <StatusTag value={finding.severity} map={API_FINDING_SEVERITY_META} />
-            </Descriptions.Item>
-            <Descriptions.Item label="处置状态">
-              <StatusTag value={finding.status} map={API_FINDING_STATUS_META} />
-            </Descriptions.Item>
-            <Descriptions.Item label="接口">
-              {finding.endpoint_key ? <Typography.Text code>{finding.endpoint_key}</Typography.Text> : '-'}
-            </Descriptions.Item>
-            <Descriptions.Item label="接口 ID">
-              {finding.endpoint_id ? <Typography.Text code>{finding.endpoint_id}</Typography.Text> : '-'}
-            </Descriptions.Item>
-            <Descriptions.Item label="请求 ID">
-              <Typography.Text code>{finding.request_id || '-'}</Typography.Text>
-            </Descriptions.Item>
-            <Descriptions.Item label="发现 ID">
-              <Typography.Text code>{finding.id}</Typography.Text>
-            </Descriptions.Item>
-            <Descriptions.Item label="首次发现">{formatDateTime(finding.first_seen_at)}</Descriptions.Item>
-            <Descriptions.Item label="最近发现">{formatDateTime(finding.last_seen_at)}</Descriptions.Item>
-            {detail ? (
-              <>
-                <Descriptions.Item label="主体类型">
-                  {detail.subject_type ? <StatusTag value={detail.subject_type} map={API_SUBJECT_TYPE_META} /> : '-'}
-                </Descriptions.Item>
-                <Descriptions.Item label="主体标识">
-                  {detail.subject_id ? <Typography.Text code>{detail.subject_id}</Typography.Text> : '匿名主体'}
-                </Descriptions.Item>
-                <Descriptions.Item label="风险分">{detail.risk_score ?? '-'}</Descriptions.Item>
-                <Descriptions.Item label="累计命中">{detail.count}</Descriptions.Item>
-                <Descriptions.Item label="模型版本">{detail.model_version || '-'}</Descriptions.Item>
-                <Descriptions.Item label="策略版本">{detail.policy_version || '-'}</Descriptions.Item>
-              </>
-            ) : null}
-            <Descriptions.Item label="标题" span={2}>
-              {displayTitle}
-            </Descriptions.Item>
-          </Descriptions>
+          <Descriptions
+            column={2}
+            size="small"
+            bordered
+            styles={{
+              label: { width: 96, whiteSpace: 'nowrap' },
+              content: { overflowWrap: 'anywhere' },
+            }}
+            style={{ marginBottom: 16 }}
+            items={descriptionItems}
+          />
           {canViewRisk ? <QueryErrorAlert error={detailQuery.error} /> : null}
           {canHandle ? (
             <>
               <Typography.Title level={5}>处置操作</Typography.Title>
               <Space style={{ marginBottom: 16 }} wrap>
                 {availableFindingActions(finding.status).map((action) => (
-                  <Button key={action} onClick={() => onAction(finding, action)}>
+                  <Button
+                    key={action}
+                    onClick={() => onAction(finding, action)}
+                  >
                     {FINDING_ACTION_LABEL[action]}
                   </Button>
                 ))}
@@ -217,20 +333,30 @@ export function ApiFindingDetailDrawer({
           {detail ? (
             <>
               <Typography.Title level={5}>关联请求</Typography.Title>
-              <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+              <Typography.Paragraph
+                type="secondary"
+                style={{ marginBottom: 8 }}
+              >
                 {detailQuery.data?.related_request_note ??
                   '同 API（同身份）近期运行时事件的请求 ID，近似关联，非精确命中回放'}
               </Typography.Paragraph>
               {relatedIds.length > 0 ? (
-                <Space size={4} wrap style={{ marginBottom: 16 }}>
+                <Space size={[8, 8]} wrap style={{ marginBottom: 16 }}>
                   {relatedIds.map((rid) => (
-                    <Typography.Text key={rid} code>
+                    <Typography.Text
+                      key={rid}
+                      code
+                      copyable={{ text: rid }}
+                      style={CODE_VALUE_STYLE}
+                    >
                       {rid}
                     </Typography.Text>
                   ))}
                 </Space>
               ) : (
-                <Typography.Paragraph type="secondary">暂无关联请求</Typography.Paragraph>
+                <Typography.Paragraph type="secondary">
+                  暂无关联请求
+                </Typography.Paragraph>
               )}
             </>
           ) : null}
@@ -238,7 +364,15 @@ export function ApiFindingDetailDrawer({
             <>
               <Typography.Title level={5}>证据（已脱敏）</Typography.Title>
               <Typography.Paragraph>
-                <pre style={{ background: '#fafafa', padding: 12, fontSize: 12, overflow: 'auto', margin: 0 }}>
+                <pre
+                  style={{
+                    background: '#fafafa',
+                    padding: 12,
+                    fontSize: 12,
+                    overflow: 'auto',
+                    margin: 0,
+                  }}
+                >
                   {formatJson(detail?.evidence)}
                 </pre>
               </Typography.Paragraph>
@@ -246,7 +380,15 @@ export function ApiFindingDetailDrawer({
           ) : null}
           <Typography.Title level={5}>风险明细</Typography.Title>
           <Typography.Paragraph>
-            <pre style={{ background: '#fafafa', padding: 12, fontSize: 12, overflow: 'auto', margin: 0 }}>
+            <pre
+              style={{
+                background: '#fafafa',
+                padding: 12,
+                fontSize: 12,
+                overflow: 'auto',
+                margin: 0,
+              }}
+            >
               {formatJson(detail?.detail ?? finding.detail)}
             </pre>
           </Typography.Paragraph>
@@ -291,7 +433,10 @@ export function ApiFindingActionModals({
         placeholder="说明根因与修复方式，如：已下线该接口并回收密钥"
         loading={resolveLoading}
         onCancel={onCloseResolve}
-        onFinish={(v) => resolveTarget && onSubmitResolve(resolveTarget.id, v.resolution.trim())}
+        onFinish={(v) =>
+          resolveTarget &&
+          onSubmitResolve(resolveTarget.id, v.resolution.trim())
+        }
       />
       <FindingActionModal<{ reason: string }>
         title="标记误报"

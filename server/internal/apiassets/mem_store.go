@@ -26,10 +26,11 @@ type MemStore struct {
 	samples  []LearningSample
 	traffic  map[uuid.UUID]map[time.Time]int64 // endpoint_id → 桶起点 → 计数
 	// 生命周期增强（评分输入种子与计算时间；SQL 侧为表查询，语义一致）
-	sensitiveCounts map[uuid.UUID]int       // endpoint_id → 敏感字段数
-	authTypes       map[uuid.UUID]string    // endpoint_id → 主导认证形态
-	valueComputedAt map[uuid.UUID]time.Time // endpoint_id → 上次评分计算时间
-	serviceAssets   []ServiceAsset          // 服务资产种子（聚合 SQL 语义由集成测试覆盖）
+	sensitiveCounts    map[uuid.UUID]int       // endpoint_id → 敏感字段数
+	authTypes          map[uuid.UUID]string    // endpoint_id → 主导认证形态
+	valueComputedAt    map[uuid.UUID]time.Time // endpoint_id → 上次评分计算时间
+	modelVersionCounts map[uuid.UUID]int64     // endpoint_id → 模型版本数（与 SQL api_model_versions 计数同口径）
+	serviceAssets      []ServiceAsset          // 服务资产种子（聚合 SQL 语义由集成测试覆盖）
 	// endpointQuota 授权端点配额提供者（与 SQL Store 同口径：nil/0 = 不限制）
 	endpointQuota func(ctx context.Context) int64
 }
@@ -37,17 +38,29 @@ type MemStore struct {
 // NewMemStore 创建空内存仓储。
 func NewMemStore() *MemStore {
 	return &MemStore{
-		byID:            map[uuid.UUID]*Endpoint{},
-		byKey:           map[string]uuid.UUID{},
-		assets:          map[uuid.UUID]*Asset{},
-		aliases:         map[string]uuid.UUID{},
-		dims:            map[uuid.UUID][]ClassificationDimension{},
-		segments:        map[uuid.UUID][]PathSegment{},
-		traffic:         map[uuid.UUID]map[time.Time]int64{},
-		sensitiveCounts: map[uuid.UUID]int{},
-		authTypes:       map[uuid.UUID]string{},
-		valueComputedAt: map[uuid.UUID]time.Time{},
+		byID:               map[uuid.UUID]*Endpoint{},
+		byKey:              map[string]uuid.UUID{},
+		assets:             map[uuid.UUID]*Asset{},
+		aliases:            map[string]uuid.UUID{},
+		dims:               map[uuid.UUID][]ClassificationDimension{},
+		segments:           map[uuid.UUID][]PathSegment{},
+		traffic:            map[uuid.UUID]map[time.Time]int64{},
+		sensitiveCounts:    map[uuid.UUID]int{},
+		authTypes:          map[uuid.UUID]string{},
+		valueComputedAt:    map[uuid.UUID]time.Time{},
+		modelVersionCounts: map[uuid.UUID]int64{},
 	}
+}
+
+// SetModelVersionCount 设置接口模型版本计数种子（供单测模拟 api_model_versions 关联计数）。
+func (m *MemStore) SetModelVersionCount(endpointID uuid.UUID, count int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if count <= 0 {
+		delete(m.modelVersionCounts, endpointID)
+		return
+	}
+	m.modelVersionCounts[endpointID] = count
 }
 
 var _ Repository = (*MemStore)(nil)
@@ -172,8 +185,15 @@ func (m *MemStore) List(ctx context.Context, f ListFilter) ([]Endpoint, int64, e
 				continue
 			}
 		}
+		mvCount := m.modelVersionCounts[e.ID]
+		if mvCount == 0 && e.CurrentModelVersionID != nil {
+			mvCount = 1
+		}
+		if f.HasModel && mvCount == 0 {
+			continue
+		}
 		item := cloneEP(e)
-		// 与 SQL List 一致：列表带出 business_type（无资产记录归一 OTHER）与 tags
+		// 与 SQL List 一致：列表带出 business_type（无资产记录归一 OTHER）、tags 与 model_version_count
 		item.BusinessType = "OTHER"
 		if a, ok := m.assets[e.ID]; ok {
 			if a.BusinessType != "" {
@@ -181,10 +201,20 @@ func (m *MemStore) List(ctx context.Context, f ListFilter) ([]Endpoint, int64, e
 			}
 			item.Tags = append([]string{}, a.Tags...)
 		}
+		item.ModelVersionCount = mvCount
 		all = append(all, *item)
 	}
-	// 与 SQL 一致：last_seen_at 倒序
-	sort.Slice(all, func(i, j int) bool { return all[i].LastSeenAt.After(all[j].LastSeenAt) })
+	// 与 SQL 一致：默认 last_seen_at 倒序；has_model=true 时优先已激活模型再按 last_seen_at 倒序
+	sort.Slice(all, func(i, j int) bool {
+		if f.HasModel {
+			ai := all[i].CurrentModelVersionID != nil
+			aj := all[j].CurrentModelVersionID != nil
+			if ai != aj {
+				return ai
+			}
+		}
+		return all[i].LastSeenAt.After(all[j].LastSeenAt)
+	})
 	total := int64(len(all))
 	start := (f.Page - 1) * f.PageSize
 	if start >= len(all) {
@@ -318,6 +348,7 @@ func (m *MemStore) Merge(ctx context.Context, primaryID, otherID uuid.UUID, acto
 	delete(m.assets, otherID)
 	delete(m.dims, otherID)
 	delete(m.segments, otherID) // 段形随端点删除清理（对应 SQL 侧 ON DELETE CASCADE）
+	delete(m.modelVersionCounts, otherID)
 	jobs := m.jobs[:0]
 	for _, j := range m.jobs {
 		if j.EndpointID != otherID {

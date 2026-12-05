@@ -107,6 +107,42 @@ func TestInvalidSourceIP(t *testing.T) {
 	}
 }
 
+func TestPermanentExceptionIgnoresLegacyTimeRange(t *testing.T) {
+	e := preciseException()
+	e.ID = uuid.MustParse("11111111-2222-3333-4444-555555555555")
+	e.Version = 1
+	e.IsTemporary = false
+	from := time.Date(2026, time.December, 5, 3, 0, 0, 0, time.UTC)
+	until := from.Add(30 * time.Minute)
+	e.EffectiveFrom = &from
+	e.EffectiveUntil = &until
+
+	generated, err := GenerateSecLang(e, 8000001)
+	if err != nil {
+		t.Fatalf("compile permanent exception: %v", err)
+	}
+	if strings.Contains(generated, "TIME_EPOCH") {
+		t.Fatalf("permanent exception must not contain time constraints: %s", generated)
+	}
+	payload := buildCompiledAPIException(e)
+	if _, ok := payload["effective_from"]; ok {
+		t.Fatal("permanent API exception contains effective_from")
+	}
+	if _, ok := payload["effective_until"]; ok {
+		t.Fatal("permanent API exception contains effective_until")
+	}
+
+	fromText, untilText := from.Format(time.RFC3339), until.Format(time.RFC3339)
+	fromRequest := buildException(&exceptionRequest{
+		IsTemporary:    false,
+		EffectiveFrom:  &fromText,
+		EffectiveUntil: &untilText,
+	})
+	if fromRequest.EffectiveFrom != nil || fromRequest.EffectiveUntil != nil {
+		t.Fatal("permanent request must discard submitted time range")
+	}
+}
+
 func TestGenerateSecLangPrecise(t *testing.T) {
 	e := preciseException()
 	e.ID = uuid.MustParse("11111111-2222-3333-4444-555555555555")

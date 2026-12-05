@@ -108,7 +108,7 @@ func RegisterRoutes(mux *http.ServeMux, authz func(http.Handler) http.Handler, h
 }
 
 // List GET /api/v1/api-security/endpoints
-// 过滤：asset_status / learning_status / keyword / application_id / unassigned / directory_path / business_type。
+// 过滤：asset_status / learning_status / keyword / application_id / unassigned / directory_path / business_type / has_model。
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := ListFilter{
@@ -117,6 +117,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		Keyword:         strings.TrimSpace(q.Get("keyword")),
 		DirectoryPrefix: strings.TrimSpace(q.Get("directory_path")),
 		Unassigned:      q.Get("unassigned") == "true",
+		HasModel:        q.Get("has_model") == "true",
 		IncludeNonAPI:   q.Get("include_non_api") == "true",
 		Page:            queryInt(r, "page", 1),
 		PageSize:        queryInt(r, "page_size", 20),

@@ -47,7 +47,8 @@ ORDER BY id ASC`)
 	now := time.Now()
 	out := make([]gatewayconfig.ExceptionRule, 0, len(list))
 	for _, e := range list {
-		if e.EffectiveUntil != nil && !e.EffectiveUntil.After(now) {
+		_, effectiveUntil := e.effectiveWindow()
+		if effectiveUntil != nil && !effectiveUntil.After(now) {
 			continue // 已到期：不下发（到期无需再发布）
 		}
 		if len(out) >= MaxPublishExceptions {
@@ -138,7 +139,8 @@ ORDER BY id ASC`)
 	now := time.Now()
 	out := map[string][]gatewayconfig.GuardAPIException{}
 	for _, e := range list {
-		if e.EffectiveUntil != nil && !e.EffectiveUntil.After(now) {
+		effectiveFrom, effectiveUntil := e.effectiveWindow()
+		if effectiveUntil != nil && !effectiveUntil.After(now) {
 			continue
 		}
 		if e.ApplicationID == nil {
@@ -158,12 +160,12 @@ ORDER BY id ASC`)
 			Methods:       normalizedMethods(e.Methods),
 			SourceIPs:     e.SourceIPs,
 		}
-		if e.EffectiveFrom != nil {
-			v := e.EffectiveFrom.UTC().Unix()
+		if effectiveFrom != nil {
+			v := effectiveFrom.UTC().Unix()
 			item.EffectiveFrom = &v
 		}
-		if e.EffectiveUntil != nil {
-			v := e.EffectiveUntil.UTC().Unix()
+		if effectiveUntil != nil {
+			v := effectiveUntil.UTC().Unix()
 			item.EffectiveUntil = &v
 		}
 		for _, ref := range sortedAPIRuleRefs(e.APIRuleRefs) {

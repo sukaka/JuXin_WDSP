@@ -347,7 +347,8 @@ export interface DomainItem {
 }
 
 /** 源站实时健康状态 */
-export type UpstreamHealthStatus = 'HEALTHY' | 'UNHEALTHY' | 'UNKNOWN' | 'DISABLED'
+export type UpstreamHealthStatus =
+  'HEALTHY' | 'UNHEALTHY' | 'UNKNOWN' | 'DISABLED'
 
 /** 源站 */
 export interface UpstreamItem {
@@ -727,7 +728,8 @@ export interface ProtectionPolicyEffectiveRuleItem {
   rule_source: string
   file_name: string
   paranoia_level: number
-  effective_status: 'ACTIVE' | 'DISABLED_BY_OVERRIDE' | 'SKIPPED_BY_PL' | 'MODE_OFF' | string
+  effective_status:
+    'ACTIVE' | 'DISABLED_BY_OVERRIDE' | 'SKIPPED_BY_PL' | 'MODE_OFF' | string
   raw_rule: string
 }
 
@@ -963,6 +965,13 @@ export interface ApiExceptionRuleRef {
 /** 例外校验状态（迁移 000130 validation_status；NEEDS_REVIEW 禁止启用） */
 export type ExceptionValidationStatus = 'VALID' | 'NEEDS_REVIEW'
 
+/** 当前配置版本与节点回执推导出的例外发布状态 */
+export interface ExceptionPublishState {
+  state?: string | null
+  nodes_total?: number | null
+  nodes_acknowledged?: number | null
+}
+
 /** 例外策略 */
 export interface ExceptionItem {
   id: string
@@ -1007,6 +1016,8 @@ export interface ExceptionItem {
   compiled_fingerprint?: string | null
   /** 不支持项原因列表（NEEDS_REVIEW 记录逐条说明缺什么，S4 §4/§8） */
   unsupported_reasons?: string[] | null
+  /** 当前版本及节点回执状态；旧后端不返回时按未知处理 */
+  publish?: ExceptionPublishState | null
 }
 
 /** 例外策略详情（含宽泛判定与编译后的实际下发内容） */
@@ -2348,7 +2359,8 @@ export type ReportJobStatus =
 
 /** 报告任务 */
 export type ReportAudience = 'COMPREHENSIVE' | 'DEV' | 'OPS' | 'EXEC'
-export type ReportIndustryProfile = 'GENERAL' | 'FINANCE' | 'ENERGY' | 'PUBLIC_SECURITY' | 'DEFENSE'
+export type ReportIndustryProfile =
+  'GENERAL' | 'FINANCE' | 'ENERGY' | 'PUBLIC_SECURITY' | 'DEFENSE'
 
 export interface ReportJobItem {
   id: string
@@ -2446,7 +2458,8 @@ export interface StorageOverview {
 export type GatewayTrendRange = '10m' | '1h' | '6h' | '24h'
 
 /** 网关趋势数据源 */
-export type GatewayTrendSource = 'gateway_live' | 'database' | 'database_fallback'
+export type GatewayTrendSource =
+  'gateway_live' | 'database' | 'database_fallback'
 
 /** 网关 TCP 连接状态细分 */
 export interface GatewayTCPStates {
@@ -3179,7 +3192,8 @@ export interface ChunkedUploadSession {
   total_chunks: number
   uploaded_chunks: number[]
   uploaded_bytes?: number
-  status?: 'UPLOADING' | 'VERIFYING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | string
+  status?:
+    'UPLOADING' | 'VERIFYING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | string
   expires_at?: string
   error_code?: string
   error_message?: string
@@ -3217,7 +3231,15 @@ export interface UpgradeNodeExecution {
   node_name: string
   role: 'STANDBY' | 'PRIMARY' | string
   seq: number
-  status: 'PENDING' | 'TRANSFERRING' | 'APPLYING' | 'VERIFYING' | 'SUCCESS' | 'FAILED' | 'SKIPPED' | string
+  status:
+    | 'PENDING'
+    | 'TRANSFERRING'
+    | 'APPLYING'
+    | 'VERIFYING'
+    | 'SUCCESS'
+    | 'FAILED'
+    | 'SKIPPED'
+    | string
   from_version: string
   to_version: string
   error_code: string
@@ -3403,7 +3425,8 @@ export interface AppPathRoute {
 
 /** 应用级 TLS/国密协议自识别、TLS/HTTP 协议降级与加密会话分析配置 */
 export type TLSProtocolMode = 'AUTO_DETECT' | 'INTERNATIONAL_ONLY' | 'GM_ONLY'
-export type AllowedTLSVersion = 'TLCP1.1' | 'TLS1.0' | 'TLS1.1' | 'TLS1.2' | 'TLS1.3'
+export type AllowedTLSVersion =
+  'TLCP1.1' | 'TLS1.0' | 'TLS1.1' | 'TLS1.2' | 'TLS1.3'
 export type LegacySSLAnalysisVersion = 'SSLv2' | 'SSLv2_v3' | 'SSLv3'
 export type AppHTTPVersion = 'HTTP/1.0' | 'HTTP/1.1' | 'HTTP/2'
 export type UpstreamHTTPVersion = 'AUTO' | 'HTTP/1.0' | 'HTTP/1.1' | 'HTTP/2'
@@ -4161,7 +4184,8 @@ export interface ApmDiagnosticDryRunResult {
 export type RulePackStorageMode = 'VERSIONED' | 'LEGACY_FLAT'
 
 /** 规则包档案状态（waf_rule_packs.status） */
-export type RulePackStatus = 'VERIFIED' | 'REJECTED' | 'APPLIED' | 'SUPERSEDED' | 'ROLLED_BACK'
+export type RulePackStatus =
+  'VERIFIED' | 'REJECTED' | 'APPLIED' | 'SUPERSEDED' | 'ROLLED_BACK'
 
 /** 规则包执行任务类型 */
 export type RulePackJobType = 'APPLY' | 'ROLLBACK'
@@ -4183,7 +4207,8 @@ export type RulePackJobStatus =
 export type RulePackNodeRole = 'PRIMARY' | 'STANDBY'
 
 /** 规则包逐节点阶段状态 */
-export type RulePackNodeStepStatus = 'PENDING' | 'SUCCESS' | 'FAILED' | 'SKIPPED'
+export type RulePackNodeStepStatus =
+  'PENDING' | 'SUCCESS' | 'FAILED' | 'SKIPPED'
 
 /** 规则包归档内单个文件校验项 */
 export interface RulePackManifestFile {

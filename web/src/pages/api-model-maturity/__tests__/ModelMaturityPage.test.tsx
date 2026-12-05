@@ -133,10 +133,72 @@ describe('ModelMaturityPage', () => {
     expect(
       within(parameterCard).getByText('参数模型正在学习请求与响应参数约束。'),
     ).toBeInTheDocument()
+    expect(within(parameterCard).getByText('确认条件')).toBeInTheDocument()
+    expect(within(parameterCard).getByText('生效方式')).toBeInTheDocument()
     expect(
       within(parameterCard).getByRole('button', { name: /查看参数模型/ }),
     ).toBeInTheDocument()
+    expect(
+      within(environmentCard).getByRole('button', { name: /查看访问模型/ }),
+    ).toBeInTheDocument()
     expect(screen.getByText(/更新于/)).toBeInTheDocument()
+  })
+
+  it('展示确认条件与生效流程说明，并标明仅信号型模型最高至已确认', async () => {
+    renderPage()
+
+    const identityCard = await screen.findByRole('article', {
+      name: '身份模型',
+    })
+    const environmentCard = screen.getByRole('article', {
+      name: '访问环境模型',
+    })
+    const parameterCard = screen.getByRole('article', { name: '参数模型' })
+
+    expect(
+      within(parameterCard).getByText(/人工采纳推荐约束，或编辑保存确认约束/),
+    ).toBeInTheDocument()
+    expect(
+      within(identityCard).getByText(/近 24 小时带身份指纹事件占比 ≥ 50%/),
+    ).toBeInTheDocument()
+    expect(
+      within(environmentCard).getByText(
+        /行为画像覆盖端点比例 ≥ 45% 且含时段分布/,
+      ),
+    ).toBeInTheDocument()
+
+    // 仅信号型模型未处 ENFORCING 时第 4 步呈现 is-na 弱化态
+    const envLifecycle = within(environmentCard).getByRole('list', {
+      name: '访问环境模型成熟度阶段',
+    })
+    expect(within(envLifecycle).getByText('已生效').closest('li')).toHaveClass(
+      'is-na',
+    )
+
+    const notice = screen.getByRole('note')
+    expect(notice).toHaveTextContent(/仅参数微模型支持进入「已生效」/)
+
+    const guideSection = screen.getByRole('region', {
+      name: '确认条件与生效流程',
+    })
+    expect(
+      within(guideSection).getByText('参数微模型如何确认并生效'),
+    ).toBeInTheDocument()
+    expect(
+      within(guideSection).getByText('身份与访问微模型为何最高至「已确认」'),
+    ).toBeInTheDocument()
+    expect(
+      within(guideSection).getByRole('button', { name: '前往学习中心' }),
+    ).toBeInTheDocument()
+    expect(
+      within(guideSection).getByRole('button', { name: '前往模型版本' }),
+    ).toBeInTheDocument()
+    expect(
+      within(guideSection).getByRole('button', { name: '前往参数模型' }),
+    ).toBeInTheDocument()
+    expect(
+      within(guideSection).getByRole('button', { name: '前往配置发布' }),
+    ).toBeInTheDocument()
   })
 
   it('无模型数据：显示空态', async () => {

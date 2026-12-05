@@ -207,6 +207,8 @@ type Exception struct {
 	CompiledFingerprint string `json:"compiled_fingerprint"`
 	// UnsupportedReasons 不支持字段/动作的可读原因（迁移报告与预览素材）
 	UnsupportedReasons []string `json:"unsupported_reasons"`
+	// Publish 当前配置版本与节点回执推导出的发布状态（非数据库列）。
+	Publish *ExceptionPublishState `json:"publish,omitempty"`
 }
 
 // normalizedEngine 归一目标引擎（空 = WAF，兼容历史行）。
@@ -215,6 +217,14 @@ func (e *Exception) normalizedEngine() string {
 		return EngineWAF
 	}
 	return strings.ToUpper(e.TargetEngine)
+}
+
+// effectiveWindow 非临时例外不使用历史记录中可能残留的起止时间。
+func (e *Exception) effectiveWindow() (*time.Time, *time.Time) {
+	if !e.IsTemporary {
+		return nil, nil
+	}
+	return e.EffectiveFrom, e.EffectiveUntil
 }
 
 // hasSpecificCondition 判断是否有具体限定条件（限定后不算宽泛）。
@@ -797,11 +807,12 @@ func GenerateSecLang(e *Exception, markerRuleID int) (string, error) {
 		conds = append(conds, fmt.Sprintf(`SecRule REQUEST_HEADERS:Content-Type "@rx %s"`, pattern))
 	}
 	// 时间链：TIME_EPOCH UTC 秒半开区间 from≤now<until；到期无需再发布，未来生效照常下发
-	if e.EffectiveFrom != nil {
-		conds = append(conds, fmt.Sprintf(`SecRule TIME_EPOCH "@ge %d"`, e.EffectiveFrom.UTC().Unix()))
+	effectiveFrom, effectiveUntil := e.effectiveWindow()
+	if effectiveFrom != nil {
+		conds = append(conds, fmt.Sprintf(`SecRule TIME_EPOCH "@ge %d"`, effectiveFrom.UTC().Unix()))
 	}
-	if e.EffectiveUntil != nil {
-		conds = append(conds, fmt.Sprintf(`SecRule TIME_EPOCH "@lt %d"`, e.EffectiveUntil.UTC().Unix()))
+	if effectiveUntil != nil {
+		conds = append(conds, fmt.Sprintf(`SecRule TIME_EPOCH "@lt %d"`, effectiveUntil.UTC().Unix()))
 	}
 	if len(conds) == 0 {
 		return "", fmt.Errorf("例外未配置任何条件维度，拒绝编译（不允许退化为全局放行）")
@@ -942,11 +953,12 @@ func buildCompiledAPIException(e *Exception) map[string]interface{} {
 		"source_ips":     e.SourceIPs,
 		"rule_refs":      sortedAPIRuleRefs(e.APIRuleRefs),
 	}
-	if e.EffectiveFrom != nil {
-		payload["effective_from"] = e.EffectiveFrom.UTC().Unix()
+	effectiveFrom, effectiveUntil := e.effectiveWindow()
+	if effectiveFrom != nil {
+		payload["effective_from"] = effectiveFrom.UTC().Unix()
 	}
-	if e.EffectiveUntil != nil {
-		payload["effective_until"] = e.EffectiveUntil.UTC().Unix()
+	if effectiveUntil != nil {
+		payload["effective_until"] = effectiveUntil.UTC().Unix()
 	}
 	return payload
 }
@@ -1183,7 +1195,17 @@ FROM exception_policies WHERE ` + where + fmt.Sprintf(" ORDER BY created_at DESC
 		}
 		out = append(out, *e)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	refs := make([]*Exception, len(out))
+	for i := range out {
+		refs[i] = &out[i]
+	}
+	if err := s.attachExceptionPublishStates(ctx, refs); err != nil {
+		return nil, 0, fmt.Errorf("load exception publish states: %w", err)
+	}
+	return out, total, nil
 }
 
 // Delete 删除例外。
@@ -1368,6 +1390,7 @@ func scanException(row pgx.Row) (*Exception, error) {
 	e.APIRuleRefs = parseAPIRuleRefs(apiRefs)
 	e.ResolvedRuleIDs = parseIntArray(resolvedIDs)
 	e.UnsupportedReasons = parseStrArray(unsupported)
+	e.EffectiveFrom, e.EffectiveUntil = e.effectiveWindow()
 	return &e, nil
 }
 
@@ -1396,6 +1419,7 @@ func scanExceptionRows(rows pgx.Rows) (*Exception, error) {
 	e.APIRuleRefs = parseAPIRuleRefs(apiRefs)
 	e.ResolvedRuleIDs = parseIntArray(resolvedIDs)
 	e.UnsupportedReasons = parseStrArray(unsupported)
+	e.EffectiveFrom, e.EffectiveUntil = e.effectiveWindow()
 	return &e, nil
 }
 

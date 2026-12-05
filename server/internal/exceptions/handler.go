@@ -57,6 +57,10 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 		response.Error(w, r, http.StatusNotFound, response.CodeResourceNotFound, "例外不存在")
 		return
 	}
+	if err := h.store.attachExceptionPublishStates(r.Context(), []*Exception{e}); err != nil {
+		response.InternalError(w, r, err)
+		return
+	}
 	var resolvedOverride []int
 	if e.normalizedEngine() == EngineWAF && e.ExceptionAction == ActionRemoveRuleTag &&
 		len(e.ResolvedRuleIDs) == 0 && len(e.RuleTags) > 0 && h.hooks.ResolveRuleTags != nil {
@@ -361,6 +365,7 @@ func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 规范化范围（方法与启用门禁同口径大写排序；时间为 RFC3339）
+	effectiveFrom, effectiveUntil := e.effectiveWindow()
 	normalizedScope := map[string]interface{}{
 		"domain":          e.Domain,
 		"uri_exact":       e.URIExact,
@@ -369,8 +374,8 @@ func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
 		"methods":         normalizedMethods(e.Methods),
 		"source_ips":      e.SourceIPs,
 		"content_types":   e.ContentTypes,
-		"effective_from":  e.EffectiveFrom,
-		"effective_until": e.EffectiveUntil,
+		"effective_from":  effectiveFrom,
+		"effective_until": effectiveUntil,
 	}
 
 	// 目标规则引用（WAF：rule_ids + 冻结展开集；API：api_rule_refs）
@@ -396,8 +401,8 @@ func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
 
 	// 生效窗口（半开区间 from≤now<until）
 	effectiveWindow := map[string]interface{}{
-		"from":      e.EffectiveFrom,
-		"until":     e.EffectiveUntil,
+		"from":      effectiveFrom,
+		"until":     effectiveUntil,
 		"half_open": true,
 	}
 
@@ -420,12 +425,12 @@ func (h *Handler) Preview(w http.ResponseWriter, r *http.Request) {
 
 	h.recordAudit(r, p, "preview", id.String(), e.Name, audits.ResultSuccess, audits.RiskLow)
 	response.JSON(w, r, http.StatusOK, map[string]interface{}{
-		"validation_status":   validationStatus,
-		"field_errors":        fieldErrors,
-		"normalized_scope":    normalizedScope,
-		"resolved_rule_refs":  resolvedRefs,
-		"effective_window":    effectiveWindow,
-		"unsupported":         unsupported,
+		"validation_status":  validationStatus,
+		"field_errors":       fieldErrors,
+		"normalized_scope":   normalizedScope,
+		"resolved_rule_refs": resolvedRefs,
+		"effective_window":   effectiveWindow,
+		"unsupported":        unsupported,
 		"protected_modules_unchanged": []string{
 			"JWT", "ACCESS_CONTROL", "CC", "RATE_LIMIT_QUOTA", "MANUAL_BAN", "PROTOCOL_LIMITS", "RISK_POLICY",
 		},
@@ -467,8 +472,10 @@ func buildException(req *exceptionRequest) *Exception {
 		RiskAcknowledged: req.RiskAcknowledged,
 		Reason:           req.Reason,
 	}
-	e.EffectiveFrom = parseTimePtr(req.EffectiveFrom)
-	e.EffectiveUntil = parseTimePtr(req.EffectiveUntil)
+	if e.IsTemporary {
+		e.EffectiveFrom = parseTimePtr(req.EffectiveFrom)
+		e.EffectiveUntil = parseTimePtr(req.EffectiveUntil)
+	}
 	return e
 }
 

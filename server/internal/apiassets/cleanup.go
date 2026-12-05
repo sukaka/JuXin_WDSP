@@ -352,6 +352,7 @@ func (m *MemStore) ExecuteNoiseCleanup(ctx context.Context, cfg DiscoveryFilterC
 			delete(m.assets, id)
 			delete(m.dims, id)
 			delete(m.segments, id)
+			delete(m.modelVersionCounts, id)
 			affected++
 		} else if e.AssetStatus != "IGNORED" {
 			from := e.AssetStatus
@@ -390,6 +391,7 @@ func (m *MemStore) scanNoiseRowsLocked(f NoiseCleanupFilter) []noiseScanRow {
 		}
 		protected := e.AssetStatus == "CONFIRMED" ||
 			e.CurrentModelVersionID != nil ||
+			m.modelVersionCounts[e.ID] > 0 ||
 			e.LearningStatus == "LEARNING" ||
 			e.LearningStatus == "LEARNED"
 		rows = append(rows, noiseScanRow{

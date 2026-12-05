@@ -1,5 +1,19 @@
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from 'vitest'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { App as AntdApp } from 'antd'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ExceptionsPage from '../ExceptionsPage'
@@ -94,15 +108,22 @@ function mockFetch({
   return vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     const ok = (data: unknown) =>
-      Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data }))
+      Promise.resolve(
+        jsonResponse(200, { code: 'SUCCESS', message: 'ok', data }),
+      )
     if (url.includes('/preview')) return ok(preview)
     if (url.includes('/enable') && init?.method === 'POST') {
       return ok({ exception: { ...detail, status: 'ENABLED' } })
     }
     if (url.includes('/gateway-config/publish') && init?.method === 'POST') {
-      return ok({ id: 'task-pub-1', status: 'SUCCESS', result_summary: 'published' })
+      return ok({
+        id: 'task-pub-1',
+        status: 'SUCCESS',
+        result_summary: 'published',
+      })
     }
-    if (url.includes('/applications')) return ok({ items: [], total: 0, page: 1, page_size: 100 })
+    if (url.includes('/applications'))
+      return ok({ items: [], total: 0, page: 1, page_size: 100 })
     if (url.includes('/protection-policies')) {
       return ok({ items: [], total: 0, page: 1, page_size: 100 })
     }
@@ -135,7 +156,9 @@ function renderPage() {
 function selectOfFormItem(label: string): HTMLElement {
   const items = Array.from(document.querySelectorAll('.ant-form-item'))
   const item = items.find((it) =>
-    it.querySelector('.ant-form-item-label label')?.textContent?.includes(label),
+    it
+      .querySelector('.ant-form-item-label label')
+      ?.textContent?.includes(label),
   )
   const select = item?.querySelector('.ant-select')
   if (!select) throw new Error(`form item ${label} 缺少 select`)
@@ -163,7 +186,9 @@ describe('ExceptionsPage（P0-04）', () => {
     await screen.findByText('规则与字段')
 
     fireEvent.mouseDown(selectOfFormItem('例外动作'))
-    const disabled = document.querySelectorAll('.ant-select-item-option-disabled')
+    const disabled = document.querySelectorAll(
+      '.ant-select-item-option-disabled',
+    )
     const disabledTexts = Array.from(disabled).map((o) => o.textContent ?? '')
     expect(disabledTexts.some((t) => t.includes('仅记录不阻断'))).toBe(true)
     expect(disabledTexts.some((t) => t.includes('调整异常评分'))).toBe(true)
@@ -209,18 +234,96 @@ describe('ExceptionsPage（P0-04）', () => {
   it('派生状态：ENABLED 且无发布/节点数据时显示「未发布/未知」，不假装全节点一致', async () => {
     vi.stubGlobal(
       'fetch',
-      mockFetch({ list: [makeException({ status: 'ENABLED', validation_status: 'VALID' })] }),
+      mockFetch({
+        list: [
+          makeException({ status: 'ENABLED', validation_status: 'VALID' }),
+        ],
+      }),
     )
     renderPage()
     expect(await screen.findByText('未发布/未知')).toBeInTheDocument()
     expect(screen.queryByText('部分节点生效')).not.toBeInTheDocument()
   })
 
+  it('派生状态：当前版本已发布且全部节点回执后显示「已生效」', async () => {
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({
+        list: [
+          makeException({
+            status: 'ENABLED',
+            validation_status: 'VALID',
+            publish: {
+              state: 'PUBLISHED',
+              nodes_total: 1,
+              nodes_acknowledged: 1,
+            },
+          }),
+        ],
+      }),
+    )
+    renderPage()
+    expect(await screen.findByText('已生效')).toBeInTheDocument()
+    expect(screen.queryByText('未发布/未知')).not.toBeInTheDocument()
+  })
+
+  it('永久例外详情不展示历史遗留的生效/失效时间', async () => {
+    const record = makeException({
+      is_temporary: false,
+      effective_from: '2026-12-05T03:27:23Z',
+      effective_until: '2026-12-05T03:57:23Z',
+    })
+    vi.stubGlobal('fetch', mockFetch({ list: [record], detail: record }))
+    renderPage()
+
+    fireEvent.click(await screen.findByText('订单导出误报豁免'))
+    const drawer = await screen.findByRole('dialog')
+    expect(await within(drawer).findByText('临时例外')).toBeInTheDocument()
+    expect(within(drawer).queryByText('生效时间')).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('失效时间')).not.toBeInTheDocument()
+  })
+
+  it('关闭临时例外后隐藏时间范围，保存时清除原时间', async () => {
+    const record = makeException({
+      is_temporary: true,
+      effective_from: '2026-12-05T03:27:23Z',
+      effective_until: '2026-12-05T03:57:23Z',
+    })
+    const fetchMock = mockFetch({ list: [record], detail: record })
+    vi.stubGlobal('fetch', fetchMock)
+    renderPage()
+
+    fireEvent.click(await screen.findByText('订单导出误报豁免'))
+    fireEvent.click(await screen.findByRole('button', { name: '编辑草稿' }))
+    const editorTitle = await screen.findByText('编辑例外策略（草稿）')
+    const editor = editorTitle.closest('.ant-modal') as HTMLElement
+    fireEvent.click(within(editor).getByRole('switch'))
+    expect(
+      within(editor).queryByText('生效 / 失效时间'),
+    ).not.toBeInTheDocument()
+
+    fireEvent.click(within(editor).getByRole('button', { name: '保存草稿' }))
+    await waitFor(() => {
+      const update = fetchMock.mock.calls.find(
+        (call) =>
+          String(call[0]).includes('/exceptions/') && call[1]?.method === 'PUT',
+      )
+      expect(update).toBeTruthy()
+      const body = JSON.parse(String(update![1]?.body))
+      expect(body.is_temporary).toBe(false)
+      expect(body.effective_from).toBeNull()
+      expect(body.effective_until).toBeNull()
+    })
+  })
+
   it('NEEDS_REVIEW 记录：列表醒目标记 + 「启用」按钮禁用，详情列出 unsupported_reasons', async () => {
     const record = makeException({
       status: 'DISABLED',
       validation_status: 'NEEDS_REVIEW',
-      unsupported_reasons: ['历史 LOG_ONLY 动作需迁移为精确目标排除', '缺少目标应用绑定'],
+      unsupported_reasons: [
+        '历史 LOG_ONLY 动作需迁移为精确目标排除',
+        '缺少目标应用绑定',
+      ],
     })
     vi.stubGlobal('fetch', mockFetch({ list: [record], detail: record }))
     renderPage()
@@ -233,7 +336,9 @@ describe('ExceptionsPage（P0-04）', () => {
     expect(
       await screen.findByText('该例外待审查，达标前禁止启用'),
     ).toBeInTheDocument()
-    expect(screen.getByText('历史 LOG_ONLY 动作需迁移为精确目标排除')).toBeInTheDocument()
+    expect(
+      screen.getByText('历史 LOG_ONLY 动作需迁移为精确目标排除'),
+    ).toBeInTheDocument()
     expect(screen.getByText('缺少目标应用绑定')).toBeInTheDocument()
   })
 
@@ -288,7 +393,9 @@ describe('ExceptionsPage（P0-04）', () => {
 
     expect(await screen.findByText('不支持项（需迁移）')).toBeInTheDocument()
     expect(screen.getByText('仅记录不阻断')).toBeInTheDocument()
-    expect(screen.getByText(/改为 REMOVE_VAR_DETECTION 精确目标排除/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/改为 REMOVE_VAR_DETECTION 精确目标排除/),
+    ).toBeInTheDocument()
     expect(
       screen.getByText('校验状态：待审查，达标前禁止启用'),
     ).toBeInTheDocument()
@@ -300,24 +407,36 @@ describe('ExceptionsPage（P0-04）', () => {
     fireEvent.click(screen.getByRole('button', { name: /新建例外/ }))
     const dialog = await screen.findByRole('dialog')
 
-    fireEvent.change(within(dialog).getByPlaceholderText('如：管理后台导出 API 误报豁免'), {
-      target: { value: '正则例外' },
-    })
-    fireEvent.change(within(dialog).getByPlaceholderText('如 api.example.com（可选）'), {
-      target: { value: 'shop.example.com' },
-    })
-    fireEvent.change(within(dialog).getByPlaceholderText('^/api/v\\d+/export$'), {
-      target: { value: '^/api/v\\d+/export$' },
-    })
+    fireEvent.change(
+      within(dialog).getByPlaceholderText('如：管理后台导出 API 误报豁免'),
+      {
+        target: { value: '正则例外' },
+      },
+    )
+    fireEvent.change(
+      within(dialog).getByPlaceholderText('如 api.example.com（可选）'),
+      {
+        target: { value: 'shop.example.com' },
+      },
+    )
+    fireEvent.change(
+      within(dialog).getByPlaceholderText('^/api/v\\d+/export$'),
+      {
+        target: { value: '^/api/v\\d+/export$' },
+      },
+    )
     // 选择 HTTP 方法
     fireEvent.mouseDown(selectOfFormItem('HTTP 方法'))
-    const getOpt = Array.from(document.querySelectorAll('.ant-select-item-option-content')).find(
-      (o) => o.textContent === 'GET',
-    )
+    const getOpt = Array.from(
+      document.querySelectorAll('.ant-select-item-option-content'),
+    ).find((o) => o.textContent === 'GET')
     fireEvent.click(getOpt as HTMLElement)
-    fireEvent.change(within(dialog).getByPlaceholderText('说明误报原因与评估结论'), {
-      target: { value: '动态路径需要正则' },
-    })
+    fireEvent.change(
+      within(dialog).getByPlaceholderText('说明误报原因与评估结论'),
+      {
+        target: { value: '动态路径需要正则' },
+      },
+    )
 
     // 非宽泛（已填 domain）仍应显示 risk_acknowledged 复选框
     const ackCheckbox = await within(dialog).findByRole('checkbox', {
@@ -328,10 +447,14 @@ describe('ExceptionsPage（P0-04）', () => {
     // 未勾选时点击保存草稿应被前端拦截
     fireEvent.click(within(dialog).getByRole('button', { name: /保存草稿/ }))
     expect(
-      await within(dialog).findByText('路径正则属于高级配置，必须确认风险后才能保存'),
+      await within(dialog).findByText(
+        '路径正则属于高级配置，必须确认风险后才能保存',
+      ),
     ).toBeInTheDocument()
     const postsBefore = (fetch as Mock).mock.calls.filter(
-      (c) => String(c[0]).endsWith('/exceptions') && (c[1] as RequestInit | undefined)?.method === 'POST',
+      (c) =>
+        String(c[0]).endsWith('/exceptions') &&
+        (c[1] as RequestInit | undefined)?.method === 'POST',
     )
     expect(postsBefore).toHaveLength(0)
 
@@ -340,7 +463,9 @@ describe('ExceptionsPage（P0-04）', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /保存草稿/ }))
     await waitFor(() => {
       const post = (fetch as Mock).mock.calls.find(
-        (c) => String(c[0]).endsWith('/exceptions') && (c[1] as RequestInit | undefined)?.method === 'POST',
+        (c) =>
+          String(c[0]).endsWith('/exceptions') &&
+          (c[1] as RequestInit | undefined)?.method === 'POST',
       )
       expect(post).toBeTruthy()
       const body = JSON.parse(String((post![1] as RequestInit).body))
@@ -350,22 +475,30 @@ describe('ExceptionsPage（P0-04）', () => {
   })
 
   it('B4-05：状态筛选包含「草稿 (DRAFT)」且详情原始状态正确渲染草稿标签', async () => {
-    const draftRecord = makeException({ status: 'DRAFT', validation_status: 'VALID' })
-    vi.stubGlobal('fetch', mockFetch({ list: [draftRecord], detail: draftRecord }))
+    const draftRecord = makeException({
+      status: 'DRAFT',
+      validation_status: 'VALID',
+    })
+    vi.stubGlobal(
+      'fetch',
+      mockFetch({ list: [draftRecord], detail: draftRecord }),
+    )
     renderPage()
     await screen.findByText('订单导出误报豁免')
 
     // 状态筛选下拉包含「草稿」
-    const statusCombo = screen.getAllByRole('combobox').find((el) =>
-      el.closest('.ant-select')?.textContent?.includes('状态'),
-    )
+    const statusCombo = screen
+      .getAllByRole('combobox')
+      .find((el) => el.closest('.ant-select')?.textContent?.includes('状态'))
     expect(statusCombo).toBeTruthy()
     fireEvent.mouseDown(statusCombo as HTMLElement)
     const draftOption = await screen.findByTitle('草稿')
     fireEvent.click(draftOption)
     await waitFor(() => {
       expect(
-        (fetch as Mock).mock.calls.some((c) => String(c[0]).includes('status=DRAFT')),
+        (fetch as Mock).mock.calls.some((c) =>
+          String(c[0]).includes('status=DRAFT'),
+        ),
       ).toBe(true)
     })
 
@@ -373,12 +506,17 @@ describe('ExceptionsPage（P0-04）', () => {
     fireEvent.click(await screen.findByText('订单导出误报豁免'))
     const drawer = await screen.findByRole('dialog')
     const statusLabel = await within(drawer).findByText('原始状态')
-    expect(statusLabel.closest('th')?.nextElementSibling?.textContent).toBe('草稿')
+    expect(statusLabel.closest('th')?.nextElementSibling?.textContent).toBe(
+      '草稿',
+    )
     expect(within(drawer).queryByText('DRAFT')).not.toBeInTheDocument()
   })
 
   it('B4-06：影响预览展示 normalized_scope.uri_regex 并兼容可空数组字段', async () => {
-    const record = makeException({ uri_exact: '', uri_regex: '^/api/v\\d+/export$' })
+    const record = makeException({
+      uri_exact: '',
+      uri_regex: '^/api/v\\d+/export$',
+    })
     vi.stubGlobal(
       'fetch',
       mockFetch({
@@ -403,7 +541,9 @@ describe('ExceptionsPage（P0-04）', () => {
     fireEvent.click(await screen.findByText('订单导出误报豁免'))
     fireEvent.click(await screen.findByRole('button', { name: '影响预览' }))
 
-    expect(await screen.findByText('正则 ^/api/v\\d+/export$')).toBeInTheDocument()
+    expect(
+      await screen.findByText('正则 ^/api/v\\d+/export$'),
+    ).toBeInTheDocument()
   })
 
   it('B4-09：启用例外兼容 { exception } 返回体并完成状态刷新', async () => {
@@ -414,7 +554,9 @@ describe('ExceptionsPage（P0-04）', () => {
     expect(await screen.findByText('操作成功')).toBeInTheDocument()
     expect(
       (fetch as Mock).mock.calls.some(
-        (c) => String(c[0]).includes('/exceptions/exc-1/enable') && (c[1] as RequestInit | undefined)?.method === 'POST',
+        (c) =>
+          String(c[0]).includes('/exceptions/exc-1/enable') &&
+          (c[1] as RequestInit | undefined)?.method === 'POST',
       ),
     ).toBe(true)
   })
@@ -422,12 +564,18 @@ describe('ExceptionsPage（P0-04）', () => {
   it('无 gateway_configs.publish 权限时不展示「发布到网关」按钮', async () => {
     renderPage()
     await screen.findByText('订单导出误报豁免')
-    expect(screen.queryByRole('button', { name: /发布到网关/ })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /发布到网关/ }),
+    ).not.toBeInTheDocument()
   })
 
   it('具备 gateway_configs.publish 权限时可原地点击「发布到网关」下发配置', async () => {
     useAuthStore.setState({
-      user: makeUser(['exceptions.read', 'exceptions.manage', 'gateway_configs.publish']),
+      user: makeUser([
+        'exceptions.read',
+        'exceptions.manage',
+        'gateway_configs.publish',
+      ]),
       csrfToken: 'csrf-1',
       initialized: true,
     })
@@ -439,7 +587,9 @@ describe('ExceptionsPage（P0-04）', () => {
     expect(screen.getAllByText('发布到网关确认').length).toBeGreaterThan(0)
     fireEvent.click(confirmBtn)
 
-    expect(await screen.findByText('网关配置发布成功，例外策略已生效')).toBeInTheDocument()
+    expect(
+      await screen.findByText('网关配置发布成功，例外策略已生效'),
+    ).toBeInTheDocument()
     expect(
       (fetch as Mock).mock.calls.some(
         (c) =>
@@ -457,19 +607,33 @@ describe('ExceptionsPage（P0-04）', () => {
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input)
         const ok = (data: unknown) =>
-          Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data }))
+          Promise.resolve(
+            jsonResponse(200, { code: 'SUCCESS', message: 'ok', data }),
+          )
         if (url.includes('/preview')) {
           return ok({ ...PREVIEW_RESULT, generated_seclang: sampleSecLang })
         }
-        if (url.includes('/applications') || url.includes('/protection-policies')) {
+        if (
+          url.includes('/applications') ||
+          url.includes('/protection-policies')
+        ) {
           return ok({ items: [], total: 0, page: 1, page_size: 100 })
         }
         const method = init?.method ?? 'GET'
         if (/\/exceptions\/[^/?]+/.test(url) && method === 'GET') {
-          return ok({ exception: makeException(), is_broad: false, generated_seclang: sampleSecLang })
+          return ok({
+            exception: makeException(),
+            is_broad: false,
+            generated_seclang: sampleSecLang,
+          })
         }
         if (url.includes('/exceptions')) {
-          return ok({ items: [makeException()], total: 1, page: 1, page_size: 20 })
+          return ok({
+            items: [makeException()],
+            total: 1,
+            page: 1,
+            page_size: 20,
+          })
         }
         return Promise.reject(new Error(`unexpected url: ${url}`))
       }),
@@ -477,7 +641,9 @@ describe('ExceptionsPage（P0-04）', () => {
 
     renderPage()
     fireEvent.click(await screen.findByText('订单导出误报豁免'))
-    expect(await screen.findByText('生成的 SecLang 规则（两规则标记法）')).toBeInTheDocument()
+    expect(
+      await screen.findByText('生成的 SecLang 规则（两规则标记法）'),
+    ).toBeInTheDocument()
     expect(screen.getByText(/ctl:ruleRemoveById=942100/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '影响预览' }))

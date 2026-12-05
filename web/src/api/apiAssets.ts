@@ -45,6 +45,8 @@ export interface ApiEndpointItem {
   last_seen_at: string
   confirmed_at?: string | null
   current_model_version_id?: string | null
+  /** 已生成的模型版本总数（列表接口带出；0 或缺失表示暂无模型版本） */
+  model_version_count?: number
   classification_locked: boolean
   /** 资产价值等级（LOW/MEDIUM/HIGH/CRITICAL；未评分为空） */
   asset_value?: string
@@ -246,6 +248,8 @@ export const apiEndpointsApi = {
     directory_path?: string
     /** 仅查未归属站点的接口 */
     unassigned?: boolean
+    /** true 时仅查已生成模型版本的接口，并优先按已激活模型排序 */
+    has_model?: boolean
     /** 是否包含历史非 API 记录（默认仅查 is_api=true） */
     include_non_api?: boolean
     page: number
@@ -260,7 +264,9 @@ export const apiEndpointsApi = {
     return { ...data, items: data.items ?? [] }
   },
   /** 分页拉取某站点下全量接口（遵守后端 page_size<=100 上限） */
-  listAllByApplication: async (applicationId: string): Promise<ApiEndpointItem[]> => {
+  listAllByApplication: async (
+    applicationId: string,
+  ): Promise<ApiEndpointItem[]> => {
     const pageSize = 100
     const first = await apiEndpointsApi.list({
       application_id: applicationId,
@@ -416,15 +422,20 @@ export const apiEndpointsApi = {
       message: string
     }>('/api-security/discovery-filter', { method: 'PUT', body }),
   /** 预览存量可安全清理的非 API 与静态资源噪声 */
-  previewNoiseCleanup: (body: {
-    application_id?: string
-    include_ignored?: boolean
-    limit?: number
-  } = {}) =>
-    request<NoiseCleanupPreview>('/api-security/endpoints/cleanup-noise/preview', {
-      method: 'POST',
-      body,
-    }),
+  previewNoiseCleanup: (
+    body: {
+      application_id?: string
+      include_ignored?: boolean
+      limit?: number
+    } = {},
+  ) =>
+    request<NoiseCleanupPreview>(
+      '/api-security/endpoints/cleanup-noise/preview',
+      {
+        method: 'POST',
+        body,
+      },
+    ),
   /** 执行存量静态/非 API 噪声清理（DELETE 删除释放配额 或 IGNORE 批量忽略） */
   executeNoiseCleanup: (body: {
     action: 'DELETE' | 'IGNORE'

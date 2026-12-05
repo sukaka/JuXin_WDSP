@@ -21,7 +21,11 @@ import {
   Typography,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { CloudUploadOutlined, PlusOutlined, WarningOutlined } from '@ant-design/icons'
+import {
+  CloudUploadOutlined,
+  PlusOutlined,
+  WarningOutlined,
+} from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { ApiError } from '../../api/client'
 import { applicationsApi } from '../../api/applications'
@@ -51,7 +55,11 @@ import {
   isBroadExceptionDraft,
 } from '../../utils/stage4'
 import { API_DETECTOR_META } from '../../utils/stage8'
-import type { ApiExceptionRuleRef, ExceptionItem, ExceptionTargetEngine } from '../../types'
+import type {
+  ApiExceptionRuleRef,
+  ExceptionItem,
+  ExceptionTargetEngine,
+} from '../../types'
 import ExceptionPreviewPanel from './ExceptionPreviewPanel'
 
 interface Filters {
@@ -59,15 +67,29 @@ interface Filters {
   status?: string
 }
 
-const METHOD_OPTIONS = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS'].map((m) => ({
+const METHOD_OPTIONS = [
+  'GET',
+  'POST',
+  'PUT',
+  'DELETE',
+  'PATCH',
+  'HEAD',
+  'OPTIONS',
+].map((m) => ({
   value: m,
   label: m,
 }))
 
 /** API 例外受支持 detector 注册表（S4 §3 首批，Finding.RuleID 稳定） */
 const API_DETECTOR_OPTIONS = [
-  { value: 'api_schema', label: `${API_DETECTOR_META.api_schema?.label ?? '模型校验'}（模型违例）` },
-  { value: 'api_parser', label: `${API_DETECTOR_META.api_parser?.label ?? '报文解析检测'}（参数/解析观测）` },
+  {
+    value: 'api_schema',
+    label: `${API_DETECTOR_META.api_schema?.label ?? '模型校验'}（模型违例）`,
+  },
+  {
+    value: 'api_parser',
+    label: `${API_DETECTOR_META.api_parser?.label ?? '报文解析检测'}（参数/解析观测）`,
+  },
 ]
 
 /**
@@ -197,13 +219,17 @@ export default function ExceptionsPage() {
 
   // 目标引擎驱动的动作选项（P0-04 S4 §3 动作矩阵）
   const watchedEngine: ExceptionTargetEngine = watched?.target_engine ?? 'WAF'
-  const actionOptions = useMemo(() => buildActionOptions(watchedEngine), [watchedEngine])
+  const actionOptions = useMemo(
+    () => buildActionOptions(watchedEngine),
+    [watchedEngine],
+  )
   const hasUriRegex = Boolean(watched?.uri_regex?.trim())
   const needsRiskAck = isBroad || hasUriRegex
 
   const listQuery = useQuery({
     queryKey: ['exceptions', filters, page, pageSize],
-    queryFn: () => exceptionsApi.list({ ...filters, page, page_size: pageSize }),
+    queryFn: () =>
+      exceptionsApi.list({ ...filters, page, page_size: pageSize }),
   })
 
   const { rowSelection, batchDeleteButton } = useBatchDelete<ExceptionItem>({
@@ -231,7 +257,8 @@ export default function ExceptionsPage() {
     enabled: createOpen || editRecord !== null,
   })
 
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['exceptions'] })
+  const invalidate = () =>
+    queryClient.invalidateQueries({ queryKey: ['exceptions'] })
 
   const onError = (e: unknown) => {
     message.error(e instanceof ApiError ? e.message : '操作失败')
@@ -258,8 +285,13 @@ export default function ExceptionsPage() {
   })
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: CreateExceptionBody & { version: number } }) =>
-      exceptionsApi.update(id, body),
+    mutationFn: ({
+      id,
+      body,
+    }: {
+      id: string
+      body: CreateExceptionBody & { version: number }
+    }) => exceptionsApi.update(id, body),
     onSuccess: () => {
       message.success('例外草稿已保存；校验状态与编译指纹以服务端重算为准')
       closeEditor()
@@ -270,7 +302,13 @@ export default function ExceptionsPage() {
   })
 
   const statusMutation = useMutation({
-    mutationFn: async ({ id, action }: { id: string; action: 'enable' | 'disable' }): Promise<void> => {
+    mutationFn: async ({
+      id,
+      action,
+    }: {
+      id: string
+      action: 'enable' | 'disable'
+    }): Promise<void> => {
       if (action === 'enable') {
         await exceptionsApi.enable(id)
       } else {
@@ -279,7 +317,9 @@ export default function ExceptionsPage() {
     },
     onSuccess: () => {
       message.success(
-        canPublish ? '操作成功，可点击右上角「发布到网关」立即生效' : '操作成功',
+        canPublish
+          ? '操作成功，可点击右上角「发布到网关」立即生效'
+          : '操作成功',
       )
       void invalidate()
     },
@@ -287,10 +327,13 @@ export default function ExceptionsPage() {
   })
 
   const publishMutation = useMutation({
-    mutationFn: () => gatewayConfigApi.publish({ idempotency_key: generateIdempotencyKey() }),
+    mutationFn: () =>
+      gatewayConfigApi.publish({ idempotency_key: generateIdempotencyKey() }),
     onSuccess: (task) => {
       void invalidate()
-      void queryClient.invalidateQueries({ queryKey: ['gateway-config-current'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['gateway-config-current'],
+      })
       void queryClient.invalidateQueries({ queryKey: ['publish-tasks'] })
       void queryClient.invalidateQueries({ queryKey: ['config-versions'] })
       if (task.status === 'FAILED') {
@@ -303,7 +346,8 @@ export default function ExceptionsPage() {
         message.success('网关配置发布任务已提交')
       }
     },
-    onError: (e) => message.error(e instanceof ApiError ? e.message : '发布失败'),
+    onError: (e) =>
+      message.error(e instanceof ApiError ? e.message : '发布失败'),
   })
 
   const confirmPublish = () => {
@@ -336,14 +380,21 @@ export default function ExceptionsPage() {
 
   const buildBody = (values: ExceptionFormValues): CreateExceptionBody => {
     const ruleIds = (values.rule_ids ?? []).map((s) => Number(s))
-    const [from, until] = values.effective_range ?? [null, null]
+    const isTemporary = values.is_temporary ?? false
+    const [from, until] = isTemporary
+      ? (values.effective_range ?? [null, null])
+      : [null, null]
     const engine: ExceptionTargetEngine = values.target_engine ?? 'WAF'
     return {
       name: values.name,
       description: values.description ?? '',
       scope_type: values.scope_type,
-      application_id: values.scope_type === 'APPLICATION' ? values.application_id || null : null,
-      policy_id: values.scope_type === 'POLICY' ? values.policy_id || null : null,
+      application_id:
+        values.scope_type === 'APPLICATION'
+          ? values.application_id || null
+          : null,
+      policy_id:
+        values.scope_type === 'POLICY' ? values.policy_id || null : null,
       domain: values.domain ?? '',
       uri_exact: values.uri_exact ?? '',
       uri_prefix: values.uri_prefix ?? '',
@@ -359,7 +410,7 @@ export default function ExceptionsPage() {
       content_types: values.content_types ?? [],
       exception_action: values.exception_action,
       action_target: values.action_target ?? '',
-      is_temporary: values.is_temporary ?? false,
+      is_temporary: isTemporary,
       effective_from: from ? from.toISOString() : null,
       effective_until: until ? until.toISOString() : null,
       risk_acknowledged: values.risk_acknowledged ?? false,
@@ -384,7 +435,10 @@ export default function ExceptionsPage() {
     }
     const body = buildBody(values)
     if (editRecord) {
-      updateMutation.mutate({ id: editRecord.id, body: { ...body, version: editRecord.version } })
+      updateMutation.mutate({
+        id: editRecord.id,
+        body: { ...body, version: editRecord.version },
+      })
     } else {
       createMutation.mutate(body)
     }
@@ -468,7 +522,9 @@ export default function ExceptionsPage() {
       title: '动作',
       dataIndex: 'exception_action',
       width: 190,
-      render: (v: string) => <StatusTag value={v} map={EXCEPTION_ACTION_META} />,
+      render: (v: string) => (
+        <StatusTag value={v} map={EXCEPTION_ACTION_META} />
+      ),
     },
     {
       title: '状态',
@@ -476,20 +532,25 @@ export default function ExceptionsPage() {
       width: 120,
       // 派生状态（P0-04 §8）：由记录字段+有效期+发布/节点回执计算；无节点数据时显示「未发布/未知」
       render: (_, record) => (
-        <StatusTag value={deriveExceptionStatus(record)} map={EXCEPTION_DERIVED_STATUS_META} />
+        <StatusTag
+          value={deriveExceptionStatus(record, record.publish)}
+          map={EXCEPTION_DERIVED_STATUS_META}
+        />
       ),
     },
     {
       title: '生效时间',
       dataIndex: 'effective_from',
       width: 165,
-      render: (v?: string | null) => formatDateTime(v),
+      render: (v: string | null | undefined, record) =>
+        record.is_temporary ? formatDateTime(v) : '-',
     },
     {
       title: '失效时间',
       dataIndex: 'effective_until',
       width: 165,
-      render: (v?: string | null) => formatDateTime(v),
+      render: (v: string | null | undefined, record) =>
+        record.is_temporary ? formatDateTime(v) : '-',
     },
     {
       title: '操作',
@@ -498,7 +559,11 @@ export default function ExceptionsPage() {
       fixed: 'right',
       render: (_, record) => (
         <Space>
-          <Button type="link" size="small" onClick={() => setDetailId(record.id)}>
+          <Button
+            type="link"
+            size="small"
+            onClick={() => setDetailId(record.id)}
+          >
             详情
           </Button>
           {canManage && record.status !== 'EXPIRED' && (
@@ -507,7 +572,9 @@ export default function ExceptionsPage() {
                 <Button
                   type="link"
                   size="small"
-                  onClick={() => statusMutation.mutate({ id: record.id, action: 'disable' })}
+                  onClick={() =>
+                    statusMutation.mutate({ id: record.id, action: 'disable' })
+                  }
                 >
                   停用
                 </Button>
@@ -520,7 +587,12 @@ export default function ExceptionsPage() {
                       type="link"
                       size="small"
                       disabled={blockers.length > 0}
-                      onClick={() => statusMutation.mutate({ id: record.id, action: 'enable' })}
+                      onClick={() =>
+                        statusMutation.mutate({
+                          id: record.id,
+                          action: 'enable',
+                        })
+                      }
                     >
                       启用
                     </Button>
@@ -534,7 +606,12 @@ export default function ExceptionsPage() {
                   )
                 })()
               )}
-              <Button type="link" size="small" danger onClick={() => confirmDelete(record)}>
+              <Button
+                type="link"
+                size="small"
+                danger
+                onClick={() => confirmDelete(record)}
+              >
                 删除
               </Button>
             </>
@@ -547,10 +624,12 @@ export default function ExceptionsPage() {
   const detail = detailQuery.data
   const exc = detail?.exception
 
-  const scopeOptions = Object.entries(EXCEPTION_SCOPE_META).map(([value, meta]) => ({
-    value,
-    label: meta.label,
-  }))
+  const scopeOptions = Object.entries(EXCEPTION_SCOPE_META).map(
+    ([value, meta]) => ({
+      value,
+      label: meta.label,
+    }),
+  )
 
   const listSection = (label: string, values?: (string | number)[] | null) => (
     <Descriptions.Item label={label} span={2}>
@@ -582,7 +661,11 @@ export default function ExceptionsPage() {
               </Button>
             )}
             {canManage && (
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+              <Button
+                type="primary"
+                icon={<PlusOutlined />}
+                onClick={() => setCreateOpen(true)}
+              >
                 新建例外
               </Button>
             )}
@@ -605,10 +688,12 @@ export default function ExceptionsPage() {
           placeholder="状态"
           allowClear
           style={{ width: 130 }}
-          options={Object.entries(EXCEPTION_STATUS_META).map(([value, meta]) => ({
-            value,
-            label: meta.label,
-          }))}
+          options={Object.entries(EXCEPTION_STATUS_META).map(
+            ([value, meta]) => ({
+              value,
+              label: meta.label,
+            }),
+          )}
           onChange={(v) => {
             setFilters((f) => ({ ...f, status: v }))
             setPage(1)
@@ -622,7 +707,11 @@ export default function ExceptionsPage() {
           type="error"
           showIcon
           message="加载例外策略失败"
-          description={listQuery.error instanceof ApiError ? listQuery.error.message : undefined}
+          description={
+            listQuery.error instanceof ApiError
+              ? listQuery.error.message
+              : undefined
+          }
         />
       ) : (
         <SmartTable<ExceptionItem>
@@ -688,10 +777,17 @@ export default function ExceptionsPage() {
 
           {/* ============ 应用与请求范围（P0-04 §8 编辑器顺序 1） ============ */}
           <Typography.Title level={5}>应用与请求范围</Typography.Title>
-          <Form.Item name="scope_type" label="范围类型" rules={[{ required: true }]}>
+          <Form.Item
+            name="scope_type"
+            label="范围类型"
+            rules={[{ required: true }]}
+          >
             <Select options={scopeOptions} />
           </Form.Item>
-          <Form.Item noStyle shouldUpdate={(prev, cur) => prev.scope_type !== cur.scope_type}>
+          <Form.Item
+            noStyle
+            shouldUpdate={(prev, cur) => prev.scope_type !== cur.scope_type}
+          >
             {({ getFieldValue }) => {
               const scope = getFieldValue('scope_type')
               if (scope === 'APPLICATION') {
@@ -736,7 +832,10 @@ export default function ExceptionsPage() {
             }}
           </Form.Item>
           <Form.Item name="domain" label="域名" rules={[{ max: 255 }]}>
-            <Input placeholder="如 api.example.com（可选）" autoComplete="off" />
+            <Input
+              placeholder="如 api.example.com（可选）"
+              autoComplete="off"
+            />
           </Form.Item>
           <Space.Compact block>
             <Form.Item
@@ -751,12 +850,18 @@ export default function ExceptionsPage() {
                       v,
                       form.getFieldValue('uri_prefix'),
                       form.getFieldValue('uri_regex'),
-                    ].filter((x) => typeof x === 'string' && x.trim() !== '').length
+                    ].filter(
+                      (x) => typeof x === 'string' && x.trim() !== '',
+                    ).length
                     if (filled === 0) {
-                      return Promise.reject(new Error('路径匹配必须填写一种（精确 / 前缀 / 正则）'))
+                      return Promise.reject(
+                        new Error('路径匹配必须填写一种（精确 / 前缀 / 正则）'),
+                      )
                     }
                     if (filled > 1) {
-                      return Promise.reject(new Error('路径三种匹配方式最多填写一个'))
+                      return Promise.reject(
+                        new Error('路径三种匹配方式最多填写一个'),
+                      )
                     }
                     return Promise.resolve()
                   },
@@ -778,7 +883,11 @@ export default function ExceptionsPage() {
                       return Promise.reject(new Error('前缀必须以 / 开头'))
                     }
                     if (v === '/') {
-                      return Promise.reject(new Error('禁止裸 / 作为唯一范围（属全局范围，需另行评审）'))
+                      return Promise.reject(
+                        new Error(
+                          '禁止裸 / 作为唯一范围（属全局范围，需另行评审）',
+                        ),
+                      )
                     }
                     return Promise.resolve()
                   },
@@ -808,10 +917,19 @@ export default function ExceptionsPage() {
           <Form.Item
             name="methods"
             label="HTTP 方法"
-            rules={[{ required: true, message: 'HTTP 方法必选（启用门禁：方法非空）' }]}
+            rules={[
+              {
+                required: true,
+                message: 'HTTP 方法必选（启用门禁：方法非空）',
+              },
+            ]}
             extra="例外仅在声明的方法上生效；从事件创建的草稿默认事件原方法，不会扩为全部方法"
           >
-            <Select mode="multiple" options={METHOD_OPTIONS} placeholder="选择方法（必选，如 POST）" />
+            <Select
+              mode="multiple"
+              options={METHOD_OPTIONS}
+              placeholder="选择方法（必选，如 POST）"
+            />
           </Form.Item>
           <Form.Item
             name="source_ips"
@@ -819,18 +937,30 @@ export default function ExceptionsPage() {
             rules={[
               {
                 validator: (_, v: string[] | undefined) => {
-                  const invalid = (v ?? []).filter((ip) => !IP_CIDR_PATTERN.test(ip))
+                  const invalid = (v ?? []).filter(
+                    (ip) => !IP_CIDR_PATTERN.test(ip),
+                  )
                   return invalid.length > 0
-                    ? Promise.reject(new Error(`无效的IP或CIDR：${invalid.join('、')}`))
+                    ? Promise.reject(
+                        new Error(`无效的IP或CIDR：${invalid.join('、')}`),
+                      )
                     : Promise.resolve()
                 },
               },
             ]}
           >
-            <Select mode="tags" open={false} placeholder="输入 IP 或 CIDR 后回车，如 10.0.0.0/8" />
+            <Select
+              mode="tags"
+              open={false}
+              placeholder="输入 IP 或 CIDR 后回车，如 10.0.0.0/8"
+            />
           </Form.Item>
           <Form.Item name="content_types" label="内容类型">
-            <Select mode="tags" open={false} placeholder="如 application/json，回车添加" />
+            <Select
+              mode="tags"
+              open={false}
+              placeholder="如 application/json，回车添加"
+            />
           </Form.Item>
 
           {/* ============ 规则与字段（P0-04 §8 编辑器顺序 2） ============ */}
@@ -867,7 +997,10 @@ export default function ExceptionsPage() {
             <Select options={actionOptions} />
           </Form.Item>
           {watchedEngine === 'WAF' &&
-            !isActionSupportedForNewEnable('WAF', watched?.exception_action ?? '') && (
+            !isActionSupportedForNewEnable(
+              'WAF',
+              watched?.exception_action ?? '',
+            ) && (
               <Alert
                 type="warning"
                 showIcon
@@ -879,35 +1012,81 @@ export default function ExceptionsPage() {
           {watchedEngine === 'WAF' && (
             <>
               <Space.Compact block>
-                <Form.Item name="rule_ids" label="规则ID" style={{ width: '33%', marginRight: 8 }}>
-                  <Select mode="tags" open={false} placeholder="如 942100，回车添加" />
+                <Form.Item
+                  name="rule_ids"
+                  label="规则ID"
+                  style={{ width: '33%', marginRight: 8 }}
+                >
+                  <Select
+                    mode="tags"
+                    open={false}
+                    placeholder="如 942100，回车添加"
+                  />
                 </Form.Item>
-                <Form.Item name="rule_tags" label="规则标签" style={{ width: '33%', marginRight: 8 }}>
-                  <Select mode="tags" open={false} placeholder="如 attack-sqli" />
+                <Form.Item
+                  name="rule_tags"
+                  label="规则标签"
+                  style={{ width: '33%', marginRight: 8 }}
+                >
+                  <Select
+                    mode="tags"
+                    open={false}
+                    placeholder="如 attack-sqli"
+                  />
                 </Form.Item>
-                <Form.Item name="attack_types" label="攻击类型" style={{ width: '33%' }}>
-                  <Select mode="multiple" options={ATTACK_TYPE_OPTIONS} placeholder="选择攻击类型" />
+                <Form.Item
+                  name="attack_types"
+                  label="攻击类型"
+                  style={{ width: '33%' }}
+                >
+                  <Select
+                    mode="multiple"
+                    options={ATTACK_TYPE_OPTIONS}
+                    placeholder="选择攻击类型"
+                  />
                 </Form.Item>
               </Space.Compact>
-              <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: -8 }}>
+              <Typography.Paragraph
+                type="secondary"
+                style={{ fontSize: 12, marginTop: -8 }}
+              >
                 规则标签在启用时经规则目录展开为冻结规则集，不自动扩展；攻击类型仅作事件分类筛选，不参与运行时范围、不能仅凭它授权启用。
               </Typography.Paragraph>
               <Space.Compact block>
-                <Form.Item name="param_names" label="参数名" style={{ width: '33%', marginRight: 8 }}>
+                <Form.Item
+                  name="param_names"
+                  label="参数名"
+                  style={{ width: '33%', marginRight: 8 }}
+                >
                   <Select mode="tags" open={false} placeholder="回车添加" />
                 </Form.Item>
-                <Form.Item name="cookie_names" label="Cookie 名称" style={{ width: '33%', marginRight: 8 }}>
+                <Form.Item
+                  name="cookie_names"
+                  label="Cookie 名称"
+                  style={{ width: '33%', marginRight: 8 }}
+                >
                   <Select mode="tags" open={false} placeholder="回车添加" />
                 </Form.Item>
-                <Form.Item name="header_names" label="请求头名" style={{ width: '33%' }}>
+                <Form.Item
+                  name="header_names"
+                  label="请求头名"
+                  style={{ width: '33%' }}
+                >
                   <Select mode="tags" open={false} placeholder="回车添加" />
                 </Form.Item>
               </Space.Compact>
-              <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: -8 }}>
-                参数、Cookie、请求头名为检测目标，选择「移除变量检测」时必须同时填写规则 ID 与目标名；不代表这些名字对应的所有模块均放行。
+              <Typography.Paragraph
+                type="secondary"
+                style={{ fontSize: 12, marginTop: -8 }}
+              >
+                参数、Cookie、请求头名为检测目标，选择「移除变量检测」时必须同时填写规则
+                ID 与目标名；不代表这些名字对应的所有模块均放行。
               </Typography.Paragraph>
               <Form.Item name="action_target" label="动作目标">
-                <Input placeholder="「移除变量检测」的目标集合别名（可选；禁止自由文本拼规则）" autoComplete="off" />
+                <Input
+                  placeholder="「移除变量检测」的目标集合别名（可选；禁止自由文本拼规则）"
+                  autoComplete="off"
+                />
               </Form.Item>
             </>
           )}
@@ -918,10 +1097,13 @@ export default function ExceptionsPage() {
                 rules={[
                   {
                     validator: (_, v: ApiExceptionRuleRef[] | undefined) =>
-                      (v ?? []).filter((r) => r?.detector_id && r?.rule_id).length > 0
+                      (v ?? []).filter((r) => r?.detector_id && r?.rule_id)
+                        .length > 0
                         ? Promise.resolve()
                         : Promise.reject(
-                            new Error('API 例外必须至少引用一条规则（需选择检测器并填写规则标识）'),
+                            new Error(
+                              'API 例外必须至少引用一条规则（需选择检测器并填写规则标识）',
+                            ),
                           ),
                   },
                 ]}
@@ -929,7 +1111,12 @@ export default function ExceptionsPage() {
                 {(fields, { add, remove }, { errors }) => (
                   <>
                     {fields.map((field) => (
-                      <Space key={field.key} align="baseline" wrap style={{ marginBottom: 8 }}>
+                      <Space
+                        key={field.key}
+                        align="baseline"
+                        wrap
+                        style={{ marginBottom: 8 }}
+                      >
                         <Form.Item
                           name={[field.name, 'detector_id']}
                           rules={[{ required: true, message: '选择检测器' }]}
@@ -952,19 +1139,30 @@ export default function ExceptionsPage() {
                             autoComplete="off"
                           />
                         </Form.Item>
-                        <Form.Item name={[field.name, 'model_version']} style={{ marginBottom: 0 }}>
+                        <Form.Item
+                          name={[field.name, 'model_version']}
+                          style={{ marginBottom: 0 }}
+                        >
                           <Input
                             placeholder="模型版本（可选）"
                             style={{ width: 170 }}
                             autoComplete="off"
                           />
                         </Form.Item>
-                        <Button type="link" danger onClick={() => remove(field.name)}>
+                        <Button
+                          type="link"
+                          danger
+                          onClick={() => remove(field.name)}
+                        >
                           删除
                         </Button>
                       </Space>
                     ))}
-                    <Button type="dashed" onClick={() => add()} icon={<PlusOutlined />}>
+                    <Button
+                      type="dashed"
+                      onClick={() => add()}
+                      icon={<PlusOutlined />}
+                    >
                       添加规则引用
                     </Button>
                     <Form.ErrorList errors={errors} />
@@ -976,45 +1174,81 @@ export default function ExceptionsPage() {
 
           {/* ============ 有效期（P0-04 §8 编辑器顺序 3） ============ */}
           <Typography.Title level={5}>有效期</Typography.Title>
-          <Form.Item name="is_temporary" label="临时例外" valuePropName="checked">
-            <Switch checkedChildren="是" unCheckedChildren="否" />
+          <Form.Item
+            name="is_temporary"
+            label="临时例外"
+            valuePropName="checked"
+          >
+            <Switch
+              checkedChildren="是"
+              unCheckedChildren="否"
+              onChange={(checked) => {
+                if (!checked)
+                  form.setFieldValue('effective_range', [null, null])
+              }}
+            />
           </Form.Item>
-          <Form.Item noStyle shouldUpdate={(prev, cur) => prev.is_temporary !== cur.is_temporary}>
-            {({ getFieldValue }) => (
-              <Form.Item
-                name="effective_range"
-                label="生效 / 失效时间"
-                extra="半开区间：含生效时间、不含失效时间（UTC 秒精度）；到期无需再次发布即恢复防护"
-                rules={[
-                  ...(getFieldValue('is_temporary')
-                    ? [
-                        { required: true, message: '临时例外必须设置生效与失效时间' } as const,
-                        {
-                          validator: (_: unknown, v: [dayjs.Dayjs | null, dayjs.Dayjs | null] | undefined) =>
-                            v?.[1]
-                              ? Promise.resolve()
-                              : Promise.reject(new Error('临时例外必须设置失效时间')),
-                        },
-                      ]
-                    : []),
-                  {
-                    validator: (_: unknown, v: [dayjs.Dayjs | null, dayjs.Dayjs | null] | undefined) =>
-                      v?.[0] && v?.[1] && !v[0].isBefore(v[1])
-                        ? Promise.reject(new Error('生效时间必须早于失效时间（相等起止非法）'))
-                        : Promise.resolve(),
-                  },
-                ]}
-              >
-                <DatePicker.RangePicker showTime style={{ width: '100%' }} />
-              </Form.Item>
-            )}
+          <Form.Item
+            noStyle
+            shouldUpdate={(prev, cur) => prev.is_temporary !== cur.is_temporary}
+          >
+            {({ getFieldValue }) =>
+              getFieldValue('is_temporary') ? (
+                <Form.Item
+                  name="effective_range"
+                  label="生效 / 失效时间"
+                  extra="半开区间：含生效时间、不含失效时间（UTC 秒精度）；到期无需再次发布即恢复防护"
+                  rules={[
+                    ...(getFieldValue('is_temporary')
+                      ? [
+                          {
+                            required: true,
+                            message: '临时例外必须设置生效与失效时间',
+                          } as const,
+                          {
+                            validator: (
+                              _: unknown,
+                              v:
+                                | [dayjs.Dayjs | null, dayjs.Dayjs | null]
+                                | undefined,
+                            ) =>
+                              v?.[1]
+                                ? Promise.resolve()
+                                : Promise.reject(
+                                    new Error('临时例外必须设置失效时间'),
+                                  ),
+                          },
+                        ]
+                      : []),
+                    {
+                      validator: (
+                        _: unknown,
+                        v: [dayjs.Dayjs | null, dayjs.Dayjs | null] | undefined,
+                      ) =>
+                        v?.[0] && v?.[1] && !v[0].isBefore(v[1])
+                          ? Promise.reject(
+                              new Error(
+                                '生效时间必须早于失效时间（相等起止非法）',
+                              ),
+                            )
+                          : Promise.resolve(),
+                    },
+                  ]}
+                >
+                  <DatePicker.RangePicker showTime style={{ width: '100%' }} />
+                </Form.Item>
+              ) : null
+            }
           </Form.Item>
 
           {/* ============ 影响预览（P0-04 §8 编辑器顺序 4） ============ */}
           <Typography.Title level={5}>影响预览</Typography.Title>
           {editRecord ? (
             <div style={{ marginBottom: 16 }}>
-              <ExceptionPreviewPanel exceptionId={editRecord.id} version={editRecord.version} />
+              <ExceptionPreviewPanel
+                exceptionId={editRecord.id}
+                version={editRecord.version}
+              />
             </div>
           ) : (
             <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
@@ -1025,7 +1259,9 @@ export default function ExceptionsPage() {
           <Form.Item
             name="reason"
             label="例外原因"
-            rules={[{ required: true, message: '请说明设置例外的原因（审计要求）' }]}
+            rules={[
+              { required: true, message: '请说明设置例外的原因（审计要求）' },
+            ]}
           >
             <Input.TextArea rows={2} placeholder="说明误报原因与评估结论" />
           </Form.Item>
@@ -1048,12 +1284,22 @@ export default function ExceptionsPage() {
                   validator: (_, v: boolean) => {
                     if (v) return Promise.resolve()
                     if (isBroad && hasUriRegex) {
-                      return Promise.reject(new Error('宽泛例外及路径正则配置必须确认风险后才能保存'))
+                      return Promise.reject(
+                        new Error(
+                          '宽泛例外及路径正则配置必须确认风险后才能保存',
+                        ),
+                      )
                     }
                     if (hasUriRegex) {
-                      return Promise.reject(new Error('路径正则属于高级配置，必须确认风险后才能保存'))
+                      return Promise.reject(
+                        new Error(
+                          '路径正则属于高级配置，必须确认风险后才能保存',
+                        ),
+                      )
                     }
-                    return Promise.reject(new Error('宽泛例外必须确认风险后才能创建'))
+                    return Promise.reject(
+                      new Error('宽泛例外必须确认风险后才能创建'),
+                    )
                   },
                 },
               ]}
@@ -1068,7 +1314,8 @@ export default function ExceptionsPage() {
             </Form.Item>
           )}
           <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-            前端校验仅作提示：保存 / 启用 / 预览的最终判定以服务端校验与启用门禁为准（P0-04 S4 §4）。
+            前端校验仅作提示：保存 / 启用 /
+            预览的最终判定以服务端校验与启用门禁为准（P0-04 S4 §4）。
           </Typography.Paragraph>
         </Form>
       </Modal>
@@ -1086,7 +1333,11 @@ export default function ExceptionsPage() {
             type="error"
             showIcon
             message="加载例外详情失败"
-            description={detailQuery.error instanceof ApiError ? detailQuery.error.message : undefined}
+            description={
+              detailQuery.error instanceof ApiError
+                ? detailQuery.error.message
+                : undefined
+            }
           />
         ) : exc ? (
           <>
@@ -1124,7 +1375,12 @@ export default function ExceptionsPage() {
                 }
               />
             )}
-            <Descriptions column={2} size="small" bordered style={{ marginBottom: 16 }}>
+            <Descriptions
+              column={2}
+              size="small"
+              bordered
+              style={{ marginBottom: 16 }}
+            >
               <Descriptions.Item label="名称" span={2}>
                 {exc.name}
               </Descriptions.Item>
@@ -1135,7 +1391,10 @@ export default function ExceptionsPage() {
                 <StatusTag value={exc.scope_type} map={EXCEPTION_SCOPE_META} />
               </Descriptions.Item>
               <Descriptions.Item label="派生状态">
-                <StatusTag value={deriveExceptionStatus(exc)} map={EXCEPTION_DERIVED_STATUS_META} />
+                <StatusTag
+                  value={deriveExceptionStatus(exc, exc.publish)}
+                  map={EXCEPTION_DERIVED_STATUS_META}
+                />
               </Descriptions.Item>
               <Descriptions.Item label="原始状态">
                 <StatusTag value={exc.status} map={EXCEPTION_STATUS_META} />
@@ -1148,20 +1407,29 @@ export default function ExceptionsPage() {
               <Descriptions.Item label="校验状态">
                 {exc.validation_status === 'NEEDS_REVIEW' ? (
                   <Tag color="red">待审查</Tag>
-                ) : !exc.validation_status || exc.validation_status === 'VALID' ? (
+                ) : !exc.validation_status ||
+                  exc.validation_status === 'VALID' ? (
                   <Tag color="green">校验通过</Tag>
                 ) : (
                   <Tag>{exc.validation_status}</Tag>
                 )}
               </Descriptions.Item>
               <Descriptions.Item label="版本">v{exc.version}</Descriptions.Item>
-              <Descriptions.Item label="应用ID">{exc.application_id ?? '-'}</Descriptions.Item>
-              <Descriptions.Item label="策略ID">{exc.policy_id ?? '-'}</Descriptions.Item>
+              <Descriptions.Item label="应用ID">
+                {exc.application_id ?? '-'}
+              </Descriptions.Item>
+              <Descriptions.Item label="策略ID">
+                {exc.policy_id ?? '-'}
+              </Descriptions.Item>
               <Descriptions.Item label="域名" span={2}>
                 {exc.domain || '-'}
               </Descriptions.Item>
-              <Descriptions.Item label="路径精确">{exc.uri_exact || '-'}</Descriptions.Item>
-              <Descriptions.Item label="路径前缀">{exc.uri_prefix || '-'}</Descriptions.Item>
+              <Descriptions.Item label="路径精确">
+                {exc.uri_exact || '-'}
+              </Descriptions.Item>
+              <Descriptions.Item label="路径前缀">
+                {exc.uri_prefix || '-'}
+              </Descriptions.Item>
               <Descriptions.Item label="路径正则" span={2}>
                 {exc.uri_regex || '-'}
               </Descriptions.Item>
@@ -1199,20 +1467,35 @@ export default function ExceptionsPage() {
                 )}
               </Descriptions.Item>
               <Descriptions.Item label="例外动作">
-                <StatusTag value={exc.exception_action} map={EXCEPTION_ACTION_META} />
+                <StatusTag
+                  value={exc.exception_action}
+                  map={EXCEPTION_ACTION_META}
+                />
               </Descriptions.Item>
-              <Descriptions.Item label="动作目标">{exc.action_target || '-'}</Descriptions.Item>
+              <Descriptions.Item label="动作目标">
+                {exc.action_target || '-'}
+              </Descriptions.Item>
               <Descriptions.Item label="临时例外">
                 {exc.is_temporary ? <Tag color="gold">是</Tag> : '否'}
               </Descriptions.Item>
               <Descriptions.Item label="风险确认">
                 {exc.risk_acknowledged ? <Tag color="red">已确认</Tag> : '否'}
               </Descriptions.Item>
-              <Descriptions.Item label="生效时间">{formatDateTime(exc.effective_from)}</Descriptions.Item>
-              <Descriptions.Item label="失效时间">{formatDateTime(exc.effective_until)}</Descriptions.Item>
+              {exc.is_temporary && (
+                <>
+                  <Descriptions.Item label="生效时间">
+                    {formatDateTime(exc.effective_from)}
+                  </Descriptions.Item>
+                  <Descriptions.Item label="失效时间">
+                    {formatDateTime(exc.effective_until)}
+                  </Descriptions.Item>
+                </>
+              )}
               <Descriptions.Item label="来源事件">
                 {exc.source_event_id ? (
-                  <Typography.Text style={{ fontFamily: 'monospace', fontSize: 12 }}>
+                  <Typography.Text
+                    style={{ fontFamily: 'monospace', fontSize: 12 }}
+                  >
                     {exc.source_event_id}
                   </Typography.Text>
                 ) : (
@@ -1220,7 +1503,9 @@ export default function ExceptionsPage() {
                 )}
               </Descriptions.Item>
               <Descriptions.Item label="编译指纹">
-                <Typography.Text style={{ fontFamily: 'monospace', fontSize: 12 }}>
+                <Typography.Text
+                  style={{ fontFamily: 'monospace', fontSize: 12 }}
+                >
                   {exc.compiled_fingerprint || '-'}
                 </Typography.Text>
               </Descriptions.Item>
@@ -1238,14 +1523,21 @@ export default function ExceptionsPage() {
               extra={
                 detail?.generated_seclang ? (
                   <Typography.Text
-                    copyable={{ text: detail.generated_seclang, tooltips: ['复制 SecLang', '已复制'] }}
+                    copyable={{
+                      text: detail.generated_seclang,
+                      tooltips: ['复制 SecLang', '已复制'],
+                    }}
                   >
                     复制规则
                   </Typography.Text>
                 ) : detail?.compiled_api_exception ? (
                   <Typography.Text
                     copyable={{
-                      text: JSON.stringify(detail.compiled_api_exception, null, 2),
+                      text: JSON.stringify(
+                        detail.compiled_api_exception,
+                        null,
+                        2,
+                      ),
                       tooltips: ['复制 JSON', '已复制'],
                     }}
                   >
@@ -1257,8 +1549,12 @@ export default function ExceptionsPage() {
             >
               {detail?.generated_seclang ? (
                 <>
-                  <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
-                    发布时将在 before-CRS 段按顺序分配实际规则 ID（8000001 起成对分配 marker/effect），此处展示完整编译指令：
+                  <Typography.Paragraph
+                    type="secondary"
+                    style={{ fontSize: 12, marginBottom: 8 }}
+                  >
+                    发布时将在 before-CRS 段按顺序分配实际规则 ID（8000001
+                    起成对分配 marker/effect），此处展示完整编译指令：
                   </Typography.Paragraph>
                   <pre
                     style={{
@@ -1307,7 +1603,10 @@ export default function ExceptionsPage() {
             </Card>
             <Typography.Title level={5}>影响预览</Typography.Title>
             <div style={{ marginBottom: 16 }}>
-              <ExceptionPreviewPanel exceptionId={exc.id} version={exc.version} />
+              <ExceptionPreviewPanel
+                exceptionId={exc.id}
+                version={exc.version}
+              />
             </div>
           </>
         ) : null}

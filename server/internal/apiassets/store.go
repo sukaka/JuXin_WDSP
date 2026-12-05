@@ -107,6 +107,8 @@ type Endpoint struct {
 	BusinessType string `json:"business_type,omitempty"`
 	// Tags 自由标签（api_assets.tags，列表经 LEFT JOIN 带出；无资产记录时为空）。
 	Tags []string `json:"tags,omitempty"`
+	// ModelVersionCount 模型版本总数（api_model_versions 计数，列表带出；0 时省略）。
+	ModelVersionCount int64 `json:"model_version_count,omitempty"`
 	// Asset 业务维度扩展（来自 api_assets，详情接口附带，无记录时为空）。
 	Asset *Asset `json:"asset,omitempty"`
 }
@@ -197,6 +199,7 @@ type ListFilter struct {
 	Unassigned      bool   // true 时仅查未归属接口（application_id IS NULL）
 	DirectoryPrefix string // 目录前缀（含子目录）：/test 命中 /test 与 /test/php
 	BusinessType    string // 业务类型过滤（api_assets.business_type；无资产记录接口按 OTHER 计）
+	HasModel        bool   // true 时仅查已存在模型版本（api_model_versions）的接口，并优先按已激活模型排序
 	IncludeNonAPI   bool   // true 时包含 is_api=FALSE 的历史非 API 记录；默认 false 仅查 API 资产
 	IDs             []uuid.UUID
 	Page            int
@@ -453,6 +456,9 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]Endpoint, int64, erro
 	if f.BusinessType != "" {
 		add("COALESCE(ast.business_type,'OTHER') = $%d", f.BusinessType)
 	}
+	if f.HasModel {
+		where += " AND EXISTS (SELECT 1 FROM api_model_versions mv WHERE mv.api_endpoint_id = e.id)"
+	}
 	if len(f.IDs) > 0 {
 		add("e.id = ANY($%d::uuid[])", f.IDs)
 	}
@@ -464,18 +470,23 @@ func (s *Store) List(ctx context.Context, f ListFilter) ([]Endpoint, int64, erro
 	if err := s.db.QueryRow(ctx, countSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	orderBy := "e.last_seen_at DESC"
+	if f.HasModel {
+		orderBy = "(e.current_model_version_id IS NOT NULL) DESC, e.last_seen_at DESC"
+	}
 	args = append(args, f.PageSize, (f.Page-1)*f.PageSize)
 	cols := "e." + strings.ReplaceAll(endpointColumns, ", ", ", e.")
 	q := fmt.Sprintf(`
 SELECT %s, COALESCE(a.name,''),
   COALESCE((SELECT d.hostname FROM application_domains d
     WHERE d.application_id = a.id ORDER BY d.is_primary DESC, d.created_at LIMIT 1), ''),
-  COALESCE(ast.business_type,'OTHER'), ast.tags
+  COALESCE(ast.business_type,'OTHER'), ast.tags,
+  (SELECT count(*) FROM api_model_versions mv WHERE mv.api_endpoint_id = e.id)
 FROM api_endpoints e
 LEFT JOIN applications a ON a.id = e.application_id
 LEFT JOIN api_assets ast ON ast.endpoint_id = e.id
-WHERE %s ORDER BY e.last_seen_at DESC LIMIT $%d OFFSET $%d`,
-		cols, where, len(args)-1, len(args))
+WHERE %s ORDER BY %s LIMIT $%d OFFSET $%d`,
+		cols, where, orderBy, len(args)-1, len(args))
 	rows, err := s.db.Query(ctx, q, args...)
 	if err != nil {
 		return nil, 0, err
@@ -493,7 +504,7 @@ WHERE %s ORDER BY e.last_seen_at DESC LIMIT $%d OFFSET $%d`,
 			&e.LearningStatus, &e.CurrentModelVersionID, &e.ClassificationLocked, &e.IsAPI,
 			&e.HitCount, &e.FirstSeenAt, &e.LastSeenAt, &e.ConfirmedAt, &e.DirectoryPath,
 			&assetValue, &assetValueExplain, &e.ZombieSince,
-			&e.ApplicationName, &e.ApplicationDomain, &e.BusinessType, &tags); err != nil {
+			&e.ApplicationName, &e.ApplicationDomain, &e.BusinessType, &tags, &e.ModelVersionCount); err != nil {
 			return nil, 0, err
 		}
 		if assetValue != nil {

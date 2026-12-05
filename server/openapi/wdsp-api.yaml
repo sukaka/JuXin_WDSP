@@ -3857,17 +3857,17 @@ components:
           description: 例外动作目标集合别名（仅 REMOVE_VAR_DETECTION：ARGS/REQUEST_COOKIES/REQUEST_HEADERS 或指向已声明目标名）
         is_temporary:
           type: boolean
-          description: 是否临时例外；临时例外必须设置 effective_until
+          description: 是否临时例外；false 为永久例外，不返回生效/失效时间
         effective_from:
           type: string
           format: date-time
           nullable: true
-          description: 生效起始时间（含）
+          description: 临时例外生效起始时间（含）；永久例外固定为 null
         effective_until:
           type: string
           format: date-time
           nullable: true
-          description: 失效时间（不含；半开区间，须晚于生效时间）
+          description: 临时例外失效时间（不含；半开区间，须晚于生效时间）；永久例外固定为 null
         status:
           type: string
           enum:
@@ -3876,6 +3876,8 @@ components:
           - DISABLED
           - EXPIRED
           description: 状态；P0-04 起新建默认 DRAFT，须经启用门禁置 ENABLED；EXPIRED 为临时例外到期后由定时任务自动置为失效
+        publish:
+          $ref: '#/components/schemas/ExceptionPublishState'
         risk_acknowledged:
           type: boolean
           description: 是否已确认风险；宽泛例外必须为 true
@@ -3934,6 +3936,26 @@ components:
             type: string
           nullable: true
           description: 不支持字段/动作的可读原因（历史配置审查与预览素材）
+    ExceptionPublishState:
+      type: object
+      description: 当前生效配置中的例外 ID/版本与主备节点同步回执推导出的发布状态，只读
+      properties:
+        state:
+          type: string
+          enum:
+          - NOT_PUBLISHED
+          - PUBLISHING
+          - PUBLISHED
+          - PARTIAL
+          description: 当前例外版本未发布 / 发布中 / 全部目标节点已生效 / 部分节点已生效
+        nodes_total:
+          type: integer
+          nullable: true
+          description: 目标节点总数，包含主节点与参与同步的次要节点
+        nodes_acknowledged:
+          type: integer
+          nullable: true
+          description: 已加载当前配置版本的节点数，包含主节点
     ExceptionUpsertRequest:
       type: object
       required:
@@ -4064,17 +4086,17 @@ components:
           description: 例外动作目标集合别名（仅 REMOVE_VAR_DETECTION）
         is_temporary:
           type: boolean
-          description: 是否临时例外；为 true 时 effective_until 必填
+          description: 是否临时例外；为 true 时 effective_until 必填，为 false 时忽略起止时间并按永久例外保存
         effective_from:
           type: string
           format: date-time
           nullable: true
-          description: 生效起始时间，RFC3339 格式
+          description: 临时例外生效起始时间，RFC3339 格式；is_temporary=false 时忽略
         effective_until:
           type: string
           format: date-time
           nullable: true
-          description: 失效时间，RFC3339 格式，须晚于生效时间
+          description: 临时例外失效时间，RFC3339 格式，须晚于生效时间；is_temporary=false 时忽略
         risk_acknowledged:
           type: boolean
           description: 是否已确认风险；宽泛例外必须为 true，否则返回 400
@@ -11403,6 +11425,10 @@ components:
           items:
             type: string
           description: 自由标签（仅列表带出，api_assets.tags；无资产记录时缺省）
+        model_version_count:
+          type: integer
+          format: int64
+          description: 已生成的模型版本总数（仅列表带出，api_model_versions 计数；为 0 时省略）
         asset:
           $ref: '#/components/schemas/ApiSecAsset'
     ApiSecAsset:
@@ -48741,8 +48767,8 @@ paths:
       tags:
       - api-security
       summary: API 接口分页列表
-      description: 分页列出网关运行时发现的 API 接口，按 last_seen_at 倒序。 支持资产状态/学习状态/路径关键字/站点/目录前缀/未归属/业务类型过滤； asset_status 与 learning_status
-        自动转大写，非白名单取值按无匹配处理（不报错）。 权限：`api_asset.read`
+      description: 分页列出网关运行时发现的 API 接口，默认按 last_seen_at 倒序；has_model=true 时仅返回已生成模型版本的接口并优先按已激活模型排序。 支持资产状态/学习状态/路径关键字/站点/目录前缀/未归属/业务类型/已建模过滤；
+        asset_status 与 learning_status 自动转大写，非白名单取值按无匹配处理（不报错）。 权限：`api_asset.read`
       parameters:
       - name: asset_status
         in: query
@@ -48811,6 +48837,12 @@ paths:
           - AI_INFERENCE
           - OTHER
         description: 业务类型过滤（api_assets.business_type，自动转大写；无资产记录接口按 OTHER 计；非法值返回 400）
+      - name: has_model
+        in: query
+        required: false
+        schema:
+          type: boolean
+        description: 为 true 时仅返回已生成模型版本（api_model_versions）的接口，并优先按已激活模型排序
       - name: page
         in: query
         required: false
