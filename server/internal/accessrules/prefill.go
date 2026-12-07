@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -100,10 +101,46 @@ func suggestBlacklistName(address string) string {
 	return "事件封禁-" + address
 }
 
+var attackTypeLabelsZh = map[string]string{
+	"SQL_INJECTION":          "SQL注入",
+	"SQLI":                   "SQL注入",
+	"XSS":                    "XSS跨站脚本",
+	"COMMAND_INJECTION":      "命令注入",
+	"LOCAL_FILE_INCLUSION":   "本地文件包含",
+	"REMOTE_FILE_INCLUSION":  "远程文件包含",
+	"PATH_TRAVERSAL":         "路径穿越",
+	"PHP_INJECTION":          "PHP注入",
+	"JAVA_INJECTION":         "Java注入",
+	"PROTOCOL_VIOLATION":     "协议违规",
+	"SESSION_FIXATION":       "会话固定",
+	"SCANNER_DETECTION":      "扫描器探测",
+	"SCANNER":                "扫描器探测",
+	"INFORMATION_DISCLOSURE": "信息泄露",
+	"REMOTE_CODE_EXECUTION":  "远程代码执行",
+	"RCE":                    "远程代码执行",
+	"SSRF":                   "SSRF",
+	"XXE_INJECTION":          "XXE注入",
+	"WEBSHELL":               "WebShell",
+	"FILE_UPLOAD":            "文件上传攻击",
+	"DESERIALIZATION":        "反序列化",
+	"SSTI":                   "模板注入",
+	"DOS":                    "拒绝服务",
+	"MASS_ASSIGNMENT":        "批量赋值",
+	"EXCLUSION":              "应用白名单排除",
+	"OTHER":                  "其他",
+}
+
+func attackTypeLabelZh(attackType string) string {
+	if label, ok := attackTypeLabelsZh[strings.ToUpper(strings.TrimSpace(attackType))]; ok {
+		return label
+	}
+	return attackType
+}
+
 // suggestBlacklistReason 生成建议封禁原因（攻击类型与来源事件 ID 均为系统数据，拼装后
 // 截断到 500 字符上限内——实际远小于上限，仅防御性截断）。
 func suggestBlacklistReason(attackType string, eventID uuid.UUID) string {
-	reason := fmt.Sprintf("安全事件联动封禁：%s（来源事件 %s）", attackType, eventID.String())
+	reason := fmt.Sprintf("安全事件联动封禁：%s（来源事件 %s）", attackTypeLabelZh(attackType), eventID.String())
 	if utf8.RuneCountInString(reason) > 500 {
 		reason = string([]rune(reason)[:500])
 	}

@@ -1076,12 +1076,18 @@ const exceptionColumns = `id, name, description, scope_type, application_id, pol
 
 // Store 是例外策略仓储。
 type Store struct {
-	db *pgxpool.Pool
+	db                *pgxpool.Pool
+	runtimeConfigHash func(context.Context) (string, error)
 }
 
 // NewStore 创建仓储。
 func NewStore(db *pgxpool.Pool) *Store {
 	return &Store{db: db}
+}
+
+// SetRuntimeConfigHashReader 注入节点实际运行配置的哈希读取器，用于识别发布后的配置漂移。
+func (s *Store) SetRuntimeConfigHashReader(reader func(context.Context) (string, error)) {
+	s.runtimeConfigHash = reader
 }
 
 // Create 创建例外。保存时按启用门禁同一结构化校验重算 validation_status /

@@ -101,6 +101,7 @@ POST   /api/v1/upstreams/{id}/health-check
 GET    /api/v1/certificates
 POST   /api/v1/certificates
 GET    /api/v1/certificates/{id}
+GET    /api/v1/certificates/{id}/export
 DELETE /api/v1/certificates/{id}
 GET    /api/v1/certificates/{id}/applications
 POST   /api/v1/certificates/{id}/bind

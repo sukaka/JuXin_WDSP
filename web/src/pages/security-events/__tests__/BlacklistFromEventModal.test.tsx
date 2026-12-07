@@ -86,6 +86,9 @@ describe('BlacklistFromEventModal', () => {
     expect(screen.getByText('疑似共享出口/代理')).toBeInTheDocument()
     // 名称/原因预填
     expect(screen.getByDisplayValue('事件封禁-198.51.100.77')).toBeInTheDocument()
+    expect(
+      screen.getByDisplayValue('安全事件联动封禁：SQL注入（来源事件 evt-1）'),
+    ).toBeInTheDocument()
   })
 
   it('确认创建：携带 source_type=SECURITY_EVENT + source_event_id，默认临时封禁且默认不发布', async () => {

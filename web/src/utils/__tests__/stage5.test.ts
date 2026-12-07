@@ -10,8 +10,30 @@ import {
   isValidIPLiteral,
   isValidIPv4,
   isValidIPv6,
+  localizeAccessRuleError,
   validateIPOrCIDR,
 } from '../stage5'
+
+describe('localizeAccessRuleError', () => {
+  it('去除冲突错误英文前缀并转换规则类型', () => {
+    expect(
+      localizeAccessRuleError(
+        'access rule conflict: 相同范围下已存在地址 123.121.179.67 的 ALLOW 规则',
+      ),
+    ).toBe('相同范围下已存在地址 123.121.179.67 的白名单规则')
+    expect(
+      localizeAccessRuleError(
+        'access rule conflict: 相同范围下已存在地址 123.121.179.67 的 DENY 规则',
+      ),
+    ).toBe('相同范围下已存在地址 123.121.179.67 的黑名单规则')
+  })
+
+  it('不改动其他错误文案', () => {
+    expect(localizeAccessRuleError('规则已被其他人修改，请刷新后重试')).toBe(
+      '规则已被其他人修改，请刷新后重试',
+    )
+  })
+})
 
 describe('isValidIPv4（镜像 Go netip）', () => {
   it('接受合法 IPv4', () => {

@@ -1,6 +1,7 @@
 package exceptions
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -84,6 +85,32 @@ func TestExceptionPublishStateForCurrentVersion(t *testing.T) {
 	state = publishContext.stateFor(e)
 	if state.State != ExceptionPublishPartial {
 		t.Fatalf("state = %s, want PARTIAL", state.State)
+	}
+}
+
+func TestExceptionPublishStateDetectsRuntimeDrift(t *testing.T) {
+	id := uuid.MustParse("11111111-2222-3333-4444-555555555555")
+	e := &Exception{ID: id, Version: 7, Status: "ENABLED"}
+	publishContext := &exceptionPublishContext{
+		versions:           map[uuid.UUID]int{id: 7},
+		nodesTotal:         1,
+		nodesAcknowledged:  1,
+		configurationHash:  "published-hash",
+		runtimeHash:        "different-hash",
+		runtimeHashChecked: true,
+	}
+	if state := publishContext.stateFor(e); state.State != ExceptionPublishDrift {
+		t.Fatalf("drift state = %s, want DRIFT", state.State)
+	}
+
+	publishContext.runtimeHash = "published-hash"
+	if state := publishContext.stateFor(e); state.State != ExceptionPublishPublished {
+		t.Fatalf("matching runtime state = %s, want PUBLISHED", state.State)
+	}
+
+	publishContext.runtimeHashErr = errors.New("admin unavailable")
+	if state := publishContext.stateFor(e); state.State != ExceptionPublishUnknown {
+		t.Fatalf("unavailable runtime state = %s, want UNKNOWN", state.State)
 	}
 }
 

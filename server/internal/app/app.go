@@ -157,13 +157,13 @@ type App struct {
 	// 告警通知外发（一期）：通知调度器（main 启动其 Run 循环）
 	notifyDispatcher *notify.Dispatcher
 	// 阶段6后台工人（由 StartStage6Workers 启动）
-	alertEngine     *systemalerts.Engine
-	reportWorker    *reports.Handler
-	backupWorker    *backups.Worker
-	netdiagWorker   *netdiag.Worker
+	alertEngine        *systemalerts.Engine
+	reportWorker       *reports.Handler
+	backupWorker       *backups.Worker
+	netdiagWorker      *netdiag.Worker
 	upgradeSvc         *upgrades.Service
 	upgradePackagesDir string
-	healthCollector *runtimehealth.Collector
+	healthCollector    *runtimehealth.Collector
 	// 阶段7 增量：AI 自动降噪后台工人（仅 AI 模块启用时启动）
 	noiseWorker *ainoise.Worker
 	// 阶段8 / WDSP：API 专项指标采集器（仅 API 动态防护开启时装配，StartAPIMetrics 启动）
@@ -316,6 +316,9 @@ func newWithVendorKeys(cfg *config.Config, db *pgxpool.Pool, c *cache.Client, ve
 		certStore = certificates.NewStore(db, encSvc)
 		publisher = gatewayconfig.NewPublisher(db, c, appStore, certStore,
 			cfg.Gateway.AdminSocket, cfg.Gateway.DataDir, policyStore, exceptionStore)
+		if strings.TrimSpace(cfg.Gateway.AdminSocket) != "" {
+			exceptionStore.SetRuntimeConfigHashReader(gatewayconfig.NewCaddyClient(cfg.Gateway.AdminSocket).GetConfigHash)
+		}
 		configurePublisherFirewallEnsurer(publisher, cfg)
 		// 网关原生 OTel tracing 下发开关（默认关；仅影响生成内容，不改变发布流程）
 		publisher.SetGatewayTracing(cfg.Gateway.TracingEnabled)
@@ -1501,6 +1504,7 @@ func newWithVendorKeys(cfg *config.Config, db *pgxpool.Pool, c *cache.Client, ve
 		mux.Handle("GET /api/v1/certificates", authz(middleware.RequirePermission("certificates.read")(http.HandlerFunc(certHandler.List))))
 		mux.Handle("POST /api/v1/certificates", authz(middleware.RequirePermission("certificates.create")(http.HandlerFunc(certHandler.Upload))))
 		mux.Handle("GET /api/v1/certificates/{id}", authz(middleware.RequirePermission("certificates.read")(http.HandlerFunc(certHandler.Get))))
+		mux.Handle("GET /api/v1/certificates/{id}/export", authz(middleware.RequirePermission("certificates.export")(http.HandlerFunc(certHandler.Export))))
 		mux.Handle("DELETE /api/v1/certificates/{id}", authz(middleware.RequirePermission("certificates.delete")(http.HandlerFunc(certHandler.Delete))))
 		mux.Handle("GET /api/v1/certificates/{id}/applications", authz(middleware.RequirePermission("certificates.read")(http.HandlerFunc(certHandler.ListApplications))))
 		// 证书绑定/解绑独立接口（阶段3遗留补齐）

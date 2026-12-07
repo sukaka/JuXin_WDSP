@@ -2346,12 +2346,12 @@ components:
 
     ExceptionPublishState:
       type: object
-      description: 当前生效配置中的例外 ID/版本与主备节点同步回执推导出的发布状态，只读
+      description: 当前配置版本、主节点实际运行配置哈希与主备节点同步回执共同推导出的发布状态，只读
       properties:
         state:
           type: string
-          enum: [NOT_PUBLISHED, PUBLISHING, PUBLISHED, PARTIAL]
-          description: 当前例外版本未发布 / 发布中 / 全部目标节点已生效 / 部分节点已生效
+          enum: [NOT_PUBLISHED, PUBLISHING, PUBLISHED, PARTIAL, DRIFT, UNKNOWN]
+          description: 未发布 / 发布中 / 全部目标节点已生效 / 部分节点已生效 / 主节点实际配置与当前版本不一致 / 主节点运行状态不可读
         nodes_total:
           type: integer
           nullable: true

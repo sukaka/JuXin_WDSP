@@ -55,7 +55,7 @@ const (
 // 错误
 var (
 	ErrNotFound         = errors.New("access rule not found")
-	ErrConflict         = errors.New("access rule conflict")
+	ErrConflict         = errors.New("访问控制规则冲突")
 	ErrInvalidInput     = errors.New("invalid access rule input")
 	ErrInvalidAddress   = errors.New("invalid address")
 	ErrInvalidTime      = errors.New("invalid effective time")
@@ -64,6 +64,21 @@ var (
 	ErrInvalidState     = errors.New("invalid rule state")
 	ErrAppNotFound      = errors.New("application not found")
 )
+
+func accessRuleConflictMessage(address, ruleType string) string {
+	label := ruleType
+	switch ruleType {
+	case RuleTypeAllow:
+		label = "白名单"
+	case RuleTypeDeny:
+		label = "黑名单"
+	}
+	return fmt.Sprintf("相同范围下已存在地址 %s 的%s规则", address, label)
+}
+
+func newAccessRuleConflictError(address, ruleType string) error {
+	return fmt.Errorf("%w：%s", ErrConflict, accessRuleConflictMessage(address, ruleType))
+}
 
 // Rule 是一条 IP 访问控制规则。
 type Rule struct {

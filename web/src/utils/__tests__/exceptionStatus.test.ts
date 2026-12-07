@@ -154,6 +154,16 @@ describe('computeExceptionDerivedStatus', () => {
     ).toBe('PARTIALLY_EFFECTIVE')
   })
 
+  it('ENABLED + 节点配置漂移 → CONFIG_DRIFT', () => {
+    expect(
+      computeExceptionDerivedStatus({
+        status: 'ENABLED',
+        publish: { state: 'DRIFT', nodes_total: 1, nodes_acknowledged: 1 },
+        now: NOW,
+      }),
+    ).toBe('CONFIG_DRIFT')
+  })
+
   it('ENABLED + PARTIAL 无节点计数 → PARTIALLY_EFFECTIVE', () => {
     expect(
       computeExceptionDerivedStatus({

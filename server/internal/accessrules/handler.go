@@ -390,7 +390,7 @@ func (h *Handler) Validate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if ok {
-			errs = append(errs, fmt.Sprintf("相同范围下已存在地址 %s 的 %s 规则", norm, in.RuleType))
+			errs = append(errs, accessRuleConflictMessage(norm, in.RuleType))
 		}
 	}
 	if errs == nil {

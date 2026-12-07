@@ -122,7 +122,7 @@ func insertRuleChecked(ctx context.Context, q rowQuerier, r *Rule, createdBy uui
 		return err
 	}
 	if ok {
-		return fmt.Errorf("%w: 相同范围下已存在地址 %s 的 %s 规则", ErrConflict, r.Address, r.RuleType)
+		return newAccessRuleConflictError(r.Address, r.RuleType)
 	}
 	return q.QueryRow(ctx, `
 INSERT INTO ip_access_rules (name, rule_type, scope_type, application_id, address, ip_version,
@@ -272,7 +272,7 @@ func (s *Store) Update(ctx context.Context, in UpdateInput, updatedBy uuid.UUID)
 		return nil, err
 	}
 	if ok {
-		return nil, fmt.Errorf("%w: 相同范围下已存在地址 %s 的 %s 规则", ErrConflict, norm, cur.RuleType)
+		return nil, newAccessRuleConflictError(norm, cur.RuleType)
 	}
 	res, err := s.db.Exec(ctx, `
 UPDATE ip_access_rules SET name=$1, address=$2, ip_version=$3, priority=$4, validity_type=$5,

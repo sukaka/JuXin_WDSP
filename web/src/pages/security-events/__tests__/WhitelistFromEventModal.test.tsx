@@ -33,7 +33,7 @@ const BASE_PREFILL: WhitelistPrefill = {
   domain: 'www.jxdr.cn',
   application_id: 'app-1',
   application_name: '官网',
-  attack_type: 'SCANNER',
+  attack_type: 'PROTOCOL_VIOLATION',
   severity: 'HIGH',
   related_event_count_24h: 3,
   last_attack_at: '2026-11-19T12:05:29Z',
@@ -42,7 +42,7 @@ const BASE_PREFILL: WhitelistPrefill = {
   can_create_waf_exception: true,
   suggested_ip_name: '事件白名单-45.148.10.75',
   suggested_url_name: '事件URL白名单-/api/v1/health',
-  suggested_reason: '安全事件误报/可信放行：SCANNER（来源事件 evt-1）',
+  suggested_reason: '安全事件误报/可信放行：PROTOCOL_VIOLATION（来源事件 evt-1）',
 }
 
 function renderModal(onClose = () => {}, onCreated = () => {}) {
@@ -92,6 +92,9 @@ describe('WhitelistFromEventModal', () => {
     renderModal(() => {}, onCreated)
 
     expect(await screen.findByDisplayValue('事件白名单-45.148.10.75')).toBeInTheDocument()
+    expect(
+      screen.getByDisplayValue('安全事件误报/可信放行：协议违规（来源事件 evt-1）'),
+    ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '确认创建' }))
 
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
@@ -104,6 +107,32 @@ describe('WhitelistFromEventModal', () => {
       source_type: 'SECURITY_EVENT',
       source_event_id: 'evt-1',
     })
+  })
+
+  it('重复创建时将历史英文冲突错误转换为中文', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.includes('/whitelist-prefill')) {
+          return Promise.resolve(jsonResponse(200, { code: 'SUCCESS', message: 'ok', data: { prefill: BASE_PREFILL } }))
+        }
+        if (url.endsWith('/api/v1/access-rules') && init?.method === 'POST') {
+          return Promise.resolve(jsonResponse(409, {
+            code: 'RESOURCE_CONFLICT',
+            message: 'access rule conflict: 相同范围下已存在地址 45.148.10.75 的 ALLOW 规则',
+          }))
+        }
+        return Promise.reject(new Error(`unexpected url: ${url}`))
+      }),
+    )
+
+    renderModal()
+    await screen.findByDisplayValue('事件白名单-45.148.10.75')
+    fireEvent.click(screen.getByRole('button', { name: '确认创建' }))
+
+    expect(await screen.findByText('相同范围下已存在地址 45.148.10.75 的白名单规则')).toBeInTheDocument()
+    expect(screen.queryByText(/access rule conflict|ALLOW/)).not.toBeInTheDocument()
   })
 
   it('切换为 URL 白名单并勾选同步创建 WAF 精确例外草稿时同时调用两个接口', async () => {

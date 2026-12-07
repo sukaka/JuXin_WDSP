@@ -103,7 +103,7 @@ func suggestWhitelistURLName(reqPath string) string {
 }
 
 func suggestWhitelistReason(attackType string, eventID uuid.UUID) string {
-	reason := fmt.Sprintf("安全事件误报/可信放行：%s（来源事件 %s）", attackType, eventID.String())
+	reason := fmt.Sprintf("安全事件误报/可信放行：%s（来源事件 %s）", attackTypeLabelZh(attackType), eventID.String())
 	if utf8.RuneCountInString(reason) > 500 {
 		reason = string([]rune(reason)[:500])
 	}

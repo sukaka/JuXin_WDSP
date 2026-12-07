@@ -180,6 +180,12 @@ def compose_config(new_contract):
         "image": image_for("gateway", "1.3.0"),
         "cap_drop": ["ALL"],
         "security_opt": ["no-new-privileges:true"],
+        "command": ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", "--resume"],
+        "environment": {"XDG_CONFIG_HOME": "/config", "XDG_DATA_HOME": "/data"},
+        "volumes": [
+            {"type": "volume", "source": "gateway-config", "target": "/config"},
+            {"type": "volume", "source": "gateway-config", "target": "/data"},
+        ],
     }
     if new_contract:
         gateway.update({
@@ -406,6 +412,9 @@ printf 'RESULT=%s STATE=%s STAGE=%s MESSAGE=%s\n' \
             ("cap_add", CAPABILITIES[:-1]),
             ("cap_add", CAPABILITIES + ["NET_ADMIN"]),
             ("security_opt", []),
+            ("command", ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]),
+            ("environment", {}),
+            ("volumes", []),
         )
         for field, value in mutations:
             with self.subTest(field=field, value=value):
@@ -463,6 +472,20 @@ printf 'RESULT=%s STATE=%s MESSAGE=%s\n' "$result" "$IMAGE_SWITCH_STARTED" "$CUR
             package, entrypoint=OLD_ENTRYPOINT, compose_data=config
         )
         self.assertIn("RESULT=0 STATE=true", output)
+
+    def test_legacy_missing_resume_is_rejected_before_retag_or_recreate(self):
+        package = self.make_upgrade_pack()
+        config = compose_config(False)
+        config["services"]["gateway"]["command"] = [
+            "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile",
+        ]
+        output, calls = self.run_executor(
+            package, entrypoint=OLD_ENTRYPOINT, rollback=True, compose_data=config
+        )
+        self.assertIn("RESULT=1 STATE=false STAGE=APPLYING", output)
+        self.assertIn("缺少重启恢复契约", output)
+        self.assertNotIn("docker tag", calls)
+        self.assertNotIn("compose up", calls)
 
     def test_legacy_root_user_is_rejected_before_retag_or_recreate(self):
         package = self.make_upgrade_pack()

@@ -38,6 +38,7 @@ type Handler struct {
 	audits   *audits.Service
 	apps     DomainLister
 	uploadFn func(ctx context.Context, in UploadInput) (*Certificate, error)
+	exportFn func(ctx context.Context, id uuid.UUID) (*ExportMaterial, error)
 }
 
 // NewHandler 创建证书管理处理器。
@@ -385,17 +386,17 @@ func certItem(c *Certificate, usage int) map[string]interface{} {
 	item := map[string]interface{}{
 		"id": c.ID, "name": c.Name, "certificate_type": c.CertificateType,
 		"protocol_type": protoType,
-		"common_name": c.CommonName, "subject": c.Subject, "issuer": c.Issuer,
+		"common_name":   c.CommonName, "subject": c.Subject, "issuer": c.Issuer,
 		"serial_number": c.SerialNumber, "not_before": c.NotBefore, "not_after": c.NotAfter,
 		"effective_not_after": c.EffectiveNotAfter(),
-		"fingerprint_sha256": c.FingerprintSHA256, "public_key_algorithm": c.PublicKeyAlgorithm,
+		"fingerprint_sha256":  c.FingerprintSHA256, "public_key_algorithm": c.PublicKeyAlgorithm,
 		"public_key_bits": c.PublicKeyBits, "signature_algorithm": c.SignatureAlgorithm,
 		"san_domains": c.SANDomains, "status": c.Status, "usage_count": usage,
 		"managed_by": managedBy, "acme_provider": c.ACMEProvider,
 		"acme_directory_url": c.ACMEDirectoryURL, "auto_renew": c.AutoRenew,
-		"renew_before_days": c.RenewBeforeDays,
+		"renew_before_days":       c.RenewBeforeDays,
 		"replaces_certificate_id": c.ReplacesCertificateID,
-		"superseded_by": c.SupersededBy, "last_renewed_at": c.LastRenewedAt,
+		"superseded_by":           c.SupersededBy, "last_renewed_at": c.LastRenewedAt,
 		"created_at": c.CreatedAt, "updated_at": c.UpdatedAt, "version": c.Version,
 	}
 	if protoType == ProtocolSMTLCP {

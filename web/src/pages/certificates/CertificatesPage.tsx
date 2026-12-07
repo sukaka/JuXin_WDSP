@@ -18,7 +18,7 @@ import {
   Typography,
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { PlusOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons'
+import { DownloadOutlined, PlusOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons'
 import { ApiError } from '../../api/client'
 import { acmeApi } from '../../api/acme'
 import { applicationsApi } from '../../api/applications'
@@ -100,6 +100,7 @@ export default function CertificatesPage() {
   const [activeTab, setActiveTab] = useState<'list' | 'orders'>('list')
   const [detailId, setDetailId] = useState<string | null>(null)
   const [binding, setBinding] = useState<{ operation: 'bind' | 'unbind'; certificate: CertificateItem } | null>(null)
+  const [exportingId, setExportingId] = useState<string | null>(null)
 
   const listQuery = useQuery({
     queryKey: ['certificates', filters, page, pageSize],
@@ -121,6 +122,39 @@ export default function CertificatesPage() {
       return
     }
     message.error(e instanceof ApiError ? e.message : '操作失败')
+  }
+
+  const exportCertificate = async (certificate: CertificateItem) => {
+    if (exportingId !== null) return
+    setExportingId(certificate.id)
+    try {
+      const { blob, filename } = await certificatesApi.downloadExport(certificate.id)
+      if (typeof URL.createObjectURL === 'function') {
+        const objectUrl = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = objectUrl
+        link.download = filename
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+        URL.revokeObjectURL(objectUrl)
+      }
+      message.success('证书及私钥导出成功，请妥善保管')
+    } catch (e) {
+      message.error(e instanceof ApiError ? e.message : '证书导出失败')
+    } finally {
+      setExportingId(null)
+    }
+  }
+
+  const confirmCertificateExport = (certificate: CertificateItem) => {
+    modal.confirm({
+      title: '导出证书及私钥',
+      content: `确定导出证书「${certificate.name}」及对应私钥吗？ZIP 文件包含明文私钥，任何持有该文件的人都能部署此证书，请妥善保管并仅在受信设备间传输。`,
+      okText: '确认导出',
+      okButtonProps: { danger: true },
+      onOk: () => exportCertificate(certificate),
+    })
   }
 
   const removeMutation = useMutation({
@@ -262,13 +296,26 @@ export default function CertificatesPage() {
     {
       title: '操作',
       key: 'actions',
-      width: 300,
+      width: 340,
       fixed: 'right',
       render: (_, record) => (
-        <Space>
+        <Space size={0} wrap>
           <Button type="link" size="small" onClick={() => setDetailId(record.id)}>
             详情
           </Button>
+          {hasPermission(permissions, 'certificates.export') && (
+            <Tooltip title="导出证书、证书链及对应私钥">
+              <Button
+                type="link"
+                size="small"
+                loading={exportingId === record.id}
+                disabled={exportingId !== null}
+                onClick={() => confirmCertificateExport(record)}
+              >
+                导出
+              </Button>
+            </Tooltip>
+          )}
           {record.managed_by === 'ACME' &&
             record.status !== 'REPLACED' &&
             record.usage_count > 0 &&
@@ -477,6 +524,19 @@ export default function CertificatesPage() {
         open={detailId !== null}
         onClose={() => setDetailId(null)}
         width={660}
+        extra={
+          detail &&
+          hasPermission(permissions, 'certificates.export') && (
+            <Button
+              icon={<DownloadOutlined />}
+              loading={exportingId === detail.id}
+              disabled={exportingId !== null}
+              onClick={() => confirmCertificateExport(detail)}
+            >
+              导出证书
+            </Button>
+          )
+        }
       >
         {detailQuery.isLoading && <Typography.Text type="secondary">加载中…</Typography.Text>}
         {detailQuery.isError && (

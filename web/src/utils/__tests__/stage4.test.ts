@@ -3,8 +3,27 @@ import {
   EXCEPTION_STATUS_META,
   RULE_SOURCE_META,
   isBroadExceptionDraft,
+  localizeEventReason,
   parseWafRuleTags,
 } from '../stage4'
+
+describe('localizeEventReason', () => {
+  it('将历史预填原因中的攻击类型编码替换为中文', () => {
+    expect(
+      localizeEventReason(
+        '安全事件误报/可信放行：PROTOCOL_VIOLATION（来源事件 evt-1）',
+        'PROTOCOL_VIOLATION',
+      ),
+    ).toBe('安全事件误报/可信放行：协议违规（来源事件 evt-1）')
+  })
+
+  it('保留已经是中文或管理员修改过的原因', () => {
+    expect(localizeEventReason('安全事件误报/可信放行：协议违规（来源事件 evt-1）', 'PROTOCOL_VIOLATION')).toBe(
+      '安全事件误报/可信放行：协议违规（来源事件 evt-1）',
+    )
+    expect(localizeEventReason('管理员确认可信', 'PROTOCOL_VIOLATION')).toBe('管理员确认可信')
+  })
+})
 
 describe('parseWafRuleTags', () => {
   it('解析后端 base64 编码的 JSON 数组（[]byte 序列化行为）', () => {

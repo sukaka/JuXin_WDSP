@@ -1071,6 +1071,17 @@ process_runtime_patch() {
   return 0
 }
 
+gateway_recovery_compose_is_safe() {
+  jq -e '
+    .services.gateway as $gateway |
+    (($gateway.command // []) | map(tostring) | join(" ") | contains("--resume")) and
+    ($gateway.environment.XDG_CONFIG_HOME == "/config") and
+    ($gateway.environment.XDG_DATA_HOME == "/data") and
+    (any(($gateway.volumes // [])[]; .target == "/config")) and
+    (any(($gateway.volumes // [])[]; .target == "/data"))
+  ' <<<"$1" >/dev/null
+}
+
 validate_gateway_start_contract() {
   local target="$1" image_entrypoint compose_json
   image_entrypoint="$(docker image inspect "$target" --format '{{json .Config.Entrypoint}}' 2>/dev/null)" \
@@ -1091,6 +1102,10 @@ validate_gateway_start_contract() {
         CURRENT_MESSAGE="旧 gateway Compose 启动契约不安全（禁止旧 Caddy 常驻 root；要求 user 为空/1000:1000/caddy/caddy:caddy，entrypoint 为空或原入口，cap_add 为空或仅 NET_BIND_SERVICE，cap_drop 为空或 ALL，且启用 no-new-privileges）；禁止 retag/up"
         return 1
       fi
+      if ! gateway_recovery_compose_is_safe "$compose_json"; then
+        CURRENT_MESSAGE="旧 gateway Compose 缺少重启恢复契约（command 必须包含 --resume，XDG_CONFIG_HOME=/config、XDG_DATA_HOME=/data，且 /config 与 /data 均有持久化挂载）；禁止 retag/up"
+        return 1
+      fi
       return 0
       ;;
     '["/usr/local/bin/wdsp-gateway-bind"]') ;;
@@ -1107,6 +1122,10 @@ validate_gateway_start_contract() {
     (($gateway.security_opt // []) | index("no-new-privileges:true") != null)
   ' <<<"$compose_json" >/dev/null; then
     CURRENT_MESSAGE="新 gateway 启动器与现有 Compose 启动契约不兼容（要求 user=0:0、entrypoint=/usr/local/bin/wdsp-gateway-bind、cap_drop=ALL、cap_add 恰好为 NET_BIND_SERVICE/SETUID/SETGID/SETPCAP、no-new-privileges）；请先使用完整包升级宿主 Compose"
+    return 1
+  fi
+  if ! gateway_recovery_compose_is_safe "$compose_json"; then
+    CURRENT_MESSAGE="新 gateway Compose 缺少重启恢复契约（command 必须包含 --resume，XDG_CONFIG_HOME=/config、XDG_DATA_HOME=/data，且 /config 与 /data 均有持久化挂载）；请先使用完整包升级宿主 Compose"
     return 1
   fi
 }

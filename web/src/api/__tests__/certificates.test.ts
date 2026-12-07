@@ -100,3 +100,54 @@ describe('certificatesApi.uploadFiles', () => {
     expect(form.get('chain_file')).toBeNull()
   })
 })
+
+describe('certificatesApi.downloadExport', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('携带会话下载 ZIP 并解析 UTF-8 文件名', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response('certificate-zip', {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/zip',
+            'Content-Disposition': "attachment; filename*=UTF-8''%E8%AE%A2%E5%8D%95%E8%AF%81%E4%B9%A6.zip",
+          },
+        }),
+      ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await certificatesApi.downloadExport('cert-1')
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/certificates/cert-1/export',
+      expect.objectContaining({ method: 'GET', credentials: 'include' }),
+    )
+    expect(result.filename).toBe('订单证书.zip')
+    expect(result.blob.type).toBe('application/zip')
+    expect(result.blob.size).toBe('certificate-zip'.length)
+  })
+
+  it('下载失败时保留后端错误信息', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse(404, {
+            code: 'RESOURCE_NOT_FOUND',
+            message: '证书不存在',
+          }),
+        ),
+      ),
+    )
+
+    await expect(certificatesApi.downloadExport('missing-cert')).rejects.toMatchObject({
+      code: 'RESOURCE_NOT_FOUND',
+      message: '证书不存在',
+      status: 404,
+    })
+  })
+})

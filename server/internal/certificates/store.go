@@ -24,36 +24,36 @@ var (
 
 // Certificate 是证书记录（不含明文私钥）。
 type Certificate struct {
-	ID                    uuid.UUID       `json:"id"`
-	Name                  string          `json:"name"`
-	CertificateType       string          `json:"certificate_type"`
-	ProtocolType          string          `json:"protocol_type"`
-	CommonName            string          `json:"common_name"`
-	Subject               string          `json:"subject"`
-	Issuer                string          `json:"issuer"`
-	SerialNumber          string          `json:"serial_number"`
-	NotBefore             *time.Time      `json:"not_before"`
-	NotAfter              *time.Time      `json:"not_after"`
-	FingerprintSHA256     string          `json:"fingerprint_sha256"`
-	PublicKeyAlgorithm    string          `json:"public_key_algorithm"`
-	PublicKeyBits         int             `json:"public_key_bits"`
-	SignatureAlgorithm    string          `json:"signature_algorithm"`
-	SANDomains            json.RawMessage `json:"san_domains"`
+	ID                 uuid.UUID       `json:"id"`
+	Name               string          `json:"name"`
+	CertificateType    string          `json:"certificate_type"`
+	ProtocolType       string          `json:"protocol_type"`
+	CommonName         string          `json:"common_name"`
+	Subject            string          `json:"subject"`
+	Issuer             string          `json:"issuer"`
+	SerialNumber       string          `json:"serial_number"`
+	NotBefore          *time.Time      `json:"not_before"`
+	NotAfter           *time.Time      `json:"not_after"`
+	FingerprintSHA256  string          `json:"fingerprint_sha256"`
+	PublicKeyAlgorithm string          `json:"public_key_algorithm"`
+	PublicKeyBits      int             `json:"public_key_bits"`
+	SignatureAlgorithm string          `json:"signature_algorithm"`
+	SANDomains         json.RawMessage `json:"san_domains"`
 	// 国密加密证书元数据（SM_TLCP 专用；国际证书为空）
-	EncCommonName        string     `json:"enc_common_name,omitempty"`
-	EncSubject           string     `json:"enc_subject,omitempty"`
-	EncIssuer            string     `json:"enc_issuer,omitempty"`
-	EncSerialNumber      string     `json:"enc_serial_number,omitempty"`
-	EncNotBefore         *time.Time `json:"enc_not_before,omitempty"`
-	EncNotAfter          *time.Time `json:"enc_not_after,omitempty"`
-	EncFingerprintSHA256 string     `json:"enc_fingerprint_sha256,omitempty"`
-	Status               string     `json:"status"`
-	ManagedBy            string     `json:"managed_by"`
-	ACMEProvider         string     `json:"acme_provider"`
-	ACMEDirectoryURL     string     `json:"acme_directory_url"`
-	ACMEAccountID        *uuid.UUID `json:"acme_account_id,omitempty"`
-	AutoRenew            bool       `json:"auto_renew"`
-	RenewBeforeDays      int        `json:"renew_before_days"`
+	EncCommonName         string     `json:"enc_common_name,omitempty"`
+	EncSubject            string     `json:"enc_subject,omitempty"`
+	EncIssuer             string     `json:"enc_issuer,omitempty"`
+	EncSerialNumber       string     `json:"enc_serial_number,omitempty"`
+	EncNotBefore          *time.Time `json:"enc_not_before,omitempty"`
+	EncNotAfter           *time.Time `json:"enc_not_after,omitempty"`
+	EncFingerprintSHA256  string     `json:"enc_fingerprint_sha256,omitempty"`
+	Status                string     `json:"status"`
+	ManagedBy             string     `json:"managed_by"`
+	ACMEProvider          string     `json:"acme_provider"`
+	ACMEDirectoryURL      string     `json:"acme_directory_url"`
+	ACMEAccountID         *uuid.UUID `json:"acme_account_id,omitempty"`
+	AutoRenew             bool       `json:"auto_renew"`
+	RenewBeforeDays       int        `json:"renew_before_days"`
 	ReplacesCertificateID *uuid.UUID `json:"replaces_certificate_id,omitempty"`
 	SupersededBy          *uuid.UUID `json:"superseded_by,omitempty"`
 	LastRenewedAt         *time.Time `json:"last_renewed_at,omitempty"`
@@ -82,6 +82,13 @@ type GMCertMaterial struct {
 	EncCertPEM  string
 	EncKeyPEM   string
 	ChainPEM    string
+}
+
+// ExportMaterial 完整证书导出材料（仅在专用导出权限与高风险审计下使用）。
+type ExportMaterial struct {
+	Certificate *Certificate
+	KeyPEM      string
+	EncKeyPEM   string
 }
 
 // EffectiveProtocolType 返回规范化后的协议类型（历史空串视为 INTERNATIONAL）。
@@ -671,6 +678,37 @@ func (s *Store) GetDecryptedKey(ctx context.Context, id uuid.UUID) (string, erro
 		return "", err
 	}
 	return s.enc.Decrypt(c.encryptedKey)
+}
+
+// GetExportMaterial 读取证书并解密对应私钥（仅供完整证书导出使用）。
+func (s *Store) GetExportMaterial(ctx context.Context, id uuid.UUID) (*ExportMaterial, error) {
+	c, err := s.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return decryptExportMaterial(c, s.enc)
+}
+
+func decryptExportMaterial(c *Certificate, enc *encryption.Service) (*ExportMaterial, error) {
+	if c == nil {
+		return nil, ErrNotFound
+	}
+	if enc == nil {
+		return nil, fmt.Errorf("加密服务未配置，无法导出私钥")
+	}
+	keyPEM, err := enc.Decrypt(c.encryptedKey)
+	if err != nil {
+		return nil, fmt.Errorf("解密证书私钥失败: %w", err)
+	}
+	material := &ExportMaterial{Certificate: c, KeyPEM: keyPEM}
+	if c.EffectiveProtocolType() == ProtocolSMTLCP {
+		encKeyPEM, err := enc.Decrypt(c.encryptedEncKey)
+		if err != nil {
+			return nil, fmt.Errorf("解密国密加密私钥失败: %w", err)
+		}
+		material.EncKeyPEM = encKeyPEM
+	}
+	return material, nil
 }
 
 // GetGMCertMaterial 读取并解密国密双证书完整材料（仅供配置发布与回滚内部使用）。

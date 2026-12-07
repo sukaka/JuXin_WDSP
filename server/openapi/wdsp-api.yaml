@@ -3938,7 +3938,7 @@ components:
           description: 不支持字段/动作的可读原因（历史配置审查与预览素材）
     ExceptionPublishState:
       type: object
-      description: 当前生效配置中的例外 ID/版本与主备节点同步回执推导出的发布状态，只读
+      description: 当前配置版本、主节点实际运行配置哈希与主备节点同步回执共同推导出的发布状态，只读
       properties:
         state:
           type: string
@@ -3947,7 +3947,9 @@ components:
           - PUBLISHING
           - PUBLISHED
           - PARTIAL
-          description: 当前例外版本未发布 / 发布中 / 全部目标节点已生效 / 部分节点已生效
+          - DRIFT
+          - UNKNOWN
+          description: 未发布 / 发布中 / 全部目标节点已生效 / 部分节点已生效 / 主节点实际配置与当前版本不一致 / 主节点运行状态不可读
         nodes_total:
           type: integer
           nullable: true
@@ -37999,7 +38001,8 @@ paths:
       - certificates
       summary: 上传证书
       description: 支持 multipart/form-data 文件上传（推荐，兼容 PEM 与 DER 编码的证书/私钥文件）及向后兼容的 application/json PEM 文本提交，覆盖通用国际证书（INTERNATIONAL）与国密双证书（SM_TLCP）。总请求体上限
-        512KB，单张证书/私钥上限 64KB（证书链 128KB）。服务端解析并校验证书格式、密钥强度、私钥匹配与有效期，相同指纹的证书去重（400），名称重复返回 409；私钥加密存储，任何接口均不返回明文私钥。权限：`certificates.create`
+        512KB，单张证书/私钥上限 64KB（证书链 128KB）。服务端解析并校验证书格式、密钥强度、私钥匹配与有效期，相同指纹的证书去重（400），名称重复返回 409；私钥加密存储，仅 `certificates.export`
+        专用导出接口可返回对应明文私钥，其他接口均不返回。权限：`certificates.create`
       requestBody:
         required: true
         content:
@@ -38131,6 +38134,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    x-source: 02-applications.yaml
+  /certificates/{id}/export:
+    get:
+      operationId: certExport
+      tags:
+      - certificates
+      summary: 导出完整证书及私钥 ZIP 包
+      description: 下载完整证书、对应明文私钥及已有证书链，通用国际证书包含 certificate.pem 与 private-key.pem，国密双证书分别包含 sign-certificate.pem、sign-private-key.pem、encryption-certificate.pem
+        与 encryption-private-key.pem；有证书链时附带 chain.pem。ZIP 内私钥文件权限标记为 0600，响应禁止缓存并记录高风险审计。权限：`certificates.export`
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+        description: 证书ID
+      responses:
+        '200':
+          description: 证书 ZIP 包
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
     x-source: 02-applications.yaml

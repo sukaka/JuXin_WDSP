@@ -17,9 +17,11 @@ const (
 	ExceptionPublishPublishing   = "PUBLISHING"
 	ExceptionPublishPublished    = "PUBLISHED"
 	ExceptionPublishPartial      = "PARTIAL"
+	ExceptionPublishDrift        = "DRIFT"
+	ExceptionPublishUnknown      = "UNKNOWN"
 )
 
-// ExceptionPublishState 是当前配置版本与节点回执推导出的例外发布状态。
+// ExceptionPublishState 是当前配置版本、主节点实际运行配置哈希与节点回执共同推导出的例外发布状态。
 type ExceptionPublishState struct {
 	State             string `json:"state"`
 	NodesTotal        *int   `json:"nodes_total,omitempty"`
@@ -27,10 +29,14 @@ type ExceptionPublishState struct {
 }
 
 type exceptionPublishContext struct {
-	versions          map[uuid.UUID]int
-	publishing        bool
-	nodesTotal        int
-	nodesAcknowledged int
+	versions           map[uuid.UUID]int
+	publishing         bool
+	nodesTotal         int
+	nodesAcknowledged  int
+	configurationHash  string
+	runtimeHash        string
+	runtimeHashErr     error
+	runtimeHashChecked bool
 }
 
 var wafExceptionMappingPattern = regexp.MustCompile(`# jiuzhang-exc-map:\s+\d+\s+([0-9a-fA-F-]{36})\s+(\d+)`)
@@ -113,6 +119,14 @@ func parsePublishedExceptionVersions(configurationJSON string) (map[uuid.UUID]in
 }
 
 func (c *exceptionPublishContext) stateFor(e *Exception) *ExceptionPublishState {
+	if c.runtimeHashChecked {
+		if c.runtimeHashErr != nil {
+			return &ExceptionPublishState{State: ExceptionPublishUnknown}
+		}
+		if c.runtimeHash != c.configurationHash {
+			return &ExceptionPublishState{State: ExceptionPublishDrift}
+		}
+	}
 	version, ok := c.versions[e.ID]
 	if !ok || version != e.Version {
 		if c.publishing {
@@ -144,12 +158,13 @@ WHERE status IN ('PENDING', 'VALIDATING', 'GENERATING', 'PUBLISHING', 'VERIFYING
 	var (
 		versionID         uuid.UUID
 		configurationJSON string
+		configurationHash string
 		publishResult     string
 		secondaryTotal    int
 		secondaryAcked    int
 	)
 	err := s.db.QueryRow(ctx, `
-SELECT v.id, v.configuration_json, v.publish_result,
+SELECT v.id, v.configuration_json, v.configuration_hash, v.publish_result,
   (SELECT count(*)::int FROM api_gateway_nodes n
    WHERE n.sync_enabled = TRUE AND (n.admin_addr <> '' OR n.sync_agent_addr <> '')),
   (SELECT count(*)::int FROM api_gateway_nodes n
@@ -157,12 +172,17 @@ SELECT v.id, v.configuration_json, v.publish_result,
      AND n.last_sync_version_id = v.id AND n.last_sync_result = 'SUCCESS')
 FROM gateway_config_versions v
 WHERE v.is_current = TRUE
-LIMIT 1`).Scan(&versionID, &configurationJSON, &publishResult, &secondaryTotal, &secondaryAcked)
+LIMIT 1`).Scan(&versionID, &configurationJSON, &configurationHash, &publishResult, &secondaryTotal, &secondaryAcked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return result, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("query current gateway publish state: %w", err)
+	}
+	if s.runtimeConfigHash != nil && configurationHash != "" {
+		result.configurationHash = configurationHash
+		result.runtimeHashChecked = true
+		result.runtimeHash, result.runtimeHashErr = s.runtimeConfigHash(ctx)
 	}
 	versions, err := parsePublishedExceptionVersions(configurationJSON)
 	if err != nil {

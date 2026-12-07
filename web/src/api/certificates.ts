@@ -1,5 +1,6 @@
-import { request, upload } from './client'
+import { ApiError, buildUrl, notifyLicenseInvalid, notifySessionExpired, request, upload } from './client'
 import type {
+  ApiEnvelope,
   ApplicationCertificatesResult,
   CertificateDetail,
   CertificateItem,
@@ -41,10 +42,56 @@ export interface CertificateApplications {
   count: number
 }
 
+function exportFilename(disposition: string | null, id: string): string {
+  const utf8Match = disposition && /filename\*=UTF-8''([^;\s]+)/i.exec(disposition)
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1])
+    } catch {
+      return utf8Match[1]
+    }
+  }
+  const plainMatch = disposition && /filename="?([^";]+)"?/i.exec(disposition)
+  return plainMatch?.[1]?.trim() || `certificate-${id}.zip`
+}
+
 export const certificatesApi = {
   list: (params: CertificateListParams) =>
     request<PageResult<CertificateItem>>('/certificates', { query: { ...params } }),
   get: (id: string) => request<CertificateDetail>(`/certificates/${id}`),
+  downloadExport: async (id: string): Promise<{ blob: Blob; filename: string }> => {
+    let resp: Response
+    try {
+      resp = await fetch(buildUrl(`/certificates/${encodeURIComponent(id)}/export`), {
+        method: 'GET',
+        credentials: 'include',
+        signal: AbortSignal.timeout(60_000),
+      })
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'TimeoutError') {
+        throw new ApiError('请求超时，请稍后重试', 'TIMEOUT', 0)
+      }
+      throw new ApiError('网络异常，请检查网络连接后重试', 'NETWORK_ERROR', 0)
+    }
+    if (resp.status === 401) notifySessionExpired()
+    if (resp.status === 423) notifyLicenseInvalid()
+    if (!resp.ok) {
+      let env: ApiEnvelope<null> | null = null
+      try {
+        env = (await resp.json()) as ApiEnvelope<null>
+      } catch {
+        env = null
+      }
+      const code = env && typeof env.code === 'string' ? env.code : 'HTTP_ERROR'
+      const message = env && typeof env.message === 'string' ? env.message : `证书导出失败（HTTP ${resp.status}）`
+      throw new ApiError(message, code, resp.status, env?.request_id, env?.details)
+    }
+    const blob = await resp.blob()
+    return {
+      blob,
+      filename: exportFilename(resp.headers.get('Content-Disposition'), id),
+    }
+  },
   upload: (body: UploadCertificateBody) =>
     request<CertificateItem>('/certificates', { method: 'POST', body }),
   uploadFiles: (body: UploadCertificateFilesBody) => {

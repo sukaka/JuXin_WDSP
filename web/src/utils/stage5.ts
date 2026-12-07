@@ -54,6 +54,12 @@ export const ACCESS_RULE_TYPE_META: Record<string, { color: string; label: strin
   DENY: { color: 'red', label: '黑名单' },
 }
 
+export function localizeAccessRuleError(message: string): string {
+  return message
+    .replace(/^access rule conflict:\s*/, '')
+    .replace(/的 (ALLOW|DENY) 规则/g, (_, ruleType: string) => `的${ACCESS_RULE_TYPE_META[ruleType].label}规则`)
+}
+
 /** IP 黑白名单生效范围 */
 export const ACCESS_RULE_SCOPE_META: Record<string, { color: string; label: string }> = {
   GLOBAL: { color: 'purple', label: '全局' },

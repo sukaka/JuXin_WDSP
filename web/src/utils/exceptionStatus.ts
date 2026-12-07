@@ -4,7 +4,7 @@ import { EXCEPTION_ACTION_META } from './stage4'
 export type { ExceptionPublishState } from '../types'
 
 /**
- * 例外派生状态（P0-04 §8）：由草稿字段 + 有效期时间 + （可获得的）发布/节点回执数据计算。
+ * 例外派生状态（P0-04 §8）：由草稿字段、有效期、发布记录、主节点实际配置哈希与节点回执计算。
  * 展示值必须来自真实数据，不得凭前端计时器假装全节点一致——
  * 取不到发布/节点数据时返回 ENABLED_NOT_PUBLISHED（页面显示「未发布/未知」）。
  */
@@ -14,6 +14,7 @@ export type ExceptionDerivedStatus =
   | 'ENABLED_NOT_PUBLISHED'
   | 'PUBLISHING'
   | 'PARTIALLY_EFFECTIVE'
+  | 'CONFIG_DRIFT'
   | 'EFFECTIVE'
   | 'EXPIRED'
   | 'DISABLED'
@@ -28,6 +29,7 @@ export const EXCEPTION_DERIVED_STATUS_META: Record<
   ENABLED_NOT_PUBLISHED: { color: 'gold', label: '未发布/未知' },
   PUBLISHING: { color: 'processing', label: '发布中' },
   PARTIALLY_EFFECTIVE: { color: 'orange', label: '部分节点生效' },
+  CONFIG_DRIFT: { color: 'red', label: '节点配置不一致' },
   EFFECTIVE: { color: 'green', label: '已生效' },
   EXPIRED: { color: 'orange', label: '已过期' },
   DISABLED: { color: 'default', label: '已停用' },
@@ -55,7 +57,7 @@ export interface ExceptionStatusInput {
  * 3. validation_status=NEEDS_REVIEW → NEEDS_REVIEW（历史危险配置醒目标记，禁止启用）
  * 4. DISABLED → DISABLED
  * 5. 非 ENABLED（DRAFT 等）→ DRAFT
- * 6. ENABLED 后按发布/节点回执推导；无回执数据一律 ENABLED_NOT_PUBLISHED（「未发布/未知」）
+ * 6. ENABLED 后优先报告节点配置漂移，再按发布/节点回执推导；无回执数据一律 ENABLED_NOT_PUBLISHED（「未发布/未知」）
  */
 export function computeExceptionDerivedStatus(
   input: ExceptionStatusInput,
@@ -75,6 +77,7 @@ export function computeExceptionDerivedStatus(
   if (input.status !== 'ENABLED') return 'DRAFT'
 
   const pub = input.publish
+  if (pub?.state === 'DRIFT') return 'CONFIG_DRIFT'
   if (!pub || !pub.state || pub.state === 'NOT_PUBLISHED')
     return 'ENABLED_NOT_PUBLISHED'
   if (pub.state === 'PUBLISHING') return 'PUBLISHING'

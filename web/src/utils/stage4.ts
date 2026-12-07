@@ -26,6 +26,27 @@ export const ATTACK_TYPE_META: Record<string, { color: string; label: string }> 
   OTHER: { color: 'default', label: '其他' },
 }
 
+const ATTACK_TYPE_LABEL_ALIASES: Record<string, string> = {
+  SQLI: 'SQL注入',
+  PATH_TRAVERSAL: '路径穿越',
+  SCANNER: '扫描器探测',
+  RCE: '远程代码执行',
+}
+
+export function localizeEventReason(reason: string, attackType: string): string {
+  const rawType = attackType.trim()
+  const normalizedType = rawType.toUpperCase()
+  const label = ATTACK_TYPE_META[normalizedType]?.label ?? ATTACK_TYPE_LABEL_ALIASES[normalizedType]
+  if (!rawType || !label || rawType === label) return reason
+
+  for (const prefix of ['安全事件误报/可信放行：', '安全事件联动封禁：']) {
+    if (reason.startsWith(`${prefix}${rawType}`)) {
+      return `${prefix}${label}${reason.slice(prefix.length + rawType.length)}`
+    }
+  }
+  return reason
+}
+
 /** 安全事件严重级别（后端已映射为 HIGH/MEDIUM/LOW/INFO） */
 export const EVENT_SEVERITY_META: Record<string, { color: string; label: string }> = {
   HIGH: { color: 'red', label: '高' },

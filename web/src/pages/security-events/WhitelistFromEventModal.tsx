@@ -25,8 +25,12 @@ import { ruleNameZh } from '../../utils/crsRuleNames'
 import { formatDateTime } from '../../utils/format'
 import { generateIdempotencyKey } from '../../utils/idempotency'
 import { hasPermission } from '../../utils/permission'
-import { ATTACK_TYPE_META, EVENT_SEVERITY_META } from '../../utils/stage4'
-import { ACCESS_RULE_STATUS_META, URL_WHITELIST_MATCH_META } from '../../utils/stage5'
+import { ATTACK_TYPE_META, EVENT_SEVERITY_META, localizeEventReason } from '../../utils/stage4'
+import {
+  ACCESS_RULE_STATUS_META,
+  localizeAccessRuleError,
+  URL_WHITELIST_MATCH_META,
+} from '../../utils/stage5'
 
 const HTTP_METHOD_OPTIONS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'].map((m) => ({
   value: m,
@@ -77,7 +81,7 @@ export default function WhitelistFromEventModal({
     const defaultMode: 'IP' | 'URL' = prefill.address ? 'IP' : 'URL'
     setMode(defaultMode)
     setName(defaultMode === 'IP' ? prefill.suggested_ip_name : prefill.suggested_url_name)
-    setReason(prefill.suggested_reason)
+    setReason(localizeEventReason(prefill.suggested_reason, prefill.attack_type))
     setScopeType(prefill.application_id ? 'APPLICATION' : 'GLOBAL')
     setMatchType('EXACT')
     setUriPattern(prefill.request_path || '')
@@ -194,7 +198,7 @@ export default function WhitelistFromEventModal({
       onClose()
     },
     onError: (e) => {
-      message.error(e instanceof ApiError ? e.message : '创建白名单规则失败')
+      message.error(e instanceof ApiError ? localizeAccessRuleError(e.message) : '创建白名单规则失败')
     },
   })
 

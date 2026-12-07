@@ -965,7 +965,7 @@ export interface ApiExceptionRuleRef {
 /** 例外校验状态（迁移 000130 validation_status；NEEDS_REVIEW 禁止启用） */
 export type ExceptionValidationStatus = 'VALID' | 'NEEDS_REVIEW'
 
-/** 当前配置版本与节点回执推导出的例外发布状态 */
+/** 当前配置版本、主节点实际运行配置哈希与节点回执共同推导出的例外发布状态 */
 export interface ExceptionPublishState {
   state?: string | null
   nodes_total?: number | null

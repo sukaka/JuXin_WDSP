@@ -272,8 +272,8 @@ export default function CertificateUploadModal({
         style={{ marginBottom: 16 }}
         title={
           isGM
-            ? '国密 TLCP 1.1 需同时上传 SM2 签名证书/私钥与加密证书/私钥文件（支持 PEM / DER）；所有私钥仅用于服务端校验并加密存储，不会在任何 API 中返回'
-            : '请上传证书与私钥文件（支持 .pem / .crt / .cer / .der / .key），私钥仅用于服务端校验并加密存储，不会在任何 API 中返回'
+            ? '国密 TLCP 1.1 需同时上传 SM2 签名证书/私钥与加密证书/私钥文件（支持 PEM / DER）；私钥加密存储，仅具备专用导出权限的管理员可随完整证书导出'
+            : '请上传证书与私钥文件（支持 .pem / .crt / .cer / .der / .key）；私钥加密存储，仅具备专用导出权限的管理员可随完整证书导出'
         }
       />
       <Form<UploadFormValues>

@@ -83,8 +83,8 @@ func TestSuggestBlacklistNameAndReason(t *testing.T) {
 	}
 	id := uuid.MustParse("11111111-2222-3333-4444-555555555555")
 	reason := suggestBlacklistReason("SQL_INJECTION", id)
-	if !strings.Contains(reason, "SQL_INJECTION") || !strings.Contains(reason, id.String()) {
-		t.Fatalf("suggestBlacklistReason = %q, 应包含攻击类型与事件ID", reason)
+	if !strings.Contains(reason, "SQL注入") || strings.Contains(reason, "SQL_INJECTION") || !strings.Contains(reason, id.String()) {
+		t.Fatalf("suggestBlacklistReason = %q, 应包含中文攻击类型与事件ID", reason)
 	}
 	if len([]rune(reason)) > 500 {
 		t.Fatalf("suggestBlacklistReason 超过500字符上限")
@@ -108,8 +108,19 @@ func TestWhitelistPrefillHelpers(t *testing.T) {
 		t.Fatalf("suggestWhitelistURLName = %q", got)
 	}
 	id := uuid.MustParse("11111111-2222-3333-4444-555555555555")
-	reason := suggestWhitelistReason("SCANNER", id)
-	if !strings.Contains(reason, "SCANNER") || !strings.Contains(reason, id.String()) {
-		t.Fatalf("suggestWhitelistReason = %q", reason)
+	reason := suggestWhitelistReason("PROTOCOL_VIOLATION", id)
+	if !strings.Contains(reason, "协议违规") || strings.Contains(reason, "PROTOCOL_VIOLATION") || !strings.Contains(reason, id.String()) {
+		t.Fatalf("suggestWhitelistReason = %q, 应包含中文攻击类型与事件ID", reason)
+	}
+}
+
+func TestAccessRuleConflictErrorUsesChinese(t *testing.T) {
+	err := newAccessRuleConflictError("123.121.179.67", RuleTypeAllow)
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("errors.Is(%v, ErrConflict) = false", err)
+	}
+	want := "访问控制规则冲突：相同范围下已存在地址 123.121.179.67 的白名单规则"
+	if err.Error() != want {
+		t.Fatalf("newAccessRuleConflictError() = %q, want %q", err, want)
 	}
 }

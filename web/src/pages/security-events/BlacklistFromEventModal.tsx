@@ -19,8 +19,8 @@ import { securityEventsApi } from '../../api/securityEvents'
 import { ruleNameZh } from '../../utils/crsRuleNames'
 import { formatDateTime } from '../../utils/format'
 import { generateIdempotencyKey } from '../../utils/idempotency'
-import { ATTACK_TYPE_META, EVENT_SEVERITY_META } from '../../utils/stage4'
-import { ACCESS_RULE_STATUS_META } from '../../utils/stage5'
+import { ATTACK_TYPE_META, EVENT_SEVERITY_META, localizeEventReason } from '../../utils/stage4'
+import { ACCESS_RULE_STATUS_META, localizeAccessRuleError } from '../../utils/stage5'
 import StatusTag from '../../components/StatusTag'
 
 /**
@@ -58,7 +58,7 @@ export default function BlacklistFromEventModal({
   useEffect(() => {
     if (!prefill) return
     setName(prefill.suggested_name)
-    setReason(prefill.suggested_reason)
+    setReason(localizeEventReason(prefill.suggested_reason, prefill.attack_type))
     setScopeType(prefill.application_id ? 'APPLICATION' : 'GLOBAL')
     setValidityType('TEMPORARY')
     setDurationHours(prefill.suggested_duration_hours)
@@ -106,7 +106,7 @@ export default function BlacklistFromEventModal({
       onClose()
     },
     onError: (e) => {
-      message.error(e instanceof ApiError ? e.message : '创建黑名单规则失败')
+      message.error(e instanceof ApiError ? localizeAccessRuleError(e.message) : '创建黑名单规则失败')
     },
   })
 
